@@ -264,7 +264,7 @@ Send `end`: `{"kind":"end"}` posted to `serve`'s `/commands`. `serve` then:
 
 You do not need to interrupt it. Once it has exited, a later command finds nothing listening. In the moment before (while the record is written and the streams drain) one is answered `409` and writes nothing to the log.
 
-A program of your own that starts `serve` can have the session end with it, also when the program crashes. It gives the credential with `--auth-stdin` and holds that input open ([`diet/README.md`](../README.md), **A session can end with the program that started it**).
+A program of your own that starts `serve` can have the session end with it, also when the program crashes. It gives the credential with `--auth-stdin`, with a NUL after it in place of the line's end, and holds that input open. Without the NUL, the session runs on. [`diet/README.md`](../README.md) says more, under **A session can end with the program that started it**.
 
 ## A profile, and the first-run check
 

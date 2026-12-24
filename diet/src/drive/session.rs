@@ -54,6 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -4529,6 +4530,9 @@ struct Shared<S> {
     /// once, whatever else holds the session: the reaper holds it from the
     /// start.
     forks: std::sync::OnceLock<S>,
+    /// Nobody is there any more ([`Session::end_anyway`]), so nobody has cancelled what
+    /// stops from then on.
+    operator_gone: AtomicBool,
 }
 
 impl<S> Shared<S> {
@@ -4794,6 +4798,7 @@ impl<S: Streaming + 'static> Session<S> {
             tools,
             reap: Mutex::new(None),
             forks: std::sync::OnceLock::new(),
+            operator_gone: AtomicBool::new(false),
         })
     }
 
@@ -7194,11 +7199,20 @@ impl<S: Streaming + 'static> Session<S> {
     /// would stop what runs first, since [`Self::end`] is refused meanwhile, and so
     /// does this. It returns once the session has ended.
     pub fn end_anyway(&self) {
+        self.shared.operator_gone.store(true, Relaxed);
         let mut state = self.shared.lock();
         while state.settlement != Settlement::Ended {
-            // One that was taken already ends the session once what ran has stopped.
-            let ends =
-                state.settlement == Settlement::Awaiting || (state.takes_an_end() && !state.ending);
+            // A question and a message wait for the end of what runs, and would go to
+            // the model then. The message comes back. No line names the question any
+            // more, as after any end.
+            state.queued_fork = None;
+            state.return_steers();
+            // A rebuild waits for its warm-up, which no `end` stops.
+            if let Some(warm) = &state.warming {
+                warm.ask();
+            }
+            // One `end` may not do: a fork that the turn has cut runs on after it.
+            let ends = state.takes_an_end();
             let flight = state.flight.as_ref();
             let runs = flight.is_some_and(|flight| !flight.cancel.is_asked());
             let turn = state.turns;
@@ -9727,10 +9741,17 @@ fn run_calls<S: Streaming + 'static>(
         // harness answers it (#575). One without a name goes back to no
         // server, and so no result of it does.
         let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
-        let shown = if cancelled && shown.is_none() && !call.name.is_empty() {
-            Some(UNRECORDED_CALL.to_owned())
-        } else {
-            shown
+        let shown = match shown {
+            None if cancelled && !call.name.is_empty() => Some(UNRECORDED_CALL.to_owned()),
+            // The next session's model reads this, and nobody has cancelled the call
+            // (#1252).
+            Some(shown) if cancelled && shared.operator_gone.load(Relaxed) => {
+                Some(match shown.rsplit_once(CANCELLED_CALL) {
+                    Some((printed, after)) => format!("{printed}{UNRECORDED_CALL}{after}"),
+                    None => shown,
+                })
+            }
+            shown => shown,
         };
         // A scenario's roots, shown as their placeholders (every tool's
         // result, a background shell's start and listing among them).
@@ -37537,6 +37558,192 @@ pub(in crate::drive) mod tests {
         }
         assert!(!tree.join("made").exists(), "a command ran");
         tidy(&[&tree]);
+    }
+
+    /// The operator of `session` is gone ([`Session::end_anyway`]) while `gate`
+    /// holds what the server says. The session ends all the same. Where it does not,
+    /// the gate opens after a while, so that the test ends too, and fails.
+    fn goes_while<S: Streaming + 'static>(session: Session<S>, gate: &Gate) -> Arc<Session<S>> {
+        let session = Arc::new(session);
+        let gone = Arc::clone(&session);
+        let going = std::thread::spawn(move || gone.end_anyway());
+        let give_up = Instant::now() + PATIENCE;
+        while !going.is_finished() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let by_itself = going.is_finished();
+        gate.open();
+        going.join().expect("it returns");
+        assert!(by_itself, "it waited for the server");
+        assert!(ended(&session.events_from(0)));
+        reads_whole(&session);
+        session
+    }
+
+    /// A question that waits for the turn is not asked once the operator is gone, also
+    /// where the context was rebuilt in that turn (#1252). Its answer would reach
+    /// nobody, and its line would name a request from before the rebuild. No line names
+    /// the question then, as after any end.
+    #[test]
+    fn a_question_that_waits_is_not_asked_once_its_operator_is_gone() {
+        let tree = scratch("nobody-asks");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                vec![Step::Hold(gate.clone()), Step::Delta("later".to_owned())],
+                deltas(&["never"]),
+            ],
+        );
+        session.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(), "no request after the rebuild");
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+        let question = OperatorAsk::Text("why?".to_owned());
+        assert_eq!(session.fork(None, &question), Ok(Forking::Queued));
+        let session = goes_while(session, &gate);
+        assert_eq!(session.shared.transport.sent().len(), 4);
+        assert!(operator_forks(&session.events_from(0)).is_empty());
+        tidy(&[&tree]);
+    }
+
+    /// A message that waits begins no turn once the operator is gone (#1252), also
+    /// where what it waits for ends while the session waits for a command of theirs to
+    /// stop. The question that ran beside them is answered, and the message comes back.
+    #[test]
+    fn a_message_that_waits_begins_no_turn_once_its_operator_is_gone() {
+        let tree = scratch("nobody-says");
+        let gate = Gate::new();
+        let session = Arc::new(wrapping(
+            &tree,
+            vec![deltas(&["It is there."]), deltas(&["never"])],
+            vec![vec![
+                Step::Hold(gate.clone()),
+                Step::Delta("Because.".to_owned()),
+            ]],
+        ));
+        session.ask("look", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        let question = OperatorAsk::Text("why?".to_owned());
+        session.fork(None, &question).expect("fired");
+        assert!(gate.wait_for_a_waiter(), "the question was not asked");
+        let unsent = held(&session, "use pnpm");
+        // One that the session has running, and that nothing stops.
+        let stop = {
+            let mut state = session.shared.lock();
+            let seq = state.push(Event::ShellStarted {
+                command: "cat stuck".to_owned(),
+                cwd: tree.to_string_lossy().into_owned(),
+                isolation: log::Isolation::None,
+                network: log::Network::Host,
+            });
+            state.shells.started(seq)
+        };
+        let gone = Arc::clone(&session);
+        let going = std::thread::spawn(move || gone.end_anyway());
+        let give_up = Instant::now() + PATIENCE;
+        while !stop.is_asked() {
+            assert!(Instant::now() < give_up, "the command was not stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gate.open();
+        going.join().expect("it returns");
+        let log = session.events_from(0);
+        assert!(ended(&log), "{log:#?}");
+        assert_eq!(returned(&log), [unsent]);
+        assert_eq!(session.shared.transport.sent().len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A fork that the turn has cut runs beside a prompt that waits for the operator. One
+    /// `end` stops the prompt's turn, and a second one stops the fork, so a server that
+    /// says nothing does not hold the end (#1252).
+    #[test]
+    fn a_fork_beside_a_prompt_stops_once_its_operator_is_gone() {
+        let tree = scratch("nobody-answers");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
+        let gate = Gate::new();
+        let rows = vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())];
+        let session = Session::open_with(
+            Canned::new([
+                vec![bash("call-1", "cat notes.md")],
+                vec![bash("call-2", "touch made")],
+                deltas(&["never"]),
+            ]),
+            looping(),
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Operator,
+            )),
+            None,
+            Some(Interview {
+                cadence: Cadence::PerClass,
+                timing: Timing::DuringTurn,
+                fork_slots: 1,
+                ..interviewing(&[log::Warrant::Read])
+            }),
+        )
+        .forking_through(Canned::new([rows]));
+        session.ask("look", None).expect("accepted");
+        waiting_on(&session);
+        assert!(gate.wait_for_a_waiter(), "no fork runs beside the prompt");
+        let session = goes_while(session, &gate);
+        let log = session.events_from(0);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert!(!tree.join("made").exists(), "a command ran");
+        tidy(&[&tree]);
+    }
+
+    /// A rebuild that sends the context ahead does not hold the end either, where the
+    /// server says nothing (#1252).
+    #[test]
+    fn a_warm_up_stops_once_its_operator_is_gone() {
+        let gate = Gate::new();
+        let session = three_decisions_then(
+            |meditations| meditations.warm = true,
+            vec![vec![Step::Hold(gate.clone())], deltas(&["never"])],
+        );
+        session.declare_meditation(None).expect("admitted");
+        assert!(gate.wait_for_a_waiter(), "no warm-up was sent");
+        let session = goes_while(session, &gate);
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+    }
+
+    /// The next session's model reads what became of a call that ran as the operator went.
+    /// Nobody has cancelled it, and the model may make it again (#1252). A stop of the
+    /// operator's own says what it always has. What the call printed stays as it is.
+    #[test]
+    fn a_call_that_ended_with_its_operator_was_not_cancelled_by_them() {
+        for (gone, told) in [(true, UNRECORDED_CALL), (false, CANCELLED_CALL)] {
+            let tree = scratch(&format!("nobody-cancelled-{gone}"));
+            let runs = format!("echo '{CANCELLED_CALL}'; touch up; sleep 600");
+            let session = timing(&tree, None, vec![vec![bash("call-1", &runs)]]);
+            let turn = session.ask("go", None).expect("accepted").turn;
+            wait_for_file(&tree.join("up"));
+            if gone {
+                session.end_anyway();
+            } else {
+                session.cancel(turn, None).expect("it is stopped");
+            }
+            let log = wait_until(&session, "the turn", |log| {
+                settled_as(log).is_some() && (settled(log) || ended(log))
+            });
+            let [line] = lines(&log).try_into().expect("one line");
+            assert_eq!(line.outcome, log::ToolOutcome::Cancelled);
+            let shown = format!("{CANCELLED_CALL}\n\n{told}");
+            assert_eq!(session.trunk()[3].content, shown);
+            assert_eq!(line.shown, Some(shown));
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
     }
 
     /// A message that joins a running turn carries the operator's words, so
