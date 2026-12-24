@@ -157,11 +157,22 @@ struct Written<'a> {
     joined: bool,
     /// Whether an image goes as one, or as the words in its place.
     images: bool,
-    /// Whether a call's arguments go as an object ([`arguments`]), or as the
-    /// model wrote them.
-    objects: bool,
+    /// How a call goes back.
+    calls: Calls,
     /// The chat template's arguments, where they are not the shape's own.
     template: Option<&'a BTreeMap<String, crate::formats::record::json::Value>>,
+}
+
+/// How a call goes back to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// As every server takes it ([`arguments`]): its arguments as an object, and
+    /// its name in the characters that the name of a tool may have.
+    Mended,
+    /// Its name as the model wrote it, as a program from before #1228 sent it.
+    NamesAsWritten,
+    /// Its arguments too, as one from before #1205 did.
+    AsWritten,
 }
 
 /// How every request's head is written.
@@ -170,7 +181,7 @@ const CANONICAL: Written<'static> = Written {
     owed: false,
     joined: false,
     images: true,
-    objects: true,
+    calls: Calls::Mended,
     template: None,
 };
 
@@ -282,7 +293,7 @@ pub fn compatible_body(
         owed: takes.thinking_with_each(),
         joined: true,
         images: takes.images,
-        objects: true,
+        calls: Calls::Mended,
         template: Some(&at_level),
     };
     let whole = body_as(shape, written, takes.cap_field());
@@ -341,19 +352,16 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     )
 }
 
-/// The head that a program from before #1205 sent, over the same parts: a
-/// call's arguments as the model wrote them, whatever they were. Logs hold its
-/// digest, and no request is sent with it.
+/// The head that an earlier program sent over the same parts, with each call as
+/// `calls` says. Logs hold its digest, and no request is sent with it.
 #[must_use]
-pub fn head_with_arguments_as_written(
+pub fn head_with_calls(
+    calls: Calls,
     opening: (&str, &[ToolDefinition]),
     template_kwargs: &BTreeMap<String, crate::formats::record::json::Value>,
     frozen: &[Message],
 ) -> String {
-    let written = Written {
-        objects: false,
-        ..CANONICAL
-    };
+    let written = Written { calls, ..CANONICAL };
     head_over(opening, template_kwargs, frozen, written)
 }
 
@@ -425,7 +433,8 @@ fn head_over(
 /// said nothing else, and the result is a `tool` message naming the call by
 /// `tool_call_id` before its `content` -- the key order I0's capture sent
 /// (`turn2-openai.request.json`), which T12 holds byte for byte. The call's
-/// arguments go as an object ([`arguments`]). A message with images sends
+/// arguments go as an object, and its name as every server takes it
+/// ([`arguments`]). A message with images sends
 /// `content` as an array of parts, images first; one with none sends the plain
 /// string it always did, so no head moves.
 fn message(message: &super::shape::Message, written: Written<'_>, out: &mut String) {
@@ -492,12 +501,14 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str("{\"id\":");
             string(&call.id, out);
             out.push_str(",\"type\":\"function\",\"function\":{\"name\":");
-            string(&call.name, out);
+            match written.calls {
+                Calls::Mended => string(&arguments::a_name(&call.name), out),
+                _ => string(&call.name, out),
+            }
             out.push_str(",\"arguments\":");
-            if written.objects {
-                string(&arguments::as_an_object(&call.arguments), out);
-            } else {
-                string(&call.arguments, out);
+            match written.calls {
+                Calls::AsWritten => string(&call.arguments, out),
+                _ => string(&arguments::as_an_object(&call.arguments), out),
             }
             out.push_str("}}");
         }
