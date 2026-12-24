@@ -19,14 +19,13 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 `hosted.jsonl` (#555) rehearses a hosted API on `canned-scenario-hosted`, the scenario substrate whose `server_kind` is `api`: its replies are served as Anthropic's Messages API streams them, at `/v1/messages`. Turn 1 thinks, signs the thinking, calls `bash` and writes the cache; its second request reads it. Turn 2 is answered `529` with a `retry-after` of 1 s: the session logs `request.retried`, waits, sends the retry and is answered. Turn 3 is answered `429` asking for 120 s, more than the regimen's `api_retry_after_max_seconds`, so it is not retried: `request.failed`, and the turn settles `failed`. A canned hosted run sends a rehearsal key, written beside the run's credential, and withholds `ANTHROPIC_API_KEY` from serve, so no rehearsal can carry an operator's key.
 
 `kitchen-sink.jsonl` (#798) is one of everything: one session in which each thing that the harness does today happens, most of them once. A person has the model write `hours.py`, a small script that adds up the hours in `hours.csv` for each person. Each thing has an `expect`, and the log is the page's `kitchen-sink` example. The regimen begins with what the desktop app runs with ([`own-server.toml`](../drive/own-server.toml)), and adds what that regimen leaves off.
-- **The log's format has 61 kinds of line, and 52 of them are in it.** These nine are not:
+- **The log's format has 61 kinds of line, and 53 of them are in it.** These eight are not:
   - `model.changed` and `effort.changed`: a session changes its model, or how much the model thinks, only on a server that nobody registered, and every canned substrate is registered.
   - `ask.returned` and `earlier.left_out`: only a session that goes on from an earlier one writes them.
   - `mcp.ended`: only a session that was started with MCP servers writes it, and a scenario starts none.
   - `meditation.skipped`: only a session that never rebuilds its context writes it.
   - `fork.skipped`: it needs more than three questions that wait while the model works, or the older record tools, which name a field.
   - `files.awaited`: it takes a project whose first copy takes over a second.
-  - `turn.undone`: a scenario has no step that takes a turn back.
 - **These are not in it either:**
   - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.
   - A question before a command, and a limit on the steps of a turn. The app has neither.
@@ -40,6 +39,7 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 - **A few replies are held back** (`delay_ms`), so that something else happens before they come. The question beside the model in turn 10 takes 6 s, so that the model has to wait for it. The model's first reply takes 5 s in turn 21, in which the person speaks and asks, and up to 20 s in turn 23, which the person stops.
 - **Turn 7's message is asked about as it arrives** (`refutation_operator_cooldown_steps = 117`). The count begins at 99, so no other message is.
 - **The report in the background takes 4 s,** longer than its turn, and the step after it waits for its end. So the next message always brings the same notice. Where the line of the stopped job's end stands can move, because it comes from another thread (#896).
+- **Turn 10 is asked twice.** The model first writes three thousand rows into the person's own `hours.csv`, with a command. The person takes the turn back. The drive asks first, because a file changed while a command ran, and the person says that the files go back too. Then they ask again in other words. The next turn has the number of the one that was taken back.
 - **`sketch.png` is no picture.** It is twelve bytes that begin like one. The model says that it does not open, and so does the page.
 
 A run on the canned substrate shows its model the same bytes on any machine. Its recording and worktree are shown as `/scenario/recording` and `/scenario/worktree` wherever their paths would appear: in tool results, background notices, a capped output's "saved to" and the meditation's "saved at". The whole of a capped output is rewritten before it is kept, so the copies under `files/` and their digests are path-free too. Background job ids are taken from their count, and the model is shown pid 0. Commands still run in the real directories, and a job is stopped by its real pid. The log's metadata (`tool_call.cwd`) stays real, and `session.start` declares `shown_roots` and `scenario_fixed`. Only a canned substrate takes `--shown-root`, so a re-fire on an endpoint is shown where it really ran. One limit: a spilled output, one too large to hold, is copied as it streams, so its kept whole keeps real paths.

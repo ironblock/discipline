@@ -543,14 +543,15 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
-/// (`cwd`), and the real roots `shown_roots` declares -- as a sorted list of
-/// lines, and its kept outputs by name and bytes.
+/// (`cwd`), where an undo really kept what the turn had written (`kept_in`),
+/// and the real roots `shown_roots` declares -- as a sorted list of lines, and
+/// its kept outputs by name and bytes.
 /// Everything else -- every message, result, notice, size and digest the
 /// model's requests were made of -- stays.
 fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8>>) {
     // The fields that name another line by its `seq`, as the exercise's
     // lane check reads them (`exercise/src/drive/scenario-log.ts`).
-    const REFERENCES: [&str; 8] = [
+    const REFERENCES: [&str; 9] = [
         "request",
         "to_request",
         "fork",
@@ -559,6 +560,7 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         "after",
         "last_seq",
         "opened_by",
+        "from",
     ];
     let log = std::fs::read_to_string(out.join("session.log")).expect("the log");
     let events: Vec<serde_json::Value> = log
@@ -580,6 +582,7 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
                 "opened",
                 "queued_at",
                 "cwd",
+                "kept_in",
                 "latency_ms",
                 "wait_ms",
             ] {

@@ -51,7 +51,11 @@
 {"reply":{"when":"What does the report say?","text":"The server takes one request at a time. Try again in a second.","status":429,"retry_after":1}}
 {"reply":{"when":"What does the report say?","text":"I read it.","calls":[{"id":"call-read-report","name":"read","arguments":"{\"path\": \"report.txt\"}"}],"prompt_tokens":5700,"cache_read_tokens":5480}}
 {"reply":{"when":"Ada 15,5","text":"The same two lines: Ada 15,5 and Ben 13,25.","prompt_tokens":5780,"cache_read_tokens":5700}}
-{"step":"ask","text":"Try it on a big file, with three thousand rows."}
+{"step":"ask","text":"Try it with three thousand rows."}
+{"reply":{"when":"Try it with three thousand rows","text":"I add them to hours.csv.","calls":[{"id":"call-fill","name":"bash","arguments":"{\"command\": \"for i in $(seq 1 3000); do echo \\\"Worker $((i % 7));Mon;1,5\\\"; done >> hours.csv; tail -1 hours.csv\"}"}],"prompt_tokens":5900,"cache_read_tokens":5780}}
+{"reply":{"when":"Worker 4;Mon;1,5","text":"hours.csv has three thousand more rows now. Shall I run the script on it?","prompt_tokens":6000,"cache_read_tokens":5900}}
+{"step":"undo","files":"back"}
+{"step":"ask","text":"Try it on a big file, with three thousand rows. Leave hours.csv as it is."}
 {"reply":{"when":"Try it on a big file","text":"I make one, and print it.","calls":[{"id":"call-big","name":"bash","arguments":"{\"command\": \"echo 'person;day;hours' > big.csv; for i in $(seq 1 3000); do echo \\\"Worker $((i % 7));Mon;1,5\\\"; done | tee -a big.csv\"}"}],"prompt_tokens":6300,"cache_read_tokens":5780}}
 {"reply":{"when":"You just ingested a large piece of material","text":"NONE","delay_ms":6000}}
 {"reply":{"when":"Tool output was too large","text":"Now the script.","calls":[{"id":"call-run-big","name":"bash","arguments":"{\"command\": \"python3 -B hours.py big.csv\"}"}],"prompt_tokens":10500,"cache_read_tokens":6300}}
@@ -231,6 +235,10 @@
 {"expect":"turn.settled","where":{"turn":"9","reason":"final"},"after":"limited"}
 {"expect":"request.failed","name":"broken","where":{"status":"500","message~":"The model is being loaded."}}
 {"expect":"turn.settled","where":{"turn":"15","reason":"failed"},"after":"broken"}
+{"expect":"files.changed","name":"filled-in","where":{"turn":"10","changes~":"by_command"}}
+{"expect":"refused","name":"asked-first","where":{"command":"undo","because":"asks-first"},"after":"filled-in"}
+{"expect":"turn.undone","name":"taken-back","where":{"turn":"10","back~":"hours.csv"},"after":"asked-first"}
+{"expect":"ask","where":{"turn":"10","text~":"Leave hours.csv as it is"},"after":"taken-back"}
 {"expect":"shell","name":"by-hand","where":{"command":"python3 -B hours.py"}}
 {"expect":"shell.ended","where":{"outcome":"exited","exit":"0","shown~":"Ada 15,5"},"after":"by-hand"}
 {"expect":"notice","where":{"turn":"17","text~":"The user ran this command"},"after":"by-hand"}

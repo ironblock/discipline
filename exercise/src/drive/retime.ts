@@ -44,7 +44,7 @@ const ms = (value: unknown) => (typeof value === 'number' ? value : 0);
 const textOf = (value: unknown) => (typeof value === 'string' ? value : '');
 
 /** The lines that only a person's act leaves, whatever else they say. */
-const ACTS = new Set(['phase.started', 'operator.note', 'flag', 'refused', 'correction', 'wrap.accepted', 'tangent.open', 'tangent.close', 'stop.asked', 'fork.queued']);
+const ACTS = new Set(['phase.started', 'operator.note', 'flag', 'refused', 'correction', 'wrap.accepted', 'tangent.open', 'tangent.close', 'stop.asked', 'fork.queued', 'turn.undone']);
 /** Where one act leaves two lines, the line that comes first, by the second. */
 const FIRST_OF_ITS_ACT: Readonly<Record<string, string>> = { ask: 'idle.gap', 'phase.ruled': 'operator.note', settlement: 'phase.ruled', 'wrap.accepted': 'patch' };
 
