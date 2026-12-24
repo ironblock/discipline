@@ -451,6 +451,14 @@ test('the box says what Enter does with a command, and why one was not taken', a
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'meditation' });
 });
 
+test('a message whose picture the drive does not take stays in the box, and the box says what to do', async () => {
+  const sent = await box('awaiting', { refuses: () => 'outside-read-scope' });
+  await userEvent.keyboard('Make it like ~/mock.png.{Enter}');
+  await expect.poll(says).toBe('Not taken: a picture that the message names is outside the folders that this session may read. Attach the picture itself.');
+  await expect.element(field()).toHaveValue('Make it like ~/mock.png.');
+  expect(sent).toEqual([{ kind: 'ask', text: 'Make it like ~/mock.png.' }]);
+});
+
 test('a message that names no file goes, and the box says on both pages that no picture went along, until the person writes on', async () => {
   const day = flag();
   const drive = asDriven(day);
@@ -573,6 +581,29 @@ test('a message waits for a picture that is read back, but not for a drive that 
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => without).toEqual([{ kind: 'ask', text: 'Like this.' }]);
   await expect.poll(missing).toEqual([]);
+});
+
+test('an upload that never has an answer ends, and the message can go without the picture', async () => {
+  const day = flag();
+  const signals: (AbortSignal | undefined)[] = [];
+  const upload = (_: Uint8Array, signal?: AbortSignal) => new Promise<Uploaded>(() => signals.push(signal));
+  const { sent } = await load(day, { ...album(), upload });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await attach(shot('mock.png', 30), shot('now.png', 60));
+    await expect.poll(() => signals.length).toBe(1);
+    await userEvent.fill(field(), 'Like this.');
+    await expect.element(send).toBeDisabled();
+    act(() => void vi.advanceTimersByTime(60_000));
+    await expect.poll(says).toBe('Not attached: the drive did not answer within a minute. Attach the picture again.');
+  } finally {
+    vi.useRealTimers();
+  }
+  // Nobody waits for the second one.
+  expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+  await userEvent.click(send);
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Like this.' }]);
 });
 
 test('a draft that goes along to another session says which of its pictures that one does not have', async () => {

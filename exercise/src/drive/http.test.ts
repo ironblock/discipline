@@ -709,11 +709,17 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     expect(sent[0]!.init?.method).toBe('POST');
     expect(new Headers(sent[0]!.init?.headers).get('Content-Type')).toBe('image/png');
     expect(sent[0]!.init?.body).toBe(bytes);
+    const { signal } = new AbortController();
+    await transport.upload(bytes, signal);
+    expect(sent.map(({ init }) => init?.signal)).toEqual([undefined, signal]);
   });
 
   it('answers serve’s 400 as not a PNG, its 413 as over the cap, and no answer as unreachable', async () => {
     await expect(answering(400).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'not-a-png' });
     await expect(answering(413).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'too-large' });
+    // One that the drive could not keep, by its check; and one that says no more than its status.
+    await expect(answering(500, JSON.stringify({ check: 'copy-failed', reason: 'no space left on device' })).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'copy-failed' });
+    await expect(answering(500).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'http-500' });
     const down = new HttpTransport('', { EventSource: class extends FakeSource {}, fetch: () => Promise.reject(new TypeError('down')) });
     await expect(down.upload(bytes)).resolves.toEqual({ ok: false, refused: 'unreachable' });
   });

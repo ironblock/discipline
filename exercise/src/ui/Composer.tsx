@@ -48,7 +48,7 @@ export interface ComposerProps {
   /** A line under the input, for a transport that has something to say. */
   readonly hint?: string | undefined;
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
-  readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
+  readonly upload?: (bytes: Uint8Array, signal?: AbortSignal) => Promise<Uploaded>;
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
   readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
@@ -198,6 +198,9 @@ function storePictures(pictures: readonly Named[]): void {
     // No session storage here: they live as long as the page, as the draft does.
   }
 }
+
+/** How long an upload may take, also a large picture on a slow line. Then the box says that it did not come, and the message can go without it. */
+const UPLOAD_WITHIN_MS = 60_000;
 
 /** How long a message waits for the pictures that are read back from the drive. Then the box says that they are missing, and it can go without them. */
 const READ_BACK_WITHIN_MS = 5_000;
@@ -359,11 +362,14 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const attach = async (files: readonly File[]) => {
     if (!attachable) return;
     setUploading((n) => n + files.length);
+    let answers = true;
     for (const file of files) {
       try {
-        const taken = await upload(new Uint8Array(await file.arrayBuffer()));
-        if (!taken.ok) {
-          answer(taken);
+        // Where one had no answer, the next is not waited for.
+        const taken: Uploaded | undefined = answers ? await within(UPLOAD_WITHIN_MS, new AbortController(), async (signal) => upload(new Uint8Array(await file.arrayBuffer()), signal)) : undefined;
+        if (!taken?.ok) {
+          answers = taken !== undefined;
+          answer(taken ?? { ok: false, refused: 'upload-late' });
           continue;
         }
         const url = URL.createObjectURL(file);

@@ -202,17 +202,18 @@ export class HttpTransport implements DriveTransport {
   };
 
   /** The operator's PNG, sent ahead of the ask that names it (`POST /files`). */
-  async upload(bytes: Uint8Array): Promise<Uploaded> {
+  async upload(bytes: Uint8Array, signal?: AbortSignal): Promise<Uploaded> {
     let reply: Response;
     try {
-      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer> });
+      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer>, ...(signal ? { signal } : {}) });
     } catch {
       return { ok: false, refused: 'unreachable' };
     }
     if (reply.status === 400 || reply.status === 415) return { ok: false, refused: 'not-a-png' };
     if (reply.status === 413) return { ok: false, refused: 'too-large' };
-    if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
-    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
+    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown; readonly check?: unknown };
+    // The drive could not keep it, and says why.
+    if (!reply.ok) return { ok: false, refused: typeof said.check === 'string' ? said.check : `http-${reply.status}` };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
   }
 
@@ -287,7 +288,7 @@ export class HttpTransport implements DriveTransport {
       return { status: 409, ack: typeof said.entry === 'string' ? { ok: false, refused, entry: said.entry } : { ok: false, refused } };
     }
     if (reply.status === 400) {
-      // An attachment the drive would not take (#372): an upload it never had, or a named path it refused -- by its check.
+      // An attachment the drive would not take (#372): a digest it has no picture under, or a named path it refused -- by its check.
       const said = (await reply.json().catch(() => ({}))) as { readonly unattachable?: { readonly check?: unknown } };
       const check = said.unattachable?.check;
       if (typeof check === 'string') return { status: 400, ack: { ok: false, refused: check }, unattachable: true };

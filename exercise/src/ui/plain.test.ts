@@ -8,6 +8,7 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
+import { refusalOf } from './sets.ts';
 import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
@@ -322,6 +323,15 @@ describe('what a person must know, as a sentence', () => {
     expect(toldOf(ran({}), true)).toMatchObject({ lost: false });
     expect(toldOf(ran({ refused: '7' }), false)).toMatchObject({ lost: true });
     expect(toldOf(ran({ rolledBack: '7' }), false)).toMatchObject({ lost: true });
+  });
+
+  it('is there for each reason that the drive has for not taking a picture, and says what the person can do', () => {
+    for (const reason of ['not-png', 'unreadable', 'secret', 'outside-read-scope', 'no-read-scope', 'copy-conflict', 'copy-failed', 'upload-late']) {
+      const { known, label } = refusalOf(reason);
+      expect([reason, known]).toEqual([reason, true]);
+      isSentence(asSentence(label));
+      expect(asSentence(label).split('. ')).toHaveLength(2);
+    }
   });
 });
 
