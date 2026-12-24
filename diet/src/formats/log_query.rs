@@ -67,13 +67,13 @@ impl Filter {
     }
 }
 
-/// Every line of the log `source` that passes every filter, in order, as
-/// the log's projection writes it.
+/// Every line of the log `source`, in order, as the log's projection writes
+/// it.
 ///
 /// # Errors
 ///
 /// When `source` is not a log this reader reads.
-pub fn find(source: &str, filters: &[Filter]) -> Result<Vec<Value>, String> {
+pub fn lines(source: &str) -> Result<Vec<Value>, String> {
     let projected = super::log::project(source)?;
     let Value::Object(mut projected) = projected else {
         return Err("a log projects to an object".to_owned());
@@ -81,31 +81,55 @@ pub fn find(source: &str, filters: &[Filter]) -> Result<Vec<Value>, String> {
     let Some(Value::Array(events)) = projected.remove("events") else {
         return Err("a log projects its events".to_owned());
     };
-    Ok(events
-        .into_iter()
-        .filter(|line| filters.iter().all(|filter| filter.passes(line)))
-        .collect())
+    Ok(events)
 }
 
-/// [`find`], with each filter as it is spelled -- `key=value` or `key~text`:
-/// the one matcher `diet log find` and a scenario's expectations both call
-/// (#757, #760).
+/// Each of [`lines`] that passes every filter.
+///
+/// # Errors
+///
+/// When `source` is not a log this reader reads.
+pub fn find(source: &str, filters: &[Filter]) -> Result<Vec<Value>, String> {
+    let mut found = lines(source)?;
+    found.retain(|line| filters.iter().all(|filter| filter.passes(line)));
+    Ok(found)
+}
+
+/// [`find`], with each filter as it is spelled -- `key=value` or `key~text`
+/// -- as `diet log find` gives them (#757).
 ///
 /// # Errors
 ///
 /// A term that is no filter, or a `source` that is not a log this reader
 /// reads.
 pub fn find_terms<T: AsRef<str>>(source: &str, terms: &[T]) -> Result<Vec<Value>, String> {
-    let filters = terms
-        .iter()
-        .map(|term| Filter::parse(term.as_ref()))
-        .collect::<Result<Vec<_>, _>>()?;
-    find(source, &filters)
+    find(source, &spelled(terms)?)
+}
+
+/// [`find_terms`] among `lines` that are read already ([`lines`]), as a
+/// scenario's expectations call it (#760): reading a log takes far longer than
+/// looking through it.
+///
+/// # Errors
+///
+/// A term that is no filter.
+pub fn find_among<'a, T: AsRef<str>>(
+    lines: &'a [Value],
+    terms: &[T],
+) -> Result<Vec<&'a Value>, String> {
+    let filters = spelled(terms)?;
+    let passes = |line: &&Value| filters.iter().all(|filter| filter.passes(line));
+    Ok(lines.iter().filter(passes).collect())
+}
+
+fn spelled<T: AsRef<str>>(terms: &[T]) -> Result<Vec<Filter>, String> {
+    let terms = terms.iter().map(AsRef::as_ref);
+    terms.map(Filter::parse).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, find, find_terms};
+    use super::{Filter, find, find_among, find_terms, lines};
     use crate::formats::record::json::Value;
 
     fn seqs(lines: &[Value]) -> Vec<i64> {
@@ -160,8 +184,15 @@ mod tests {
             find(LOG, &filters),
             "one matcher, two spellings of its input"
         );
+        let read = lines(LOG).expect("the log reads");
+        let among = find_among(&read, &terms).expect("two filters");
+        assert_eq!(
+            among.into_iter().cloned().collect::<Vec<_>>(),
+            find(LOG, &filters).expect("the log reads"),
+            "and the same among lines that are read already"
+        );
         assert!(
-            find_terms(LOG, &["kind"]).is_err(),
+            find_terms(LOG, &["kind"]).is_err() && find_among(&read, &["kind"]).is_err(),
             "a term that is no filter"
         );
     }

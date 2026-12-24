@@ -2974,11 +2974,13 @@ pub fn with_names(text: &str, names: &[(&str, &str)]) -> String {
 
 /// Each of `scenario`'s expectations `log` -- the session's log -- does not
 /// meet, with `bound`'s names in place of each `$name`; empty when it meets
-/// every one. Matched by [`crate::formats::log_query::find_terms`], the one
-/// matcher `diet log find` calls too: `kind=<kind>`, then each field as
-/// `key=value` or `key~text`.
+/// every one. Matched by [`crate::formats::log_query::find_among`], by the
+/// filters that `diet log find` takes too: `kind=<kind>`, then each field as
+/// `key=value` or `key~text`. The log is read once for all of them.
 #[must_use]
 pub fn unmet(scenario: &Scenario, log: &str, bound: &Bindings) -> Vec<String> {
+    use crate::formats::log_query;
+    let lines = log_query::lines(log);
     let names: Vec<(&str, &str)> = bound
         .iter()
         .map(|(name, id)| (name.as_str(), id.as_str()))
@@ -3003,7 +3005,8 @@ pub fn unmet(scenario: &Scenario, log: &str, bound: &Bindings) -> Vec<String> {
             Match::Equals(text) => format!("{key}={}", bind(text)),
             Match::Contains(text) => format!("{key}~{}", bind(text)),
         }));
-        let found = match crate::formats::log_query::find_terms(log, &terms) {
+        let lines = lines.as_ref().map_err(Clone::clone);
+        let found = match lines.and_then(|lines| log_query::find_among(lines, &terms)) {
             Ok(found) => found,
             Err(why) => {
                 missed.push(format!("{terms:?}: {why}"));
