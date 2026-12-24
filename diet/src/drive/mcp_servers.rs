@@ -1789,6 +1789,8 @@ mod tests {
             ),
         ] {
             assert_eq!(offered_as(server, tool), name);
+            // A call of it goes back under the same name.
+            assert_eq!(crate::client::arguments::a_name(name), name);
         }
     }
 

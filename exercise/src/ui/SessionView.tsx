@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-import type { Link } from '../drive/transport.ts';
+import type { Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, BranchNode, Folded, Session, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
 import { Branch, BranchBar } from './Branch.tsx';
 import { Cable } from './Cable.tsx';
@@ -271,6 +271,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   // three-hour session mounted every block it had (28.5k DOM nodes at 105k log lines), and every click waited on them.
   const [pages, setPages] = useState(0);
   const locked = useRef(true);
+  /** What let go of the end was no scroll: the person opened something there, and reads it. What they send is at the end again. */
+  const openedAtEnd = useRef(false);
   // The window's start holds while a dialog is open on the trunk -- a keep, fork or wrap picker on a block near its top
   // would unmount with that block as newer ones land -- or while the reader has scrolled away from the newest, and lets
   // go when both are over.
@@ -497,7 +499,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
 
   // Following: the bottom of the page is now -- the newest trunk node, or the
   // side calls queued past it -- so the view is locked to it while the page
-  // grows, until the person scrolls away from it, and again once they return.
+  // grows, until the person scrolls away from it or opens something there, and
+  // again once they return.
   // (`locked` is declared above, where the trunk's window reads it.)
   useEffect(() => {
     if (!follow) return;
@@ -553,10 +556,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
       const y = window.scrollY;
       if (y > last && atBottom()) {
         locked.current = true;
+        openedAtEnd.current = false;
         leaving = false;
       } else if (y < last - 1 && byHand()) {
         // Near the bottom only what is held goes up for certain: a click may have made the page shorter.
-        if (!atBottom()) locked.current = false;
+        if (!atBottom()) locked.current = openedAtEnd.current = false;
         else if (holding) leaving = true;
       }
       last = y;
@@ -568,6 +572,30 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
       // same frame as this one must be measured from here, not from before it.
       last = window.scrollY;
     };
+    // What a person opens stays where they pressed it. What it adds is not the page going on, so with it the page lets go of
+    // its end, and takes hold again where it closes there. A press is drawn in the next frame, before this counts it off.
+    let presses = 0;
+    let tall = page.scrollHeight;
+    const onClick = (e: MouseEvent) => {
+      const opens = e.target instanceof Element ? e.target.closest('[aria-expanded], [aria-pressed], summary') : null;
+      if (!opens || !stage.current?.contains(opens)) return;
+      presses += 1;
+      requestAnimationFrame(() => requestAnimationFrame(() => (presses -= 1)));
+    };
+    const onSize = () => {
+      const more = page.scrollHeight - tall;
+      tall = page.scrollHeight;
+      if (presses === 0 || more === 0) return stick();
+      if (more > 0 && locked.current) {
+        locked.current = false;
+        openedAtEnd.current = true;
+      } else if (more < 0 && atBottom()) {
+        locked.current = true;
+        openedAtEnd.current = false;
+      }
+      last = window.scrollY;
+    };
+    window.addEventListener('click', onClick);
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('touchmove', onTouch, { passive: true });
@@ -575,10 +603,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     window.addEventListener('pointerdown', onDown);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-    const observer = new ResizeObserver(stick);
+    const observer = new ResizeObserver(onSize);
     if (root.current) observer.observe(root.current);
     stick();
     return () => {
+      window.removeEventListener('click', onClick);
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('touchmove', onTouch);
@@ -604,6 +633,15 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     const is = read === undefined ? undefined : top(read);
     if (was !== undefined && is !== undefined) window.scrollBy(0, is - was);
     root.current?.querySelector<HTMLElement>('[data-details]')?.focus({ preventScroll: true });
+  };
+
+  /** DISPATCH, for what the person says or runs: it comes in at the end, and they look for it there, also from what they opened. */
+  const toTheEnd = (dispatch: NonNullable<ComposerProps['dispatch']>) => (command: Command) => {
+    if (openedAtEnd.current && (command.kind === 'ask' || command.kind === 'steer' || command.kind === 'shell')) {
+      locked.current = true;
+      openedAtEnd.current = false;
+    }
+    return dispatch(command);
   };
 
   const anchorRef = (id: string) => (el: HTMLElement | null) => {
@@ -802,7 +840,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                       : null}
                   </section>
                 )))}
-                {plain && beside.next && composer?.dispatch && !playing ? <WhatNext next={beside.next} act={composer.dispatch} onPutBack={putBack} /> : null}
+                {plain && beside.next && composer?.dispatch && !playing ? <WhatNext next={beside.next} act={toTheEnd(composer.dispatch)} onPutBack={putBack} /> : null}
               </div>
               {cabled.length > 0 ? <Wiring nets={cabled} lit={hot.branches} /> : null}
               {lanes.map((slot) => (
@@ -887,6 +925,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 nearTimeout={session.eras.at(-1)?.nodes.some((n) => n.kind === 'tool' && n.running && n.tool === 'bash' && n.nearTimeout !== undefined) ?? false}
                 playing={playing}
                 {...composer}
+                {...(composer.dispatch ? { dispatch: toTheEnd(composer.dispatch) } : {})}
               />
             </div>
             ) : null}
