@@ -1,0 +1,7 @@
+{"compaction_persists":true,"fork_delivery":"meditation","head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tool_output":"capped","tool_output_max_bytes":51200,"tool_output_max_lines":2000,"tools":["bash"],"version":56}
+{"command":"npm test","cwd":"~/projects/my-app","isolation":"sandbox","kind":"shell","network":"none","seq":1,"t":5}
+{"exit":0,"kind":"shell.ended","outcome":"exited","seq":2,"shell":1,"shown":"","t":10}
+{"kind":"ask","seq":3,"t":15,"text":"Go on.","turn":1}
+{"from":"awaiting","kind":"settlement","seq":4,"t":20,"to":"turn"}
+{"kind":"notice","seq":5,"shell":1,"t":25,"text":"The user ran this command in the project folder:\n```sh\nnpm test\n```\nIt ended.","turn":1}
+{"kind":"notice","seq":6,"shell":1,"t":30,"text":"The user ran this command in the project folder:\n```sh\nnpm test\n```\nIt ended.","turn":1}

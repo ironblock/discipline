@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_PREFS, applies, modeOf, readPrefs, stillOf, wiringOf } from './prefs.ts';
+import { DEFAULT_PREFS, applies, modeOf, readPrefs, stillOf, visitOf, wiringOf } from './prefs.ts';
 
 describe('preferences', () => {
   it('read back what was stored, each falling back to the default on its own', () => {
@@ -18,6 +18,21 @@ describe('preferences', () => {
   it('let the address override any of them, when it names a real choice', () => {
     const got = readPrefs('{"theme":"paper"}', { theme: 'emboss', connectors: 'sweep', corners: 'wobbly', mode: null });
     expect(got).toMatchObject({ theme: 'emboss', connectors: 'sweep', corners: 'round', mode: 'system' });
+  });
+
+  it('open the plain page, until the person has opened the details; for one visit the address says it, or the kitchen sink', () => {
+    const drawn = (stored: string | null, address: string) => readPrefs(stored, visitOf(new URLSearchParams(address))).details;
+    expect(DEFAULT_PREFS.details).toBe('off');
+    expect(drawn('{"details":"on"}', '')).toBe('on');
+    expect(drawn('{"theme":"paper"}', '')).toBe('off');
+    expect(drawn(null, '?details=on')).toBe('on');
+    expect(drawn('{"details":"on"}', '?details=off')).toBe('off');
+    expect(drawn(null, '?session=kitchen-sink')).toBe('on');
+    expect(drawn(null, '?session=kitchen-sink&details=off')).toBe('off');
+    expect(drawn(null, '?session=quake-fps')).toBe('off');
+    expect(visitOf(new URLSearchParams('?theme=paper&speed=4'))).toMatchObject({ theme: 'paper', mode: null });
+    // Their button is on the page itself.
+    expect(applies('details', DEFAULT_PREFS)).toBe(false);
   });
 
   it('follow the system’s dark or light, and its reduced motion, when asked to', () => {

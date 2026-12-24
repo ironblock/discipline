@@ -29,6 +29,11 @@ pub struct Old {
     turns: u64,
     /// The first words of its first ask; none when nothing was asked.
     ask: Option<String>,
+    /// When the session began that this one goes on from, when it goes on from
+    /// one.
+    pub from: Option<u64>,
+    /// Why no session could go on from it when it was listed, as a sentence.
+    pub why_not: Option<String>,
 }
 
 /// `diet-drive sessions`' arguments for the sessions whose folders are in DIR.
@@ -57,18 +62,56 @@ fn old(dir: &Path, line: &[u8]) -> Option<Old> {
     let log = PathBuf::from(text("log")?);
     let folder = log.parent()?.to_owned();
     let id = folder.file_name()?.to_str()?.to_owned();
-    (log == dir.join(&id).join(LOG)).then_some(Old {
+    if log != dir.join(&id).join(LOG) {
+        return None;
+    }
+    let project = text("worktree");
+    Some(Old {
         id,
         folder,
-        project: text("worktree"),
+        // `diet-drive` knows whether a log can be gone on with, and leaves the
+        // folder to be looked for here.
+        why_not: text("why_not").or_else(|| stuck_in(project.as_deref())),
+        project,
         began: line.get("opened")?.as_u64()?,
         model: text("model")?,
         turns: line.get("turns")?.as_u64()?,
         ask: text("ask"),
+        from: line.get("from").and_then(Value::as_u64),
     })
 }
 
+/// Why no session can go on in the project folder PROJECT, as a sentence. None
+/// when one can.
+fn stuck_in(project: Option<&str>) -> Option<String> {
+    let Some(project) = project else {
+        return Some("Its log does not say which project folder it worked in.".to_owned());
+    };
+    let gone = !Path::new(project).is_dir();
+    gone.then(|| format!("Its project folder {project} is not there."))
+}
+
 impl Old {
+    /// Whether anything was asked in it. The list shows no other, but for the one
+    /// that runs (`src/ui/Sessions.tsx`).
+    pub fn was_asked(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    /// The project folder that a session which goes on from this one works in: its
+    /// own.
+    ///
+    /// # Errors
+    ///
+    /// Why none can go on from it now, as a sentence.
+    pub fn goes_on_in(&self) -> Result<&str, String> {
+        let project = self.project.as_deref();
+        match self.why_not.clone().or_else(|| stuck_in(project)) {
+            Some(why) => Err(why),
+            None => Ok(project.unwrap_or_default()),
+        }
+    }
+
     /// What the page is told of it. RUNNING marks the session that runs now.
     pub fn told(&self, running: bool) -> Value {
         json!({
@@ -78,6 +121,8 @@ impl Old {
             "model": self.model,
             "turns": self.turns,
             "ask": self.ask,
+            "from": self.from,
+            "whyNot": self.why_not,
             "running": running,
         })
     }
@@ -107,6 +152,8 @@ pub fn of_a_test(id: &str) -> Old {
         model: "my-model".to_owned(),
         turns: 12,
         ask: Some("Fix the parser.".to_owned()),
+        from: None,
+        why_not: None,
     }
 }
 
@@ -114,7 +161,7 @@ pub fn of_a_test(id: &str) -> Old {
 mod tests {
     use std::path::Path;
 
-    use super::{args, listed, of_a_test};
+    use super::{Old, args, listed, of_a_test};
 
     /// The line that `diet-drive sessions` prints for the log at LOG.
     fn line(log: &str) -> Vec<u8> {
@@ -144,7 +191,11 @@ mod tests {
             line("/data/sessions/one/session.log"),
         ];
         let old = listed(dir, &printed).expect("listed");
-        assert_eq!(old, [of_a_test("two"), of_a_test("one")]);
+        let there = |id| Old {
+            why_not: Some("Its project folder /projects/my-app is not there.".to_owned()),
+            ..of_a_test(id)
+        };
+        assert_eq!(old, [there("two"), there("one")]);
         assert_eq!(
             old[0].told(true),
             serde_json::json!({
@@ -154,6 +205,8 @@ mod tests {
                 "model": "my-model",
                 "turns": 12,
                 "ask": "Fix the parser.",
+                "from": null,
+                "whyNot": "Its project folder /projects/my-app is not there.",
                 "running": true,
             })
         );
@@ -179,6 +232,44 @@ mod tests {
             assert_eq!(listed(dir, &[line(elsewhere)]), Ok(vec![]), "{elsewhere}");
         }
         assert_eq!(listed(dir, &[b"no JSON".to_vec()]), Ok(vec![]));
+    }
+
+    /// A session goes on in the project folder of the one before it. The engine
+    /// knows whether it can, and the shell whether the folder is still there.
+    #[test]
+    fn a_session_goes_on_in_its_own_folder_or_says_why_it_cannot() {
+        let listed_with = |worktree: serde_json::Value, why_not: serde_json::Value| {
+            let line = line("/data/sessions/one/session.log");
+            let mut line: serde_json::Value = serde_json::from_slice(&line).expect("a line");
+            line["worktree"] = worktree;
+            line["why_not"] = why_not;
+            line["from"] = 1_790_000_000_000_u64.into();
+            let printed = [line.to_string().into_bytes()];
+            let listed = listed(Path::new("/data/sessions"), &printed).expect("listed");
+            listed[0].clone()
+        };
+        let none = || serde_json::Value::Null;
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let old = listed_with(here.clone().into(), none());
+        assert_eq!(old.goes_on_in(), Ok(here.as_str()));
+        assert_eq!(old.told(false)["whyNot"], none());
+        assert_eq!(old.told(false)["from"], 1_790_000_000_000_u64);
+        for (worktree, why_not, why) in [
+            ("/nowhere".into(), none(), "/nowhere is not there"),
+            (none(), none(), "does not say which project folder"),
+            (here.into(), "A newer version wrote it.".into(), "A newer"),
+        ] {
+            let old = listed_with(worktree, why_not);
+            let said = old.goes_on_in().expect_err(why);
+            assert!(said.contains(why), "{said}");
+            assert_eq!(old.told(false)["whyNot"], said);
+        }
+        // Looked for again at the start: the folder may have gone since.
+        let gone = Old {
+            project: Some("/nowhere".to_owned()),
+            ..of_a_test("one")
+        };
+        assert!(gone.goes_on_in().is_err());
     }
 
     #[test]

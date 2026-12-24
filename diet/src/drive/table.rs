@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::drive::carry::carried_phase;
 use crate::drive::pair::BATCH;
 use crate::drive::scenario::{RUNS, repeat_dir};
-use crate::formats::log::{self, Event, ToolOutcome};
+use crate::formats::log::{self, Event, Lane, ToolOutcome};
 
 /// The bootstrap's draws.
 pub const DRAWS: usize = 10_000;
@@ -408,6 +409,101 @@ fn task_rows(tasks: &BTreeSet<String>) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// How many runs a pass rate is given for (#965).
+const PASSES: [u64; 2] = [1, 3];
+
+/// Of `n` graded runs of a task, `right` of them right, what `k` come to,
+/// drawn without putting one back (#965): the chance that at least one is
+/// right, `pass@k`, and the chance that all are, `pass^k`. None with fewer
+/// than `k` runs, never 0.
+fn pass(right: u64, n: u64, k: u64) -> [f64; 2] {
+    if n < k {
+        return [f64::NAN; 2];
+    }
+    // C(of, k) / C(n, k): the chance that all `k` are among those `of` runs.
+    let all_among = |of: u64| -> f64 {
+        (0..k)
+            .map(|drawn| count(of.saturating_sub(drawn)) / count(n - drawn))
+            .product()
+    };
+    [1.0 - all_among(n - right), all_among(right)]
+}
+
+/// Each arm's pass rates (#965): every task's in the JSON, and their mean over
+/// the tasks there and in the Markdown. A run is right on a task when one of
+/// its grades is, and one that was not graded on it is not counted. `None`
+/// when no run was graded.
+fn pass_rates(arms: &[ArmRuns], tasks: &BTreeSet<String>) -> Option<(serde_json::Value, String)> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = PASSES
+        .iter()
+        .flat_map(|k| [format!("pass@{k}"), format!("pass^{k}")])
+        .collect();
+    let keyed = |values: &[f64]| -> serde_json::Map<String, serde_json::Value> {
+        let values = values.iter().copied().map(number);
+        names.iter().cloned().zip(values).collect()
+    };
+    let mut by_arm = serde_json::Map::new();
+    let mut means: Vec<Vec<String>> = Vec::new();
+    for (arm, runs) in arms {
+        let mut by_task = serde_json::Map::new();
+        let mut rates: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
+        for task in tasks {
+            let graded: Vec<bool> = runs
+                .iter()
+                .filter_map(|run| run.tasks.get(task))
+                .map(Option::is_some)
+                .collect();
+            let n = graded.len() as u64;
+            let right = graded.iter().filter(|right| **right).count() as u64;
+            let values: Vec<f64> = PASSES.iter().flat_map(|k| pass(right, n, *k)).collect();
+            let mut held = keyed(&values);
+            held.insert("runs".to_owned(), n.into());
+            held.insert("right".to_owned(), right.into());
+            by_task.insert(task.clone(), held.into());
+            for (rate, value) in rates.iter_mut().zip(values) {
+                rate.push(value);
+            }
+        }
+        let mean_of: Vec<f64> = rates.iter().map(|rate| mean(rate)).collect();
+        means.push(
+            rates
+                .iter()
+                .zip(&mean_of)
+                .map(
+                    |(rate, mean)| match rate.iter().filter(|v| !v.is_nan()).count() {
+                        0 => "n/a".to_owned(),
+                        over => format!("{} ({over} of {} tasks)", shown(*mean), rate.len()),
+                    },
+                )
+                .collect(),
+        );
+        by_arm.insert(
+            arm.clone(),
+            serde_json::json!({"mean": keyed(&mean_of), "tasks": by_task}),
+        );
+    }
+    let mut markdown = String::from(
+        "\n## Pass rates\n\nThe chance that at least one of k runs of a task is right (`pass@k`), and \
+         that all k are (`pass^k`), by the runs of this batch. Each is the mean over the tasks \
+         with k graded runs or more; `table.json` has every task's.\n\n| rate |",
+    );
+    for (arm, _) in arms {
+        let _ = write!(markdown, " {arm} |");
+    }
+    let _ = writeln!(markdown, "\n|{}", " --- |".repeat(1 + arms.len()));
+    for (at, name) in names.iter().enumerate() {
+        let _ = write!(markdown, "| {name} |");
+        for arm in &means {
+            let _ = write!(markdown, " {} |", arm[at]);
+        }
+        markdown.push('\n');
+    }
+    Some((by_arm.into(), markdown))
 }
 
 /// One row per task and outcome a run's `outcomes.json` names (#942): 1 for
@@ -846,6 +942,20 @@ fn baseline_of(dir: &Path, names: &BTreeSet<&str>) -> Result<String, String> {
     }
 }
 
+/// What the Markdown opens with: the batch, its baseline and its runs, and how
+/// the deltas were drawn.
+fn head(digest: Option<&str>, baseline: &str, ran: &BTreeMap<&str, usize>, seed: u64) -> String {
+    let runs: Vec<String> = ran.iter().map(|(name, n)| format!("{name} {n}")).collect();
+    format!(
+        "# Arms table\n\nBatch `{}`, baseline `{baseline}`. Runs per arm: {}. Each delta is an \
+         arm's minus the baseline's, with a 95% percentile interval over {DRAWS} draws, each \
+         arm's runs resampled independently, seed {seed}. At small N the interval describes the \
+         runs; it is not a test.\n\n",
+        digest.unwrap_or("?"),
+        runs.join(", ")
+    )
+}
+
 /// The Markdown table's head: a column per arm's spread, in name order,
 /// two per other arm's deltas against `baseline`, then the primary
 /// measure's row.
@@ -876,6 +986,249 @@ fn header(arms: &[ArmRuns], baseline: &str) -> String {
     markdown
 }
 
+/// The most characters of a turn's reply that the turns' view shows.
+const REPLY_CHARS: usize = 200;
+
+/// A phase proposal in one turn, and what the log says became of it.
+struct Proposal {
+    by: String,
+    from: Option<String>,
+    to: String,
+    /// The lines that answered or ruled on it: their kind and what they say.
+    results: Vec<(&'static str, String)>,
+}
+
+/// One turn of one run, as its log shows it.
+struct TurnView {
+    /// `first` or `later`: the session of the run (#948) that the turn is in.
+    session: &'static str,
+    turn: u32,
+    /// The phase it opened in; none when the log records no phase.
+    phase: Option<String>,
+    /// The first [`REPLY_CHARS`] characters of its last non-empty trunk reply.
+    reply: String,
+    proposals: Vec<Proposal>,
+}
+
+/// The phase proposals in `lines[range]`, each with the lines that answered
+/// or ruled on it, looked for in the rest of the log.
+fn proposals_of(lines: &[log::Line], range: std::ops::Range<usize>) -> Vec<Proposal> {
+    let (begin, span) = (range.start, &lines[range]);
+    span.iter()
+        .enumerate()
+        .filter_map(|(m, line)| {
+            let Event::PhaseProposed {
+                by, call, from, to, ..
+            } = &line.event
+            else {
+                return None;
+            };
+            let key = call.clone().or_else(|| {
+                span[m + 1..].iter().find_map(|line| match &line.event {
+                    Event::PhaseAnswered { call, .. } => Some(call.clone()),
+                    _ => None,
+                })
+            });
+            let results = key.map_or_else(Vec::new, |key| {
+                lines[begin + m + 1..]
+                    .iter()
+                    .filter_map(|line| match &line.event {
+                        Event::PhaseAnswered {
+                            call,
+                            accepted,
+                            reason,
+                        } if *call == key => Some((
+                            "phase.answered",
+                            format!(
+                                "{}{}",
+                                if *accepted { "accepted" } else { "declined" },
+                                reason.as_ref().map_or(String::new(), |r| format!(": {r}"))
+                            ),
+                        )),
+                        Event::PhaseRuled {
+                            call: Some(call),
+                            choice,
+                            ..
+                        } if *call == key => Some(("phase.ruled", choice.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            Some(Proposal {
+                by: by.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                results,
+            })
+        })
+        .collect()
+}
+
+/// `text` on one line, cut to its first [`REPLY_CHARS`] characters.
+fn one_line_cut(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(REPLY_CHARS) {
+        Some((at, _)) => format!("{}…", &flat[..at]),
+        None => flat,
+    }
+}
+
+/// Each turn of one session's log, in order: the phase it opened in, its
+/// last trunk reply, and its phase proposals with their results.
+fn turns_of(lines: &[log::Line], session: &'static str) -> Vec<TurnView> {
+    let trunk: BTreeSet<u64> = lines
+        .iter()
+        .filter(|line| {
+            matches!(
+                line.event,
+                Event::Request {
+                    lane: Lane::Trunk,
+                    ..
+                }
+            )
+        })
+        .map(|line| line.seq)
+        .collect();
+    let asks: Vec<usize> = (0..lines.len())
+        .filter(|&at| matches!(lines[at].event, Event::Ask { .. }))
+        .collect();
+    // A turn's span starts after the turn before it settled, so that a
+    // proposal the operator made before its ask is the turn's.
+    let begins: Vec<usize> = asks
+        .iter()
+        .map(|&at| {
+            lines[..at]
+                .iter()
+                .rposition(|line| matches!(line.event, Event::TurnSettled { .. }))
+                .map_or(0, |settled| settled + 1)
+        })
+        .collect();
+    asks.iter()
+        .enumerate()
+        .filter_map(|(n, &at)| {
+            let Event::Ask { turn, .. } = lines[at].event else {
+                return None;
+            };
+            let begin = begins[n];
+            let end = begins.get(n + 1).copied().unwrap_or(lines.len());
+            let span = &lines[begin..end];
+            let reply = span
+                .iter()
+                .rev()
+                .find_map(|line| match &line.event {
+                    Event::Response {
+                        to_request, text, ..
+                    } if trunk.contains(to_request) && !text.is_empty() => Some(one_line_cut(text)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let proposals = proposals_of(lines, begin..end);
+            Some(TurnView {
+                session,
+                turn,
+                phase: carried_phase(lines, lines[at].seq),
+                reply,
+                proposals,
+            })
+        })
+        .collect()
+}
+
+/// The turns of a run's later session (#948), none when it did not go on.
+fn later_turns(dir_of_run: &Path) -> Vec<TurnView> {
+    std::fs::read_to_string(dir_of_run.join("next").join("session.log"))
+        .ok()
+        .and_then(|text| log::parse(&text).ok())
+        .map_or_else(Vec::new, |lines| turns_of(&lines, "later"))
+}
+
+/// The turns' view (#1085) of the runs, in the order given: the JSON, and
+/// the Markdown section that stands above the table. Each run is its arm,
+/// its repeat and its turns.
+fn turns_view(runs: &[(String, u64, Vec<TurnView>)]) -> (serde_json::Value, String) {
+    let phased = runs
+        .iter()
+        .any(|(_, _, turns)| turns.iter().any(|turn| turn.phase.is_some()));
+    let mut markdown = String::from(
+        "## Turns\n\nEach run in the order of `runs.jsonl`, and each turn of it. The reply is the \
+         first 200 characters of the turn's last `response` on the `trunk` lane",
+    );
+    if phased {
+        markdown.push_str(
+            ". The phase is the one the turn opened in, from `session.start`, `phase.started`, \
+             `phase.ruled` and `meditation`. A proposal is a `phase.proposed` line, with the \
+             `phase.answered` and `phase.ruled` lines that name its call",
+        );
+    }
+    markdown.push_str(". No model is asked and nothing judges a turn.\n\n");
+    let mut json_runs = Vec::new();
+    for (arm, repeat, turns) in runs {
+        let mut json_turns = Vec::new();
+        for turn in turns {
+            let session = if turn.session == "later" {
+                ", later session"
+            } else {
+                ""
+            };
+            let phase = turn
+                .phase
+                .as_ref()
+                .map_or(String::new(), |phase| format!(", phase {phase}"));
+            let _ = writeln!(
+                markdown,
+                "- `{arm}` repeat {repeat}{session}, turn {}{phase}: \"{}\"",
+                turn.turn, turn.reply
+            );
+            let mut json_proposals = Vec::new();
+            for proposal in &turn.proposals {
+                let from = proposal
+                    .from
+                    .as_ref()
+                    .map_or(String::new(), |from| format!("{from} "));
+                let results: Vec<String> = proposal
+                    .results
+                    .iter()
+                    .map(|(kind, what)| format!("`{kind}` {what}"))
+                    .collect();
+                let _ = writeln!(
+                    markdown,
+                    "  - `phase.proposed` by {}, {from}to {}: {}",
+                    proposal.by,
+                    proposal.to,
+                    if results.is_empty() {
+                        "no result".to_owned()
+                    } else {
+                        results.join(", ")
+                    }
+                );
+                json_proposals.push(serde_json::json!({
+                    "by": proposal.by,
+                    "from": proposal.from,
+                    "to": proposal.to,
+                    "results": proposal.results.iter()
+                        .map(|(kind, what)| serde_json::json!({"line": kind, "says": what}))
+                        .collect::<Vec<_>>(),
+                }));
+            }
+            let mut json_turn = serde_json::json!({
+                "session": turn.session,
+                "turn": turn.turn,
+                "reply": turn.reply,
+            });
+            if let Some(phase) = &turn.phase {
+                json_turn["phase"] = phase.clone().into();
+            }
+            if !json_proposals.is_empty() {
+                json_turn["proposals"] = json_proposals.into();
+            }
+            json_turns.push(json_turn);
+        }
+        json_runs.push(serde_json::json!({"arm": arm, "repeat": repeat, "turns": json_turns}));
+    }
+    markdown.push('\n');
+    (serde_json::Value::Array(json_runs), markdown)
+}
+
 /// A batch's table (#914, #932), from `dir`'s `runs.jsonl` and each run's
 /// log at `dir/<arm>/repeat-NN/session.log`, its draws seeded by `seed`:
 /// each arm's receipts, and each other arm's deltas against the baseline,
@@ -889,6 +1242,7 @@ fn header(arms: &[ArmRuns], baseline: &str) -> String {
 pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), String> {
     let mut receipts: BTreeMap<String, Vec<Receipts>> = BTreeMap::new();
     let mut batches = BTreeSet::new();
+    let mut turns = Vec::new();
     for run in ran(dir)? {
         let path = repeat_dir(&dir.join(&run.arm), run.repeat).join("session.log");
         let text = std::fs::read_to_string(&path)
@@ -918,6 +1272,9 @@ pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), Strin
             outcomes: outcomes_in(dir_of_run),
             ..Receipts::of(&lines, run.unmet)
         };
+        let mut run_turns = turns_of(&lines, "first");
+        run_turns.extend(later_turns(dir_of_run));
+        turns.push((run.arm.clone(), run.repeat, run_turns));
         receipts
             .entry(run.arm)
             .or_default()
@@ -964,21 +1321,11 @@ pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), Strin
         .iter()
         .map(|(name, runs)| (name.as_str(), runs.len()))
         .collect();
-    let mut head = String::new();
-    let _ = writeln!(
-        head,
-        "# Arms table\n\nBatch `{}`, baseline `{baseline}`. Runs per arm: {}. Each delta is an \
-         arm's minus the baseline's, with a 95% percentile interval over {DRAWS} draws, each \
-         arm's runs resampled independently, seed {seed}. At small N the interval describes the \
-         runs; it is not a test.\n",
-        digest.as_deref().unwrap_or("?"),
-        ran.iter()
-            .map(|(name, n)| format!("{name} {n}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let json = serde_json::json!({
+    let head = head(digest.as_deref(), &baseline, &ran, seed);
+    let (turns_json, turns_markdown) = turns_view(&turns);
+    let mut json = serde_json::json!({
         "arms": digest,
+        "turns": turns_json,
         "baseline": baseline,
         "seed": seed,
         "draws": DRAWS,
@@ -986,7 +1333,11 @@ pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), Strin
         "primary_measure": PRIMARY_MEASURE,
         "rows": json_rows,
     });
-    Ok((json, head + &markdown))
+    if let Some((rates, section)) = pass_rates(&arms, &tasks) {
+        json["pass_rates"] = rates;
+        markdown.push_str(&section);
+    }
+    Ok((json, head + &turns_markdown + &markdown))
 }
 
 #[cfg(test)]
@@ -1040,6 +1391,76 @@ mod tests {
         );
         assert!((value(&both) - 1.0).abs() < f64::EPSILON);
         assert!(value(&memory_alone).abs() < f64::EPSILON);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1085: a batch's turns stand above its table, run by run in the order
+    /// of `runs.jsonl`. Where every run of one arm opens in the wrong phase,
+    /// the first line of each of those runs says so, with the reply and the
+    /// proposal and its results as the log has them.
+    #[test]
+    fn a_batch_shows_each_runs_turns_before_its_means() {
+        const LOG: &str = include_str!(
+            "../../formats/log/fixtures/valid/a-v47-a-phase-move-at-the-turns-next-request.jsonl"
+        );
+        let dir = std::env::temp_dir().join(format!("diet-table-turns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hex = "0".repeat(64);
+        let mut runs = String::new();
+        for (arm, opens) in [("a", "plan"), ("b", "review")] {
+            for repeat in 1..=2 {
+                let run = format!(
+                    r#""run":{{"arm":"{arm}","arms":"{hex}","of":2,"repeat":{repeat},"script_sha256":"{hex}"}}"#
+                );
+                let text = LOG.replace(
+                    r#""opening_phase":"plan""#,
+                    &format!(r#""opening_phase":"{opens}",{run}"#),
+                );
+                assert!(text.contains(&run));
+                let at = dir.join(arm).join(format!("repeat-{repeat:02}"));
+                std::fs::create_dir_all(&at).expect("the run's directory");
+                std::fs::write(at.join("session.log"), text).expect("the run's log");
+                let _ = writeln!(runs, r#"{{"arm":"{arm}","repeat":{repeat}}}"#);
+            }
+        }
+        std::fs::write(dir.join(RUNS), runs).expect("runs.jsonl");
+        std::fs::write(dir.join(BATCH), r#"{"baseline":"a"}"#).expect("batch.json");
+        let (json, markdown) = table(&dir, SEED).expect("the batch's table");
+        let turns: Vec<&str> = markdown
+            .lines()
+            .skip_while(|line| *line != "## Turns")
+            .filter(|line| line.starts_with("- "))
+            .collect();
+        assert_eq!(turns.len(), 4, "one line a turn, one turn a run: {turns:?}");
+        for (line, (arm, phase)) in turns.iter().zip([
+            ("a", "plan"),
+            ("a", "plan"),
+            ("b", "review"),
+            ("b", "review"),
+        ]) {
+            assert!(
+                line.starts_with(&format!("- `{arm}` repeat"))
+                    && line.contains(&format!("turn 1, phase {phase}: \"Building.\"")),
+                "{line}"
+            );
+        }
+        assert!(
+            markdown.contains(
+                "  - `phase.proposed` by operator, plan to build: `phase.answered` accepted: \
+                 planned, `phase.ruled` meditation"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.find("## Turns") < markdown.find("| row |"),
+            "the turns stand above the table"
+        );
+        assert_eq!(json["turns"][2]["arm"], "b");
+        assert_eq!(json["turns"][2]["turns"][0]["phase"], "review");
+        assert_eq!(
+            json["turns"][0]["turns"][0]["proposals"][0]["results"][1]["line"],
+            "phase.ruled"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1138,6 +1559,73 @@ mod tests {
             ..hosted
         };
         assert_eq!(prefill_of(None, Some(&unreported)), None);
+    }
+
+    /// #965, by hand, over four runs an arm: T1 is right in every run, T2 in
+    /// none. T3 is right in three runs of arm a and in one of arm b, and T4 in
+    /// none and in one. So from a to b `pass@3` rises, since each task is right
+    /// now and then, and `pass^3` falls, since none is right each time. T5 was
+    /// graded in two runs, which say nothing of three.
+    #[test]
+    fn the_pass_rates_say_whether_one_run_of_k_is_right_and_whether_all_are() {
+        let arm = |name: &str, right: [u64; 5]| {
+            let runs = (0..4)
+                .map(|run| Receipts {
+                    tasks: (1..)
+                        .zip(right)
+                        .filter(|(task, _)| *task < 5 || run < 2)
+                        .map(|(task, right)| (format!("T{task}"), (run < right).then_some(1)))
+                        .collect(),
+                    ..Receipts::default()
+                })
+                .collect();
+            (name.to_owned(), runs)
+        };
+        let arms: [ArmRuns; 2] = [arm("a", [4, 0, 3, 0, 1]), arm("b", [4, 0, 1, 1, 1])];
+        let tasks: BTreeSet<String> = (1..=5).map(|task| format!("T{task}")).collect();
+        let (json, markdown) = pass_rates(&arms, &tasks).expect("graded");
+        let rate = |arm: &str, task: &str, name: &str| json[arm]["tasks"][task][name].clone();
+        let is = |found: &serde_json::Value, value: f64| {
+            let found = found.as_f64().expect("a rate");
+            assert!((found - value).abs() < 1e-12, "{found} is not {value}");
+        };
+        for (arm, task, rates) in [
+            ("a", "T1", [1.0, 1.0, 1.0, 1.0]),
+            ("a", "T2", [0.0, 0.0, 0.0, 0.0]),
+            ("a", "T3", [0.75, 0.75, 1.0, 0.25]),
+            ("a", "T4", [0.0, 0.0, 0.0, 0.0]),
+            ("b", "T1", [1.0, 1.0, 1.0, 1.0]),
+            ("b", "T2", [0.0, 0.0, 0.0, 0.0]),
+            ("b", "T3", [0.25, 0.25, 0.75, 0.0]),
+            ("b", "T4", [0.25, 0.25, 0.75, 0.0]),
+        ] {
+            for (name, value) in ["pass@1", "pass^1", "pass@3", "pass^3"].iter().zip(rates) {
+                is(&rate(arm, task, name), value);
+            }
+        }
+        assert_eq!(rate("a", "T5", "runs"), 2);
+        assert_eq!(rate("a", "T5", "right"), 1);
+        is(&rate("a", "T5", "pass^1"), 0.5);
+        assert!(rate("a", "T5", "pass@3").is_null() && rate("a", "T5", "pass^3").is_null());
+        // The mean over the four tasks that have three runs.
+        for (arm, at_three, all_three) in [("a", 0.5, 0.3125), ("b", 0.625, 0.25)] {
+            is(&json[arm]["mean"]["pass@3"], at_three);
+            is(&json[arm]["mean"]["pass^3"], all_three);
+        }
+        assert!(
+            markdown.ends_with(
+                "| rate | a | b |\n| --- | --- | --- |\n\
+                 | pass@1 | 0.45 (5 of 5 tasks) | 0.40 (5 of 5 tasks) |\n\
+                 | pass^1 | 0.45 (5 of 5 tasks) | 0.40 (5 of 5 tasks) |\n\
+                 | pass@3 | 0.50 (4 of 5 tasks) | 0.62 (4 of 5 tasks) |\n\
+                 | pass^3 | 0.31 (4 of 5 tasks) | 0.25 (4 of 5 tasks) |\n"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            pass_rates(&arms, &BTreeSet::new()).is_none(),
+            "nothing graded"
+        );
     }
 
     /// The median and the mean, by hand.

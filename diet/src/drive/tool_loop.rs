@@ -16,12 +16,12 @@
 //! ((f)), a free read run with git's configured programs off ((e)), and the
 //! digests an `npm` approval binds to (point 6), and a `pnpm` one (#482).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use crate::client::shape::ToolDefinition;
+use crate::client::shape::{Message, ToolDefinition};
 use crate::client::vocabulary;
 use crate::digest::sha256_hex;
 use crate::formats::log;
@@ -464,9 +464,11 @@ pub fn bash_tool_before_its_description() -> ToolDefinition {
 pub struct Call {
     /// Its index in the response.
     pub index: u64,
-    /// Its id, as the first fragment carrying one said. Empty if none did.
+    /// Its id, as the first fragment carrying one said, or the one that the
+    /// drive gave it ([`Calls::into_calls`]).
     pub id: String,
-    /// The function's name, likewise.
+    /// The function's name, as the first fragment carrying one said. Empty if
+    /// none did.
     pub name: String,
     /// The arguments text, every fragment in order.
     pub arguments: String,
@@ -504,10 +506,33 @@ impl Calls {
         self.0.is_empty()
     }
 
-    /// The calls, by index.
+    /// The calls of the answer to `request`, by index, each under an id that no
+    /// call before it has, in `conversation` or in the answer. The server's own
+    /// stands where it is one. A call that came with none, or with one that a
+    /// call has already (#431), gets `drive-<request>-<index>`: a result says
+    /// which call it answers by the id alone. What the server sent stays on the
+    /// log's `delta` lines.
     #[must_use]
-    pub fn into_calls(self) -> Vec<Call> {
-        self.0.into_values().collect()
+    pub fn into_calls(self, request: u64, conversation: &[Message]) -> Vec<Call> {
+        let mut taken: BTreeSet<String> = conversation
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .map(|call| call.id.clone())
+            .collect();
+        let mut calls: Vec<Call> = self.0.into_values().collect();
+        for call in &mut calls {
+            if call.id.is_empty() || taken.contains(&call.id) {
+                let given = format!("drive-{request}-{}", call.index);
+                // The conversation may have come from another session, whose
+                // requests were numbered from the start too.
+                call.id = std::iter::once(given.clone())
+                    .chain((2..=u32::MAX).map(|n| format!("{given}-{n}")))
+                    .find(|id| !taken.contains(id))
+                    .unwrap_or(given);
+            }
+            taken.insert(call.id.clone());
+        }
+        calls
     }
 }
 
@@ -1182,10 +1207,8 @@ pub(crate) fn git_reading(worktree: &Path, args: &[&str]) -> Option<std::process
     command
         .args(GIT_FREE_CONFIG)
         .args(args)
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
+        .current_dir(worktree);
+    crate::isolation::said_by(&mut command).ok()
 }
 
 /// git's own reading of what a free read depends on in `worktree`:
@@ -1245,20 +1268,7 @@ pub type AliasReader = fn(&Path, &str) -> Option<String>;
 /// `PATH` and `HOME` passed: no repository hook runs for `git config`.
 #[must_use]
 pub fn git_alias(worktree: &Path, name: &str) -> Option<String> {
-    let mut command = Command::new("git");
-    command.env_clear();
-    for key in ["PATH", "HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    let output = command
-        .args(GIT_FREE_CONFIG)
-        .args(["config", "--get", &format!("alias.{name}")])
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let output = git_reading(worktree, &["config", "--get", &format!("alias.{name}")])?;
     if !output.status.success() {
         return None;
     }
@@ -1610,7 +1620,8 @@ fn free_read(words: &[String]) -> Vec<String> {
     run
 }
 
-/// What a refused call shows the model, in the ordinary register.
+/// What a refused call shows the model, in the ordinary register: `detail` is
+/// the denylist's entry, or the call's arguments.
 #[must_use]
 pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
     match reason {
@@ -1621,12 +1632,84 @@ pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
         log::ToolRefusal::Declined => {
             "(the drive did not run this command: the user declined it.)\n".to_owned()
         }
-        log::ToolRefusal::Unparsable => format!(
-            "(the drive did not run this call: its arguments are not the JSON object \
-             {{\"command\": \"...\"}} the `{BASH}` tool takes.)\n"
-        ),
+        // With the parser's own error: the model finds its call in the
+        // conversation as what could be read of it, which looks right.
+        log::ToolRefusal::Unparsable => {
+            let read = serde_json::from_str::<serde_json::Value>(detail);
+            let why = read
+                .err()
+                .map_or_else(String::new, |why| format!(": {why}"));
+            format!(
+                "(the drive did not run this call: its arguments are not the JSON object \
+                 {{\"command\": \"...\"}} the `{BASH}` tool takes{why}.)\n"
+            )
+        }
         _ => format!("(the drive did not run this call: {}.)\n", reason.tag()),
     }
+}
+
+/// What each call of an answer that the output cap ended is told (#1205), in a
+/// session that declares `tools`. None of them ran, as in Pi and `OpenCode` 2
+/// (`pi:packages/agent/src/agent-loop.ts:478`,
+/// `oc:packages/ai/src/protocols/openai-chat.ts:1196`). The same long file would
+/// be cut off again, so the model is told how to write one in parts, as Qwen
+/// Code tells it (`qc:packages/core/src/core/coreToolScheduler.ts:490`).
+///
+/// It is short enough to stay as it is in a step that a rebuild collapses
+/// ([`crate::meditation::render::collapsed`]).
+#[must_use]
+pub fn cut_off_text(tools: &[ToolDefinition]) -> String {
+    let declared = |name: &str| tools.iter().any(|tool| tool.name == name);
+    let in_parts = if declared(super::standard::WRITE) && declared(super::standard::EDIT) {
+        "first `write` only its first part, then add the rest with `edit`"
+    } else {
+        "first write only its first part, then add the rest"
+    };
+    format!(
+        "This call did not run. Your answer reached the output limit and was cut off, and none of \
+         its calls ran, whole or not. Nothing was changed. Make your calls again with less in \
+         each answer, since smaller parts will fit. For a long file, {in_parts}, one part in \
+         each answer."
+    )
+}
+
+/// What a call of `name` is told, a tool that the session does not have beside
+/// its own `tools`. Pi, `OpenCode` 2 and Qwen Code each answer such a call, and
+/// the model goes on (`pi:packages/agent/src/agent-loop.ts:720`,
+/// `oc:packages/core/src/session/runner/publish-llm-event.ts:569`). Their words
+/// differ, so Qwen Code's, with the three names that are nearest to it
+/// (`qc:packages/core/src/core/coreToolScheduler.ts:2778,2846-2880`).
+#[must_use]
+pub fn no_such_tool_text(name: &str, tools: &[ToolDefinition]) -> String {
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    names.sort_by_key(|near| (!name.starts_with(near), letters_between(name, near)));
+    let near: Vec<String> = names
+        .iter()
+        .take(3)
+        .map(|near| format!("\"{near}\""))
+        .collect();
+    let one_of = if near.len() > 1 { "one of: " } else { "" };
+    format!(
+        "Tool \"{name}\" not found in registry. Tools must use the exact names that are \
+         registered. Did you mean {one_of}{}?",
+        near.join(", ")
+    )
+}
+
+/// How many letters are to be put in, taken out or changed to make `one` out
+/// of `other`: Levenshtein's distance.
+fn letters_between(one: &str, other: &str) -> usize {
+    let other: Vec<char> = other.chars().collect();
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (at, letter) in one.chars().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], at + 1);
+        for (to, theirs) in other.iter().enumerate() {
+            let changed = corner + usize::from(letter != *theirs);
+            corner = row[to + 1];
+            row[to + 1] = changed.min(row[to] + 1).min(corner + 1);
+        }
+    }
+    row[other.len()]
 }
 
 /// The working directory a call's line records: `worktree` as a `~` path
@@ -2189,7 +2272,7 @@ fn listing(path: &Path) -> Option<Listing> {
 }
 
 /// `git status --porcelain` in `repo`, with git's programs off.
-fn porcelain(repo: &Path) -> String {
+pub(crate) fn porcelain(repo: &Path) -> String {
     let mut command = Command::new("git");
     command.env_clear();
     for key in ["PATH", "HOME"] {
@@ -2197,13 +2280,11 @@ fn porcelain(repo: &Path) -> String {
             command.env(key, value);
         }
     }
-    let status = command
+    command
         .args(GIT_FREE_CONFIG)
         .args(["status", "--porcelain"])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .output();
-    match status {
+        .current_dir(repo);
+    match crate::isolation::said_by(&mut command) {
         Ok(output) if output.status.success() => {
             String::from_utf8_lossy(&output.stdout).into_owned()
         }
@@ -2612,6 +2693,34 @@ pub fn prompt_of(judged: &Judged, request: u64, turn: u32, call: &str, cwd: &str
 #[cfg(test)]
 pub(in crate::drive) mod tests {
     use super::*;
+    use crate::client::shape::{Role, ToolCall};
+
+    /// A tool that is not there is answered with the three names that are nearest
+    /// to it, and first with one that it begins with.
+    #[test]
+    fn a_tool_that_is_not_there_is_told_the_nearest_names() {
+        let tools = ToolSurface::Standard.tools_with(true);
+        let near = |name: &str| {
+            let told = no_such_tool_text(name, &tools);
+            let (_, near) = told.split_once("Did you mean one of: ").expect(name);
+            near.to_owned()
+        };
+        assert_eq!(near("raed"), r#""read", "bash", "grep"?"#);
+        assert!(near("task_stopp").starts_with(r#""task_stop", "#));
+        // `task_stop` has more of its letters.
+        assert!(near("grep_task_stop").starts_with(r#""grep", "task_stop", "#));
+        for (one, other, letters) in [
+            ("", "", 0),
+            ("read", "read", 0),
+            ("", "read", 4),
+            ("raed", "read", 2),
+            ("glob", "globs", 1),
+            ("sitting", "kitten", 3),
+        ] {
+            assert_eq!(letters_between(one, other), letters, "{one}, {other}");
+            assert_eq!(letters_between(other, one), letters, "{other}, {one}");
+        }
+    }
 
     /// `tool_surface` (#557): absent or `bash`, today's single tool;
     /// `standard`, `bash` and the standard set, with `read` as the read tool
@@ -2711,7 +2820,7 @@ pub(in crate::drive) mod tests {
         calls.piece(1, Some("b"), Some("bash"), "{}");
         calls.piece(0, None, None, "\"command\":\"ls\"}");
         assert_eq!(
-            calls.into_calls(),
+            calls.into_calls(9, &[]),
             [
                 Call {
                     index: 0,
@@ -2726,6 +2835,38 @@ pub(in crate::drive) mod tests {
                     arguments: "{}".to_owned()
                 },
             ]
+        );
+    }
+
+    /// The first call that comes with an id keeps it. One that comes with
+    /// none, or with one that a call in the conversation or before it in the
+    /// answer has, gets one of the drive's own, which is free too.
+    #[test]
+    fn a_call_with_no_id_or_with_one_that_is_taken_is_given_its_own() {
+        let ids = |sent: &[Option<&str>], conversation: &[Message]| -> Vec<String> {
+            let mut calls = Calls::default();
+            for (index, id) in (0..).zip(sent) {
+                calls.piece(index, *id, Some(BASH), "{}");
+            }
+            let calls = calls.into_calls(9, conversation);
+            calls.into_iter().map(|call| call.id).collect()
+        };
+        let sent = [None, Some("a"), Some(""), Some("a"), Some("b")];
+        assert_eq!(
+            ids(&sent, &[]),
+            ["drive-9-0", "a", "drive-9-2", "drive-9-3", "b"]
+        );
+        let mut said = Message::new(Role::Assistant, String::new());
+        said.tool_calls = ["b", "drive-9-0"]
+            .map(|id| ToolCall {
+                id: id.to_owned(),
+                name: BASH.to_owned(),
+                arguments: "{}".to_owned(),
+            })
+            .to_vec();
+        assert_eq!(
+            ids(&[None, Some("a"), Some("b")], &[said]),
+            ["drive-9-0-2", "a", "drive-9-2"]
         );
     }
 
@@ -3273,16 +3414,25 @@ pub(in crate::drive) mod tests {
             .expect("it runs")
     }
 
+    /// A program for git to run, which leaves `marker`.
+    ///
+    /// Another process writes it. Linux runs no file that is open for writing,
+    /// and one that this process had open can still be open in a child that
+    /// another test has just forked, until that child runs its own program
+    /// (#88). Git says so on its standard error, and goes on without the hook.
     fn marker_program(dir: &Path, marker: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let program = dir.join("program.sh");
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-        )
-        .expect("a program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()))
+            .arg(&program)
+            .status()
+            .expect("sh runs");
+        assert!(written.success(), "a program: {written}");
         program
     }
 
@@ -3993,20 +4143,21 @@ pub(in crate::drive) mod tests {
         let (dir, repo) = repo_with_one_commit("git-hooks");
         let marker = dir.join("ran");
         let program = marker_program(&dir, &marker);
-        std::fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
-        std::fs::copy(&program, repo.join(".git/hooks/post-index-change")).expect("a hook");
-        std::fs::create_dir_all(repo.join("hk")).expect("hk");
-        std::fs::copy(&program, repo.join("hk/post-index-change")).expect("a hook");
+        for hooks in [".git/hooks", "hk"] {
+            std::fs::create_dir_all(repo.join(hooks)).expect("hooks");
+            let hook = repo.join(hooks).join("post-index-change");
+            std::fs::hard_link(&program, hook).expect("a hook");
+        }
         for hooks_path in [None, Some("hk")] {
             if let Some(path) = hooks_path {
                 git_in(&repo, &["config", "core.hooksPath", path]);
             }
             let _ = std::fs::remove_file(&marker);
             stat_dirty(&repo);
-            git_in(&repo, &["status"]);
+            let said = git_in(&repo, &["status"]);
             assert!(
                 marker.exists(),
-                "control ({hooks_path:?}): plain `git status` runs the hook"
+                "control ({hooks_path:?}): plain `git status` runs the hook: {said:?}"
             );
             for line in ["git status", "git diff"] {
                 let _ = std::fs::remove_file(&marker);

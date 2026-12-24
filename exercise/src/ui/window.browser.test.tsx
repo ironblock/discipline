@@ -8,6 +8,7 @@ import type { LogLine } from '../drive/log.ts';
 import type { Command } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
+import { detailed } from './detailed.tsx';
 import { SessionView } from './SessionView.tsx';
 
 /**
@@ -63,12 +64,14 @@ test('a three-hour session mounts under 5,000 DOM nodes, and a cancel click post
   const folded = fold(session());
   await act(async () =>
     root!.render(
-      <SessionView
-        session={folded}
-        surface={{ curtain: true, gaps: false }}
-        composer={{ phases: PHASES, dispatch: async (command) => (sent.push({ command, at: performance.now() }), { ok: true }) }}
-        follow
-      />,
+      detailed(
+        <SessionView
+          session={folded}
+          surface={{ curtain: true, gaps: false }}
+          composer={{ phases: PHASES, dispatch: async (command) => (sent.push({ command, at: performance.now() }), { ok: true }) }}
+          follow
+        />,
+      ),
     ),
   );
   const nodes = document.querySelectorAll('*').length;
@@ -80,4 +83,41 @@ test('a three-hour session mounts under 5,000 DOM nodes, and a cancel click post
   await userEvent.click(page.getByRole('button', { name: /cancel/ }).first());
   await expect.poll(() => sent.map((s) => s.command.kind)).toEqual(['cancel']);
   expect(sent[0]!.at - clicked).toBeLessThan(500);
+});
+
+/** A session that is over: twelve steps, and a side question that the harness asked at the first of them. */
+function over(): LogLine[] {
+  const lines: Record<string, unknown>[] = [
+    { kind: 'session.start', version: 8, opened: 1790000000000, model: 'm', head: [{ role: 'system', content: 's' }] },
+    { kind: 'ask', turn: 1, text: 'build it' },
+    { kind: 'settlement', from: 'awaiting', to: 'turn' },
+  ];
+  for (let i = 0; i < 12; i++) {
+    const request = lines.length;
+    lines.push({ kind: 'request', lane: 'trunk', turn: 1 });
+    lines.push({ kind: 'response', to_request: request, text: `Step ${i}.`, finish_reason: 'tool_calls' });
+    lines.push({ kind: 'tool_call', request, turn: 1, id: `call_${i}`, name: 'bash', arguments: '{"command":"ls"}', outcome: 'ran', exit: 0, stdout: `out ${i}\n` });
+    if (i > 0) continue;
+    const fork = lines.length;
+    lines.push({ kind: 'fork', lane: 'interview', of_turn: 1, why: 'cadence', question: 'What did you find?', at: request });
+    lines.push({ kind: 'request', lane: 'interview', fork, turn: 1 });
+    lines.push({ kind: 'response', to_request: fork + 1, text: 'A tree.', finish_reason: 'stop' });
+    lines.push({ kind: 'fork.settled', fork, outcome: 'value' });
+  }
+  lines.push({ kind: 'turn.settled', turn: 1, reason: 'final' }, { kind: 'settlement', from: 'turn', to: 'ended' });
+  return lines.map((line, seq) => ({ ...line, seq, t: seq })) as unknown as LogLine[];
+}
+
+test('a side question comes back beside the earlier block that it was asked at, in a session that says nothing more', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(detailed(<SessionView session={fold(over())} surface={{ curtain: true, gaps: false }} trunkShown={6} />)));
+  expect(document.querySelector('.ex-branch')).toBeNull();
+  const earlier = () => document.querySelector<HTMLButtonElement>('.ex-trunk__earlier');
+  while (earlier()) await act(async () => earlier()!.click());
+  const block = document.querySelector('.ex-trunk [data-id="3"]')!;
+  const question = document.querySelector<HTMLElement>('.ex-branchcell')!;
+  await expect.poll(() => getComputedStyle(question).visibility).toBe('visible');
+  expect(question.getBoundingClientRect().top).toBeGreaterThan(block.getBoundingClientRect().top);
 });

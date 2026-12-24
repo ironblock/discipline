@@ -974,12 +974,13 @@ dependencies = [
 
 [[package]]
 name = "exercise-shell"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
  "ctrlc",
  "getrandom 0.3.4",
+ "objc2",
  "objc2-app-kit",
  "security-framework",
  "serde_json",

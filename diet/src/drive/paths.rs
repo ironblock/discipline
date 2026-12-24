@@ -247,7 +247,6 @@ mod tests {
     use super::{Found, Listed, MOST, Missing, Paths};
     use std::sync::Arc;
     use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
 
     fn listed(files: &[&str]) -> Listed {
         Listed {
@@ -261,11 +260,28 @@ mod tests {
         vec![text.to_owned()]
     }
 
+    /// What `typed` finds among `files`, which were read before.
+    fn found_among(files: &[&str], typed: &[String]) -> Vec<String> {
+        let paths = Arc::new(Paths::default());
+        paths.hold(Ok(listed(files)));
+        let found = paths.like(typed, || panic!("they were read"));
+        found.expect("the files are read").paths
+    }
+
     /// What `text` finds among `files`.
     fn found(files: &[&str], text: &str) -> Vec<String> {
-        let files = listed(files);
-        let found = Arc::new(Paths::default()).like(&typed(text), move || Ok(files));
-        found.expect("the files are read").paths
+        found_among(files, &typed(text))
+    }
+
+    /// What `ask` is answered once a reading has ended. An answer waits a
+    /// second for it, and a busy machine can take longer.
+    fn answered(ask: impl Fn() -> Result<Found, String>) -> Found {
+        loop {
+            let found = ask().expect("it is read");
+            if found.missing != Some(Missing::Reading) {
+                return found;
+            }
+        }
     }
 
     /// Letters match in their order, whatever stands between them and in
@@ -327,11 +343,8 @@ mod tests {
     #[test]
     fn an_accent_finds_a_file_however_its_name_is_stored() {
         let (one, two) = ("caf\u{e9}.md", "cafe\u{301}.txt");
-        let paths = Arc::new(Paths::default());
         let forms = ["Caf\u{e9}".to_owned(), "Cafe\u{301}".to_owned()];
-        let files = listed(&[one, two, "cave.md"]);
-        let found = paths.like(&forms, move || Ok(files));
-        assert_eq!(found.expect("read").paths, [one, two]);
+        assert_eq!(found_among(&[one, two, "cave.md"], &forms), [one, two]);
     }
 
     /// A path goes into a message, so one that holds what a person cannot see
@@ -362,14 +375,16 @@ mod tests {
         );
         let (read, reads) = channel();
         for text in ["m", "ma", "mai", "main"] {
-            let read = read.clone();
-            let found = paths.like(&typed(text), move || {
-                read.send(()).expect("counted");
-                Ok(listed(&["src/main.rs"]))
+            let found = answered(|| {
+                let read = read.clone();
+                paths.like(&typed(text), move || {
+                    read.send(()).expect("counted");
+                    Ok(listed(&["src/main.rs"]))
+                })
             });
             let paths = vec!["src/main.rs".to_owned()];
             let missing = None;
-            assert_eq!(found, Ok(Found { paths, missing }));
+            assert_eq!(found, Found { paths, missing });
         }
         assert_eq!(reads.try_iter().count(), 1);
     }
@@ -381,12 +396,11 @@ mod tests {
     fn a_slow_reading_goes_on_behind_the_answers_that_say_so() {
         let paths = Arc::new(Paths::default());
         let (go, wait) = channel::<()>();
-        let begun = Instant::now();
+        // Were it waited for, this would never return: the go comes later.
         let found = paths.like(&typed("main"), move || {
             wait.recv().expect("the go");
             Ok(listed(&["src/main.rs"]))
         });
-        assert!(begun.elapsed() < Duration::from_secs(10), "it waited");
         let reading = Ok(Found {
             paths: Vec::new(),
             missing: Some(Missing::Reading),
@@ -395,7 +409,7 @@ mod tests {
         let again = || -> Result<Listed, String> { panic!("read twice at once") };
         assert_eq!(paths.like(&typed("main"), again), reading);
         go.send(()).expect("it still reads");
-        let found = paths.like(&typed("main"), again).expect("it is read");
+        let found = answered(|| paths.like(&typed("main"), again));
         assert_eq!(found.paths, ["src/main.rs"]);
         assert_eq!(found.missing, None);
     }
@@ -406,13 +420,14 @@ mod tests {
     fn a_reading_that_was_cut_says_that_files_are_missing() {
         let paths = Arc::new(Paths::default());
         for (text, found) in [("main", 1), ("serve", 0)] {
-            let answer = paths.like(&typed(text), || {
-                Ok(Listed {
-                    cut: true,
-                    ..listed(&["src/main.rs"])
+            let answer = answered(|| {
+                paths.like(&typed(text), || {
+                    Ok(Listed {
+                        cut: true,
+                        ..listed(&["src/main.rs"])
+                    })
                 })
             });
-            let answer = answer.expect("it is read");
             assert_eq!(answer.paths.len(), found);
             assert_eq!(answer.missing, Some(Missing::Cut));
         }

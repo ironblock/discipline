@@ -10,7 +10,7 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { FileSource } from './files.ts';
-import type { LogLine, Open } from './log.ts';
+import type { FileStays, LogLine, Open } from './log.ts';
 import type { Model } from './shell.ts';
 
 /**
@@ -74,6 +74,9 @@ export type Command =
   | { readonly kind: 'steer'; readonly text: string; readonly files?: readonly string[] }
   /** The operator takes back what they said before it is sent, by its `steer` line. */
   | { readonly kind: 'take-back'; readonly steer: number }
+  /** Run COMMAND in the project folder, as the model's own commands run; and stop the one whose `shell` line SHELL is. */
+  | { readonly kind: 'shell'; readonly command: string }
+  | { readonly kind: 'stop-shell'; readonly shell: number }
   /** The operator answers a shadow offered as a suggestion (#1031): by its `fork.shadowed` line, accept or reject. */
   | { readonly kind: 'suggestion'; readonly shadow: number; readonly answer: 'accept' | 'reject' }
   /**
@@ -85,8 +88,15 @@ export type Command =
   | { readonly kind: 'correction'; readonly refused: number; readonly answer: 'accept' | 'reject' }
   /** The operator retires an entry of their own (#1050). */
   | { readonly kind: 'retire-entry'; readonly id: string }
+  /**
+   * The operator takes the last turn back (#1180), by its number, with the files that it changed. FILES answers what the
+   * drive asks first ({@link AsksFirst}): the files that changed while a command or a tool ran go back like the others, or stay.
+   */
+  | { readonly kind: 'undo'; readonly turn: number; readonly files?: 'back' | 'leave' }
   /** The operator picks another of the server's models (#1182): the next message goes to it. */
-  | { readonly kind: 'change-model'; readonly model: string };
+  | { readonly kind: 'change-model'; readonly model: string }
+  /** The operator asks for another level of effort from the next message on (#1182): none is the server's own default. */
+  | { readonly kind: 'change-effort'; readonly effort?: string };
 
 /** How the operator rules on a proposed phase move (#651, #788): `keep` moves without a meditation (v7's `continue`). */
 export type PhaseChoice = 'meditation' | 'keep' | 'stay';
@@ -153,8 +163,18 @@ export type Refusal = Open<
   | 'not-a-png'
   /** An upload over the drive's size cap (`POST /files`'s 413; `MAX_BYTES` in `diet/src/drive/attach.rs`). */
   | 'too-large'
-  /** An ask naming a digest this session was never sent. */
+  /** An ask naming a digest under which the drive has no picture. */
   | 'not-uploaded'
+  /** An upload that the drive did not answer in time: the page's own. */
+  | 'upload-late'
+  /** Why the drive attaches no file that a message names by its path (`Check` in `diet/src/drive/attach.rs`); and, for the last two, no upload either. */
+  | 'not-png'
+  | 'unreadable'
+  | 'secret'
+  | 'outside-read-scope'
+  | 'no-read-scope'
+  | 'copy-conflict'
+  | 'copy-failed'
   /** `diet`'s tangent refusals (#608): one is open; none is; a bad id or no working memory; a map not exactly its entries. */
   | 'tangent-open'
   | 'no-tangent'
@@ -196,15 +216,32 @@ export type Refusal = Open<
   | 'model-fixed'
   | 'no-such-model'
   | 'too-long'
+  /** `diet`'s answer to a change of effort (#1182) in a session that keeps the one it started with. */
+  | 'effort-fixed'
+  /** `diet`'s answers to an undo (#1180): the session holds no turn; its log does not say how the conversation stood before
+   * the last one; the person has to be asked first. */
+  | 'nothing-to-undo'
+  | 'not-rebuilt'
+  | 'asks-first'
 >;
 
 /**
+ * What a person has to know before an undo (#1180). These files would go back, and they changed while a command or a tool
+ * ran, so the person may have saved one of them then. Or no file can go back: `allStay` says why, where that is one reason for
+ * all, and otherwise each file has its own. MORE of them have no name here.
+ */
+export type AsksFirst =
+  | { readonly byCommand: readonly string[]; readonly more: number }
+  | { readonly left: readonly { readonly path: string; readonly why?: FileStays }[]; readonly more: number; readonly allStay?: string };
+
+/**
  * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
- * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
+ * (#1021), the words of a message that name no file; or refused, with the entry a refusal names when it names one (a keep of a
+ * span already kept), or with what an undo asks first.
  */
 export type Ack =
   | { readonly ok: true; readonly answer?: Readonly<Record<string, unknown>> }
-  | { readonly ok: false; readonly refused: Refusal; readonly entry?: string };
+  | { readonly ok: false; readonly refused: Refusal; readonly entry?: string; readonly asks?: AsksFirst };
 
 /** What an upload came to: the digest an ask names it by, and its size; or why it was not kept. */
 export type Uploaded = { readonly ok: true; readonly sha256: string; readonly bytes: number } | { readonly ok: false; readonly refused: Refusal };
@@ -257,7 +294,7 @@ export interface DriveTransport {
    * The operator's PNG, its bytes sent ahead of the ask that names it: `serve`'s `POST /files`. Absent: this
    * transport takes no attachments (a replay).
    */
-  upload?(bytes: Uint8Array): Promise<Uploaded>;
+  upload?(bytes: Uint8Array, signal?: AbortSignal): Promise<Uploaded>;
   /**
    * The models that the session's server lists, to change to one: `serve`'s `GET /models`. None where the session keeps
    * the model it started with, and where the server lists none. Absent: a script, a replay.
@@ -274,6 +311,12 @@ export interface DriveTransport {
    * does not answer before SIGNAL says that nobody waits. Absent: this transport takes no commands.
    */
   readonly slashCommands?: (signal?: AbortSignal) => Promise<SlashCommands | undefined>;
+  /**
+   * About how many tokens the conversation holds after the result of the line CALL, which a wrap of it has the server read
+   * again (#1035): `serve`'s `GET /wrap-preview/<seq>`. Nothing when the drive would take no wrap of it now, or does not
+   * answer. Absent: this transport takes no wraps.
+   */
+  readonly wrapPreview?: (call: number) => Promise<number | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
   /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */

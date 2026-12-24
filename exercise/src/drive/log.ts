@@ -42,7 +42,14 @@ export type Open<Known extends string> = Known | (string & {});
 
 // ------------------------------------------------------------------ v0's sets, from `diet`
 
-export type { GapEnd, HeadMessage, Role, State } from '../../../diet/formats/log/log.ts';
+export type { FileStays, GapEnd, HeadMessage, Role, State } from '../../../diet/formats/log/log.ts';
+
+/**
+ * The most bytes of one of a command's two output streams that a file of the recording holds, and the most that the file
+ * of a command in the background may have before the drive stops it: diet's own numbers (`drift.test.ts`).
+ */
+export const OUTPUT_FILE_MOST = 256 * 1024 ** 2;
+export const BACKGROUND_OUTPUT_MOST = 1024 ** 3;
 export type CommandKind = V0.Command;
 export type RefusalReason = V0.Refusal;
 /** How a turn ended: v0's, open to a newer drive's for the registries that draw them. */
@@ -232,6 +239,8 @@ export type ToolCall = Omit<V0.ToolCallLine, 'reason' | 'approval'> & {
  * `path`: it asks for the bytes by digest and checks them (`files.ts`).
  */
 export type FileRef = V0.RecordedFile;
+/** An MCP server that the session was started with (log v60, #1184): its tools and what they take, or why it did not start. */
+export type McpServer = V0.McpServer;
 
 // ------------------------------------------------------------------ forks, patches, the meditation
 
@@ -370,15 +379,34 @@ export type Steered = V0.SteeredLine;
 export type SteerReturned = V0.SteerReturnedLine;
 /** The operator changed the model (#1182): every later request asks `to`, in the window it names. */
 export type ModelChanged = V0.ModelChangedLine;
+/** The level of effort changed (#1182): the operator asked for another, or the server refused the one that `request` asked for. */
+export type EffortChanged = V0.EffortChangedLine;
+/** It was said in the session this one goes on from, whose conversation does not hold it (v55). */
+export type AskReturned = V0.AskReturnedLine;
+/** What stood at the end of the earlier session's conversation, and is left out of it here from this turn on (v58, #1214). */
+export type EarlierLeftOut = V0.EarlierLeftOutLine;
+/** A command the person ran in the project folder, as it starts. */
+export type Shell = V0.ShellLine;
+/** How that command ended, and what it printed as the model is told of it. */
+export type ShellEnded = V0.ShellEndedLine;
+/** A call that waits for the first copy of the project's files, and the same one with `wait_ms`, once it waits no more (log v59, #1180). */
+export type FilesAwaited = V0.FilesAwaitedLine;
+/** The files that a turn changed, whoever wrote them (v59, #1180). A turn with no such line says nothing of its files. */
+export type FilesChanged = V0.FilesChangedLine;
+/** The last turn, taken back (v59, #1180): from its ask on no line holds, but for the ones that it says stay ({@link holding}). */
+export type TurnUndone = V0.TurnUndoneLine;
+/** An MCP server stopped while the session ran (#1184): no call reaches it from here on. */
+export type McpEnded = V0.McpEndedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
 /** A server's 429 or 529, retried before its next attempt (v13, #555). */
 export type RequestRetried = V0.RequestRetriedLine;
 /** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
- * (v8, #782). Folded, not yet drawn: the kitchen sink writes one since its window grew (#931). */
+ * (v8, #782). Folded, not yet drawn: the kitchen sink writes one. */
 export type TrunkWaited = V0.TrunkWaitedLine;
-/** A trunk request's output cap clamped to fit beside the forks in flight (v8, #782). Folded, not yet drawn. */
+/** A trunk request's output cap clamped to fit beside the forks in flight (v8, #782). Folded, not yet drawn: the
+ * kitchen sink writes one. */
 export type TrunkClamped = V0.TrunkClampedLine;
 /** A scenario runner's grade of an attempt, at the operator's word and never sent to the model (v18, #942). Folded,
  * not yet drawn. */
@@ -423,9 +451,18 @@ export type LogLine =
   | OperatorNote
   | ForkQueued
   | ModelChanged
+  | EffortChanged
   | Steer
   | Steered
   | SteerReturned
+  | AskReturned
+  | EarlierLeftOut
+  | Shell
+  | ShellEnded
+  | FilesAwaited
+  | FilesChanged
+  | TurnUndone
+  | McpEnded
   | Correction
   | RequestRetried
   | Grade
@@ -452,6 +489,78 @@ export const EVERY_KIND_READ: [Unread] extends [never] ? true : Unread = true;
 
 /** The line of one kind. */
 export type LineOf<K extends Kind> = Extract<LogLine, { readonly kind: K }>;
+
+/** A turn that the operator took back: the line that says so, and what they had said in it, the ask first. */
+export interface TakenBack {
+  readonly undone: TurnUndone;
+  readonly said: readonly (Ask | Steer)[];
+  /** The last thing that the model said in it, as far as it came. */
+  readonly answer: string;
+  /** The tool of each command of the model's that ran in it, and of each call to a server's tool, by its name. */
+  readonly ran: readonly string[];
+  /** Whether a file went back that changed while a command or a server's tool ran. The person may have saved it then, and was asked first. */
+  readonly mayBeTheirs: boolean;
+}
+
+/** What the model said last on the trunk in TURN, the lines of one. */
+function answerIn(turn: readonly LogLine[]): string {
+  const last = turn.findLast((line) => line.kind === 'request' && line.lane === 'trunk')?.seq;
+  for (const line of turn) {
+    if (line.kind === 'response' && line.to_request === last) return line.text;
+    if ((line.kind === 'cancelled' || line.kind === 'request.failed') && line.request === last) return line.partial ?? '';
+  }
+  return '';
+}
+
+/**
+ * Whether a call to TOOL can change files that it does not name: a command, or a tool of an MCP server (`is_a_servers` in
+ * `diet/src/drive/mcp_servers.rs`).
+ */
+export const changesAnyFile = (tool: string): boolean => tool === 'bash' || tool.startsWith('mcp__');
+
+/**
+ * The lines of LINES that hold (log v59, #1180): each one but those that an undo took back, as `holding` in
+ * `diet/src/formats/log.rs` gives them. A turn that was taken back is, to whoever reads these, as if it had never been.
+ * And each such turn, in the order in which they were asked, also one that a later undo went back past.
+ */
+export function heldAndTakenBack(lines: readonly LogLine[]): { readonly held: readonly LogLine[]; readonly takenBack: readonly TakenBack[] } {
+  if (!lines.some((line) => line.kind === 'turn.undone')) return { held: lines, takenBack: [] };
+  const held: LogLine[] = [];
+  const takenBack: TakenBack[] = [];
+  for (const line of lines) {
+    if (line.kind === 'turn.undone') {
+      // From the end back, since the turn is the last one: a log may be long, and many turns of it taken back.
+      let at = held.length;
+      while (at > 0 && held[at - 1]!.seq >= line.from) at -= 1;
+      const since = held.splice(at);
+      const stays = new Set(line.stays);
+      const turn = since.filter(({ seq }) => !stays.has(seq));
+      const ask = turn.find((own): own is Ask => own.kind === 'ask');
+      // Said while a turn ran: in this one, or in the one before it, which may have ended first. That goes with this turn too,
+      // and so does what was said while the turn before ran and began this one.
+      const joined = new Set(turn.flatMap((own) => (own.kind === 'steered' ? [own.steer] : [])));
+      const steers = since.filter((own): own is Steer => own.kind === 'steer' && joined.has(own.seq));
+      const before = new Set([...joined].filter((seq) => seq < line.from));
+      if (ask?.steer !== undefined) before.add(ask.steer);
+      for (let i = held.length - 1; i >= 0 && before.size > 0; i -= 1) {
+        const own = held[i]!;
+        if (!before.delete(own.seq)) continue;
+        held.splice(i, 1);
+        if (own.kind === 'steer' && joined.has(own.seq)) steers.unshift(own);
+      }
+      const ran = turn.flatMap((own) => (own.kind === 'tool_call' && changesAnyFile(own.name) && own.outcome !== 'refused' ? [own.name] : []));
+      const byCommand = new Set(turn.flatMap((own) => (own.kind === 'files.changed' ? own.changes.filter((file) => file.by_command).map(({ path }) => path) : [])));
+      const mayBeTheirs = line.back?.some((path) => byCommand.has(path)) === true;
+      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...steers], answer: answerIn(turn), ran, mayBeTheirs });
+      held.push(...since.filter(({ seq }) => stays.has(seq) && !joined.has(seq)));
+    }
+    held.push(line);
+  }
+  return { held, takenBack: takenBack.sort((a, b) => a.undone.from - b.undone.from) };
+}
+
+/** The lines of LINES that hold ({@link heldAndTakenBack}). */
+export const holding = (lines: readonly LogLine[]): readonly LogLine[] => heldAndTakenBack(lines).held;
 
 /** The side lanes `diet` does not run yet. */
 const AHEAD_LANES: ReadonlySet<string> = new Set(['ratify', 'extraction']);

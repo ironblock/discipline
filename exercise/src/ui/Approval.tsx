@@ -3,6 +3,8 @@ import { createContext, useContext, useState } from 'react';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import type { ToolNode } from '../session/fold.ts';
 import { SegmentList } from './GateSegments.tsx';
+import { PlainPrompt } from './PlainApproval.tsx';
+import { usePlain } from './Prefs.tsx';
 import { heldOf, refusalOf } from './sets.ts';
 import './approval.css';
 
@@ -18,10 +20,13 @@ export interface Approving {
 
 export const ApprovalContext = createContext<Approving>({ waiting: undefined });
 
-/** The prompt NODE waits on, if one does: found by its request and id, as its line will be. */
+/**
+ * The prompt NODE waits on, if one does. An answer's calls run one at a time, so a prompt is about the one that runs, by
+ * whatever id the drive names it (#431).
+ */
 export function usePromptOf(node: ToolNode): Prompt | undefined {
   const { waiting } = useContext(ApprovalContext);
-  return waiting && node.call && node.outcome === undefined && waiting.request === node.call.request && waiting.id === node.call.id ? waiting : undefined;
+  return waiting && node.running && node.after === String(waiting.request) ? waiting : undefined;
 }
 
 /** The four answers, in the order offered: the narrowest scope first, and decline apart (#389). */
@@ -50,6 +55,8 @@ export function ApprovalPrompt({ prompt, decide }: { readonly prompt: Prompt; re
       setRefused(ack.refused);
     }
   };
+  const { plain } = usePlain();
+  if (plain) return <PlainPrompt prompt={prompt} answer={(scope) => void answer(scope)} sent={sent !== undefined} refused={refused} />;
   return (
     <section className="ex-panel ex-approval" role="alertdialog" aria-label="a command waits on you" data-call={prompt.id}>
       <header className="ex-approval__head">

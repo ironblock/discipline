@@ -122,6 +122,18 @@ impl Archive {
         self.items.is_empty()
     }
 
+    /// How many items it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Only the first `most` items are archived: the ones that were when it held
+    /// so many.
+    pub fn keep_first(&mut self, most: usize) {
+        self.items.truncate(most);
+    }
+
     /// Archive `item`, unless an item with its key already is.
     pub fn push(&mut self, item: Item) {
         if !item.text.trim().is_empty() && !self.items.iter().any(|held| held.key == item.key) {

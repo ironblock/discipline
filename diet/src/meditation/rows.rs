@@ -12,7 +12,8 @@
 //!   entry, as written. At most [`MAX_ROWS`] are live; past that the oldest
 //!   retires. `drop N` retires the row the ask showed as `N`. A row written
 //!   again while it is live stays one row; written again after it was
-//!   retired, it is kept again.
+//!   retired, it is kept again. One that only repeats the ask's own example
+//!   says nothing, and is not kept (#20).
 //! * **The plan** is one entry, and a plan written later replaces it, in
 //!   whatever words: an earlier plan's too.
 //!
@@ -184,6 +185,8 @@ pub enum Unwritten {
     None,
     /// A drop naming no row the ask showed, or one no longer live.
     NoSuchRow,
+    /// A row that repeats the ask's own example.
+    Example,
     /// A row or a plan working memory would not take: a plan in the words
     /// of a live entry that is not the plan.
     Refused,
@@ -226,6 +229,27 @@ fn next_id(object: &WorkingObject, prefix: &str) -> Option<EntryId> {
     EntryId::new(&format!("{prefix}{:08}", highest.saturating_add(1))).ok()
 }
 
+/// Whether `row` found only what the ask's own example of a row says is to be
+/// written there: those words, or as many of them from the first on, whatever
+/// their case and punctuation. The example is read out of the ask itself,
+/// which is the same in both of its templates. A finding that shares some of
+/// its words is a finding.
+fn repeats_the_example(row: &Row) -> bool {
+    use crate::tfidf::tokens;
+    let asked = crate::formats::rows::parse(Template::MeditationInterview.text());
+    let example = asked
+        .iter()
+        .flat_map(|asked| &asked.parts)
+        .find_map(|part| {
+            let Part::Row(example) = part else {
+                return None;
+            };
+            Some(tokens(&example.found))
+        });
+    let found = tokens(&row.found);
+    !found.is_empty() && example.is_some_and(|example| example.starts_with(&found))
+}
+
 /// A row as its entry holds it: three lines, a field the row does not say
 /// written `none`.
 fn lines_of(row: &Row) -> String {
@@ -251,8 +275,9 @@ fn lines_of(row: &Row) -> String {
 /// [`PLAN_PREFIX`] id, superseding the live plan when there is one and left
 /// alone when it says the same; and, with more than [`MAX_ROWS`] rows then
 /// live, the oldest retire, a row this answer wrote or said again counting
-/// as newer than every row it did not. A patch working memory would refuse
-/// is left out and named in [`Folded::unwritten`], so the rest still apply.
+/// as newer than every row it did not. A row that repeats the ask's own
+/// example is left out, and so is a patch working memory would refuse: each
+/// is named in [`Folded::unwritten`], and the rest still apply.
 #[must_use]
 pub fn folded(
     object: &WorkingObject,
@@ -302,6 +327,10 @@ pub fn folded(
     // the entry that holds each, in the order said.
     let mut newest: Vec<EntryId> = Vec::new();
     for row in written {
+        if repeats_the_example(row) {
+            unwritten.push((Unwritten::Example, row.written.clone()));
+            continue;
+        }
         let content = lines_of(row);
         let added = next_id(&staged, ROW_PREFIX).map(|id| Patch::Add {
             id,
@@ -395,13 +424,26 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
     out
 }
 
+/// What a rebuilt context's changed files are, all the model's.
+pub const CHANGED_BY_YOU: &str = "the files you changed";
+
+/// The same, where some had changed before the session began.
+pub const CHANGED: &str = "the files that changed";
+
 /// The sentence a rebuilt context opens with: whose record the summary is,
 /// what it holds, and that nothing has changed since. It names only the
 /// parts the summary does hold: the rows `object` holds, its plan, or both;
-/// `changed`, the line of the files the model changed; `said`, the user's
-/// messages, verbatim.
+/// `changed`, what the lines of changed files name ([`CHANGED_BY_YOU`] or
+/// [`CHANGED`]); `said`, the user's messages, verbatim. Where the files may have changed since, as in a
+/// session that has just gone on from another's end, it does not say that
+/// nothing has: `sure` is false.
 #[must_use]
-pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
+pub fn standing(
+    object: &WorkingObject,
+    changed: Option<&'static str>,
+    said: bool,
+    sure: bool,
+) -> String {
     let kept = match (rows(object).next().is_some(), plan(object).is_some()) {
         (true, true) => Some("the lines and the plan you wrote for yourself at pauses"),
         (true, false) => Some("the lines you wrote for yourself at pauses"),
@@ -410,7 +452,7 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
     };
     let parts: Vec<&str> = [
         kept,
-        changed.then_some("the files you changed"),
+        changed,
         said.then_some("what the user said to you, word for word"),
     ]
     .into_iter()
@@ -421,17 +463,22 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
         [only] => format!(": {only}"),
         [first @ .., last] => format!(": {}, and {last}", first.join(", ")),
     };
-    format!(
-        "The lines under <summary> are your own record from a moment ago{holds}. Nothing has \
-         changed since, so you don't need to re-read files to check what it says."
-    )
+    let mut sentence =
+        format!("The lines under <summary> are your own record from a moment ago{holds}.");
+    if sure {
+        sentence.push_str(
+            " Nothing has changed since, so you don't need to re-read files to check what it \
+             says.",
+        );
+    }
+    sentence
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Unwritten, ask, folded, numbered,
-        rows, standing,
+        CHANGED_BY_YOU, FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Unwritten, ask,
+        folded, numbered, rows, standing,
     };
     use crate::dogma::Template;
     use crate::meditation::render::{Budget, OverBudget, render, rendered};
@@ -526,6 +573,51 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    /// #20: a row that repeats the ask's own example says nothing: it is left
+    /// out, and named as written. One that says something is kept, whatever
+    /// words of the example it uses.
+    #[test]
+    fn a_row_that_repeats_the_asks_example_is_left_out() {
+        let example = "found = what you found or decided, in one sentence, with the exact names \
+                       and values\nsee = the command that shows it again, or none if no command \
+                       shows it\nthen = what you mean to do about it, in a few words";
+        for template in [
+            Template::MeditationInterview,
+            Template::MeditationInterviewKept,
+        ] {
+            assert!(template.text().contains(example), "{}", template.name());
+        }
+        let folded = answered(&mut object(), 10, example);
+        assert!(folded.patches.is_empty(), "{folded:?}");
+        for copied in [
+            example,
+            "found = What you found or decided, in one sentence, with the exact names and values.",
+            "found = <what you found or decided>\nsee = cat server.toml",
+        ] {
+            let mut object = object();
+            let folded = answered(
+                &mut object,
+                10,
+                &format!("{copied}\n\nfound = the port is 8080\n\nPLAN\n1. go on\n"),
+            );
+            assert_eq!(folded.unwritten, [(Unwritten::Example, copied.to_owned())]);
+            let found: Vec<&str> = rows(&object)
+                .filter_map(|row| row.content.lines().next())
+                .collect();
+            assert_eq!(found, ["found = the port is 8080"], "{copied}");
+        }
+        for said in [
+            "what you found or decided is not in the log",
+            "in one sentence, the port is 8080",
+            "the exact names and values are in server.toml",
+        ] {
+            let mut object = object();
+            let folded = answered(&mut object, 10, &format!("found = {said}\n"));
+            assert!(folded.unwritten.is_empty(), "{folded:?}");
+            assert_eq!(rows(&object).count(), 1, "{said}");
+        }
     }
 
     /// `drop N` retires the row the ask showed as `N`, and one that names
@@ -1024,9 +1116,12 @@ mod tests {
         const ENDS: &str = " Nothing has changed since, so you don't need to re-read files to \
                             check what it says.";
         let mut both = object();
-        assert_eq!(standing(&both, false, false), format!("{OPENS}.{ENDS}"));
         assert_eq!(
-            standing(&both, true, true),
+            standing(&both, None, false, true),
+            format!("{OPENS}.{ENDS}")
+        );
+        assert_eq!(
+            standing(&both, Some(CHANGED_BY_YOU), true, true),
             format!(
                 "{OPENS}: the files you changed, and what the user said to you, word for \
                  word.{ENDS}"
@@ -1034,12 +1129,12 @@ mod tests {
         );
         answered(&mut both, 10, "NONE\n\nPLAN\nthe plan\n");
         assert_eq!(
-            standing(&both, false, false),
+            standing(&both, None, false, true),
             format!("{OPENS}: the plan you wrote for yourself at pauses.{ENDS}")
         );
         answered(&mut both, 20, "found = a\n");
         assert_eq!(
-            standing(&both, true, true),
+            standing(&both, Some(CHANGED_BY_YOU), true, true),
             format!(
                 "{OPENS}: the lines and the plan you wrote for yourself at pauses, the files \
                  you changed, and what the user said to you, word for word.{ENDS}"
@@ -1048,7 +1143,7 @@ mod tests {
         let mut rows_alone = object();
         answered(&mut rows_alone, 10, "found = a\n");
         assert_eq!(
-            standing(&rows_alone, false, false),
+            standing(&rows_alone, None, false, true),
             format!("{OPENS}: the lines you wrote for yourself at pauses.{ENDS}")
         );
     }

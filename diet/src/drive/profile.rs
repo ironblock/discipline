@@ -59,6 +59,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("head", Shape::Path),
     ("key_file", Shape::Path),
     ("header_file", Shape::Path),
+    ("mcp", Shape::Path),
     ("auth_file", Shape::Path),
     ("regimen", Shape::Path),
     ("log", Shape::Path),
@@ -68,6 +69,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("allow_origin", Shape::List),
     ("max_output_tokens", Shape::Count),
     ("context_window", Shape::Count),
+    ("effort", Shape::Text),
     ("worktree", Shape::Path),
     ("ui", Shape::Path),
 ];
@@ -265,7 +267,9 @@ mod tests {
         endpoint = \"http://127.0.0.1:8000/v1\"\n\
         model = \"m\"\n\
         worktree = \"~/projects/my-app\"\n\
-        context_window = 32768\n";
+        mcp = \"~/mcp.json\"\n\
+        context_window = 32768\n\
+        effort = \"low\"\n";
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -312,8 +316,12 @@ mod tests {
                 "http://127.0.0.1:8000/v1",
                 "--model",
                 "m",
+                "--mcp",
+                "/the-home/mcp.json",
                 "--context-window",
                 "32768",
+                "--effort",
+                "low",
                 "--worktree",
                 "/the-home/projects/my-app",
             ])

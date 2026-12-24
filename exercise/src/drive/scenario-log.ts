@@ -3,47 +3,118 @@ import type { LogLine } from './log.ts';
 /**
  * The kitchen sink's log as `diet-drive scenario` writes it (#798): scrubbed of the run's own paths before it is
  * published, and compared with what the scenario writes today, lane by lane. `scripts/kitchen-sink.mjs` writes and
- * checks with these.
+ * checks with these. The log of a real session is scrubbed with the same `scrub` (`real-session.ts`).
  */
 
-/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. */
-const TEMP_DIR = /(?:(?:\/private)?\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
+/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. On a Mac both
+ * are really under /private. */
+export const TEMP_DIR = /(?:\/private)?(?:\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
 /** A home directory: the account's name is the part replaced. */
 const HOME_DIR = new RegExp('/(?:Users|home)/[^/\\s"\'<>]+', 'g');
 /** A background job's id: random per run. */
 const JOB = /\bbg_[0-9a-f]{8}\b/g;
-/** A process id, as a background job's start and its notice say it: the system's, per run. */
-const PID = /(<pid>|\bpid: )(\d+)/g;
+/** A process id, as a background job's start and its notice say it, or as a program prints its own: the system's, per run. */
+const PID = /(<pid>|\bpid[:=] ?|\(node:)(\d+)/g;
+/** An id that a program made up for itself: random per run. */
+const UUID = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g;
+/** The folder that an undo keeps files in, by when its session opened and the line that the turn began on. */
+const UNDONE = /\bundone-\d+-(\d+)\b/g;
+
+/** What a scrub looks for in a text, and what each match becomes. */
+export type Rule = readonly [pattern: RegExp, as: (match: RegExpExecArray) => string];
+
+/** A random id's place in its run: 1 for the first one met, and the same for every mention of it. */
+function places(): (id: string) => number {
+  const met = new Map<string, number>();
+  return (id) => {
+    if (!met.has(id)) met.set(id, met.size + 1);
+    return met.get(id)!;
+  };
+}
+
+/** A text that is in PIECES, with every match of the rule replaced. A match may begin in one piece and end in another:
+ * what it becomes goes where it begins. */
+function replaced(pieces: readonly string[], [pattern, as]: Rule): readonly string[] {
+  const whole = pieces.join('');
+  const matches = [...whole.matchAll(pattern)];
+  if (matches.length === 0) return pieces;
+  const out = pieces.map(() => '');
+  let piece = 0;
+  let ends = pieces[0]!.length;
+  let at = 0;
+  /** The piece that holds the character at AT. */
+  const here = () => {
+    while (at >= ends && piece < pieces.length - 1) ends += pieces[++piece]!.length;
+    return piece;
+  };
+  const copyTo = (to: number) => {
+    while (at < to) {
+      const into = here();
+      const stop = Math.min(to, ends);
+      out[into] += whole.slice(at, stop);
+      at = stop;
+    }
+  };
+  for (const match of matches) {
+    copyTo(match.index);
+    out[here()] += as(match);
+    at = match.index + match[0].length;
+  }
+  copyTo(whole.length);
+  return out;
+}
+
+/** Where a delta's piece of a stream is: the stream it belongs to, its text, and the delta with another text there. */
+function pieceOf(line: Line): { readonly stream: string; readonly text: string; readonly put: (text: string) => Line } | undefined {
+  if (line.kind !== 'delta') return undefined;
+  const call = line['tool_call'] as Readonly<Record<string, unknown>> | undefined;
+  if (typeof call?.['arguments'] === 'string') {
+    return { stream: `${String(line['request'])} call ${String(call['index'])}`, text: call['arguments'], put: (text) => ({ ...line, tool_call: { ...call, arguments: text } }) };
+  }
+  const field = ['text', 'reasoning'].find((name) => typeof line[name] === 'string');
+  return field === undefined ? undefined : { stream: `${String(line['request'])} ${field}`, text: String(line[field]), put: (text) => ({ ...line, [field]: text }) };
+}
 
 /** Every string in the log scrubbed: each path the caller names to what it was (the worktree the run was given), temp
- * directories to `/work/<what it was>`, home directories to `/work/user`, and each background job's id and process id
- * to its place in the run (`bg_1`, `<pid>1</pid>`, …), wherever written. */
-export function scrub(lines: readonly LogLine[], named: Readonly<Record<string, string>> = {}): LogLine[] {
-  const given = Object.entries(named).sort(([a], [b]) => b.length - a.length);
-  const jobs = new Map<string, string>();
-  const pids = new Map<string, number>();
-  const text = (value: string) =>
-    given
-      .reduce((out, [path, as]) => out.split(path).join(as), value)
-      .replace(TEMP_DIR, (_, what: string) => `/work/${what.replace(/^diet-/, '')}`)
-      .replace(HOME_DIR, '/work/user')
-      .replace(JOB, (id) => {
-        if (!jobs.has(id)) jobs.set(id, `bg_${jobs.size + 1}`);
-        return jobs.get(id)!;
-      })
-      .replace(PID, (_, before: string, pid: string) => {
-        if (!pids.has(pid)) pids.set(pid, pids.size + 1);
-        return `${before}${pids.get(pid)!}`;
-      });
+ * directories to `/work/<what it was>`, home directories to `/work/user`, and each random id to its place in the run: a
+ * background job's (`bg_1`), a process's (`<pid>1</pid>`) and one a program made up (`id_1`), wherever written. What a
+ * stream delivered piece by piece is one text: a path that begins in one delta and ends in another is found too. ALSO
+ * is what the caller looks for beside all that. */
+export function scrub(lines: readonly LogLine[], named: Readonly<Record<string, string>> = {}, also: readonly Rule[] = []): LogLine[] {
+  const [job, pid, id] = [places(), places(), places()];
+  const rules: readonly Rule[] = [
+    ...Object.entries(named)
+      .sort(([a], [b]) => b.length - a.length)
+      .map(([path, as]): Rule => [new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), () => as]),
+    [TEMP_DIR, (match) => `/work/${match[1]!.replace(/^diet-/, '')}`],
+    [HOME_DIR, () => '/work/user'],
+    [JOB, (match) => `bg_${job(match[0])}`],
+    [PID, (match) => `${match[1]!}${pid(match[2]!)}`],
+    [UUID, (match) => `id_${id(match[0])}`],
+    [UNDONE, (match) => `undone-0-${match[1]!}`],
+    ...also,
+  ];
+  const text = (pieces: readonly string[]) => rules.reduce(replaced, pieces);
   const walk = (value: unknown): unknown =>
     typeof value === 'string'
-      ? text(value)
+      ? text([value])[0]
       : Array.isArray(value)
         ? value.map(walk)
         : value !== null && typeof value === 'object'
           ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, walk(inner)]))
           : value;
-  return lines.map((line) => walk(line) as LogLine);
+  const all = lines as unknown as readonly Line[];
+  const streams = new Map<string, string[]>();
+  for (const piece of all.map(pieceOf)) if (piece) (streams.get(piece.stream) ?? streams.set(piece.stream, []).get(piece.stream)!).push(piece.text);
+  /** Each stream's pieces that are still to come, scrubbed as one text when its first delta is met. */
+  const scrubbed = new Map<string, string[]>();
+  return all.map((line) => {
+    const piece = pieceOf(line);
+    if (!piece) return walk(line) as LogLine;
+    if (!scrubbed.has(piece.stream)) scrubbed.set(piece.stream, [...text(streams.get(piece.stream)!)]);
+    // Its own piece is empty while the rest of the line is scrubbed: half a path is not to be read as a whole one.
+    return pieceOf(walk(piece.put('')) as Line)!.put(scrubbed.get(piece.stream)!.shift()!) as unknown as LogLine;
+  });
 }
 
 /** What a scrubbed text must not hold: a home or temp path, and whatever else the caller names (this machine's user
@@ -55,7 +126,7 @@ export function residue(text: string, also: readonly string[] = []): string[] {
 }
 
 /** Fields that name another line by its `seq`: compared as the target's lane and place in it, never as a number. */
-const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by']);
+const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by', 'shell', 'from']);
 /** A fork's trigger that names a line by its `seq` after its word (`open:102`, `trouble:139`): read the same way. */
 const TRIGGER_AT = /^([a-z_]+):(\d+)$/;
 /** Fields that name the build that ran, not what it wrote. */
@@ -64,10 +135,14 @@ const BUILD = new Set(['build_commit', 'build_dirty']);
  * flight (`trunk.waited`, #782). */
 const CLOCK = new Set(['wait_ms']);
 
+/** Fields that are a time on the session's clock, as `t` is: when a line was written, or a queued question was posted. */
+const TIMES = new Set(['t', 'opened', 'queued_at']);
+
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
 /** Which lane each line is in, by its `seq`: the session's own (asks, settlements, rulings, meditations), the trunk's
- * requests and what answers them, each background job's end (it races the turn it ran in), and each fork's -- named by its lane, turn, why and question, and its place among
+ * requests and what answers them, each background job's end (it races the turn it ran in), the files that each turn changed
+ * (compared after it, beside the questions that follow it), and each fork's -- named by its lane, turn, why and question, and its place among
  * forks so named. */
 export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   const all = lines as unknown as readonly Line[];
@@ -86,6 +161,7 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
       lane = `${base}#${n}`;
       forks.set(line.seq, lane);
     } else if (line.kind === 'background.ended') lane = `background:${String(line['job'])}`;
+    else if (line.kind === 'files.changed') lane = 'files';
     else if (line.kind === 'request') lane = requestLane(line);
     else if (typeof line['fork'] === 'number' && forks.has(line['fork'])) lane = forks.get(line['fork'])!;
     else if (typeof line['to_request'] === 'number') lane = requestLane(bySeq.get(line['to_request']));
@@ -95,9 +171,9 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   return laneOf;
 }
 
-/** Each lane's lines, in order, as compared: `seq`, `t`, `opened`, a trunk wait's length and the build left out, and each reference read as
- * its target's lane and place in it. Everything else is compared, sizes and digests among it: a scenario shows its
- * model the same bytes on any machine (#859), so they are the same every run. */
+/** Each lane's lines, in order, as compared: `seq`, each time (`TIMES`), a trunk wait's length and the build left out,
+ * and each reference read as its target's lane and place in it. Everything else is compared, sizes and digests among
+ * it: a scenario shows its model the same bytes on any machine (#859), so they are the same every run. */
 export function byLane(lines: readonly LogLine[]): Record<string, readonly unknown[]> {
   const all = lines as unknown as readonly Line[];
   const laneOf = lanesOf(lines);
@@ -112,7 +188,7 @@ export function byLane(lines: readonly LogLine[]): Record<string, readonly unkno
   for (const line of all) {
     const compared: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(line)) {
-      if (key === 'seq' || key === 't' || key === 'opened' || BUILD.has(key) || CLOCK.has(key)) continue;
+      if (key === 'seq' || TIMES.has(key) || BUILD.has(key) || CLOCK.has(key)) continue;
       const named = key === 'trigger' && typeof value === 'string' ? TRIGGER_AT.exec(value) : null;
       const target = named ? Number(named[2]) : undefined;
       compared[key] =

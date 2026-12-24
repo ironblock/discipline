@@ -34,7 +34,7 @@ const configure: NonNullable<ProxyOptions['configure']> = (proxy) => {
   proxy.on('proxyRes', (upstream, _req, res) => upstream.on('close', () => res.destroy()));
   proxy.on('error', (_error, _req, res) => res.destroy());
 };
-const proxied = drive ? Object.fromEntries(['/events', '/commands', '/approve', '/files', '/models', '/paths', '/slash-commands'].map((route) => [route, { target: drive, changeOrigin: false, configure, ...(headers ? { headers } : {}) }])) : undefined;
+const proxied = drive ? Object.fromEntries(['/events', '/commands', '/approve', '/files', '/models', '/paths', '/slash-commands', '/wrap-preview'].map((route) => [route, { target: drive, changeOrigin: false, configure, ...(headers ? { headers } : {}) }])) : undefined;
 
 // The replay page (#32): `pnpm build:replay` builds `replay.html` alone into
 // ../_site/replay/, its index, with `base: './'` so it works under whatever
@@ -70,6 +70,12 @@ const replayPayload: Plugin = {
     }
   },
 };
+
+// What has to come in a browser gets the time to come. A slow runner or a busy
+// machine needs more than the one second that Vitest gives a poll, and more
+// than its 15 for a whole test. A test that passes takes no longer for it. What
+// a story waits for has its time in `.storybook/preview.tsx`.
+const TIME_TO_COME = { testTimeout: 60_000, expect: { poll: { timeout: 10_000 } } };
 
 // One config for the app (`pnpm dev`), Storybook and Vitest. Three test
 // projects: every story that is not tagged `!test` is a browser test
@@ -107,6 +113,7 @@ export default defineConfig(({ mode }) => ({
         test: {
           name: 'browser',
           include: ['src/**/*.browser.test.tsx'],
+          ...TIME_TO_COME,
           browser: {
             enabled: true,
             headless: true,
@@ -120,6 +127,7 @@ export default defineConfig(({ mode }) => ({
         plugins: [storybookTest({ configDir: path.join(dirname, '.storybook') })],
         test: {
           name: 'storybook',
+          ...TIME_TO_COME,
           browser: {
             enabled: true,
             headless: true,

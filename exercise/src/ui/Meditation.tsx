@@ -36,6 +36,12 @@ export function Meditation({ node }: { readonly node: Folded<MeditationNode> }) 
             refilled anyway
           </span>
         ) : null}
+        {/* What came from the earlier session was left out, but for the notes (#1223). */}
+        {node.notesAlone ? (
+          <span className="ex-meditation__alone" title="the server kept refusing something from the earlier session, so none of its messages and outputs went along. You can still read that session, and go on with it again">
+            the notes alone
+          </span>
+        ) : null}
         {node.size ? (
           <span className="ex-meditation__size" title="an automatic meditation: the prompt neared the window, so the trunk was refilled before the next request">
             automatic · {tokens(node.size.promptTokens)} of a {tokens(node.size.window)} window
@@ -61,6 +67,13 @@ export function Meditation({ node }: { readonly node: Folded<MeditationNode> }) 
           <span title="what the refill carried: working-memory entries, and turns of the old trunk">
             carried {node.carried.entries} {node.carried.entries === 1 ? 'entry' : 'entries'}, {node.carried.turns}{' '}
             {node.carried.turns === 1 ? 'turn' : 'turns'}
+          </span>
+        ) : null}
+        {/* Under a running turn: the steps it goes on from. */}
+        {node.steps ? (
+          <span className="ex-meditation__steps" title="the steps of the running turn that the model still has: each with its thinking, its calls and their results">
+            kept {node.steps.kept} {node.steps.kept === 1 ? 'step' : 'steps'} of this turn
+            {node.steps.collapsed > 0 ? `, the oldest ${node.steps.collapsed === 1 ? '' : `${node.steps.collapsed} `}with long outputs cut to a line` : ''}
           </span>
         ) : null}
         {node.warm ? (

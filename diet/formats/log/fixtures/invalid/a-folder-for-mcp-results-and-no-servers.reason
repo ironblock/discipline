@@ -1,0 +1,1 @@
+`session.start` carries `mcp_results`, the folder for what MCP servers return, and no `mcp_servers`

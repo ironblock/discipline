@@ -1,0 +1,2 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tools":["bash","mcp__notes__find","mcp__notes__add"],"version":57}
+{"kind":"mcp.ended","seq":1,"server":"notes","t":5}

@@ -1,4 +1,4 @@
-/* The model's name in the header (Models.tsx), a button where another of the server's models can be taken, and the list it opens. */
+/* The model and the level of effort in the header (Models.tsx, Effort.tsx), a button where another can be taken, and the list it opens (Picker.tsx). */
 .ex-models__button {
   font: inherit;
   color: var(--ink-muted);
@@ -92,7 +92,7 @@
 }
 
 .ex-models__mark,
-.ex-models__window {
+.ex-models__note {
   flex: none;
   color: var(--ink-faint);
 }

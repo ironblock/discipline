@@ -911,7 +911,9 @@ mod tests {
         regimen::parse(text).expect("a regimen")
     }
 
-    const BASE: &str = "arm = \"pair\"\ndogma_version = 0\nsubstrate = \"canned-scenario\"\n";
+    /// Both arms ask nothing before a meditation, so that `meditation_carry`
+    /// moves its own lever alone: under `native_summary` no arm asks.
+    const BASE: &str = "arm = \"pair\"\ndogma_version = 0\nsubstrate = \"canned-scenario\"\nmeditation_interview = \"off\"\n";
 
     /// #912: two regimens one lever apart are a pair; the lever is named
     /// with its state under each.

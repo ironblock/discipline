@@ -264,7 +264,7 @@ describe('HttpTransport: commands', () => {
   it('posts an ask as serve.rs takes it', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"seq":1,"turn":1}', { status: 200 })) });
-    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true });
+    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true, answer: { seq: 1, turn: 1 } });
     expect(posted).toEqual([{ kind: 'ask', text: 'hi' }]);
   });
 
@@ -359,6 +359,20 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('takes back a turn by its number, and says why serve did not, and what it asks first (#1180)', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const refusals = ['{"refused":"stale"}', '{"refused":"asks-first","by_command":["a.ts"],"more":2}', '{"refused":"asks-first","left":[{"path":".env","why":"ignored"}]}', '{"refused":"asks-first","all_stay":"It is late.","left":[]}'];
+    const { transport } = stand({ commands: (body) => (posted.push(body), body['files'] !== undefined ? new Response('{"undone":40}', { status: 200 }) : new Response(refusals.shift(), { status: 409 })) });
+    const undoes = (files?: 'back' | 'leave') => transport.dispatch({ kind: 'undo', turn: 2, ...(files ? { files } : {}) });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'stale' });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 2 } });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { left: [{ path: '.env', why: 'ignored' }], more: 0 } });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { left: [], more: 0, allStay: 'It is late.' } });
+    await expect(undoes('leave')).resolves.toEqual({ ok: true });
+    await expect(undoes('back')).resolves.toEqual({ ok: true });
+    expect(posted.slice(3)).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2, files: 'leave' }, { kind: 'undo', turn: 2, files: 'back' }]);
+  });
+
   it('asks serve for its server’s models, each once, and has none where serve has no list (#1182)', async () => {
     const listed = [{ id: 'my-model', context: 65_536 }, { id: 'other', context: null }];
     const answered = (body: unknown, status = 200) => stand({ commands: () => new Response(JSON.stringify(body), { status }) });
@@ -374,6 +388,14 @@ describe('HttpTransport: commands', () => {
     const { transport } = stand({ commands: (body) => (bodies.push(body), new Response('{"refused":"no-such-model","why":"The server lists no model named other."}', { status: 409 })) });
     await expect(transport.dispatch({ kind: 'change-model', model: 'other' })).resolves.toEqual({ ok: false, refused: 'no-such-model' });
     expect(bodies).toEqual([{ kind: 'change-model', model: 'other' }]);
+  });
+
+  it('posts a change of effort as serve takes it, with none for the server’s own default (#1182)', async () => {
+    const bodies: unknown[] = [];
+    const { transport } = stand({ commands: (body) => (bodies.push(body), new Response('{}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'change-effort', effort: 'low' })).resolves.toMatchObject({ ok: true });
+    await expect(transport.dispatch({ kind: 'change-effort' })).resolves.toMatchObject({ ok: true });
+    expect(bodies).toEqual([{ kind: 'change-effort', effort: 'low' }, { kind: 'change-effort' }]);
   });
 
   it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
@@ -517,6 +539,17 @@ describe('HttpTransport: a tool call’s file, by digest (#372)', () => {
     await expect(serving(503).transport.file(sha)).resolves.toEqual({ kind: 'unreachable', why: 'the drive is at its connection limit, or down (503)' });
   });
 
+  it('ends a read that nobody waits for any more, by its signal', async () => {
+    const stop = new AbortController();
+    const web: Web = {
+      EventSource: class extends FakeSource {},
+      fetch: (_, init) => new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new Error('aborted')))),
+    };
+    const read = new HttpTransport('', web).file(sha, stop.signal);
+    stop.abort();
+    await expect(read).resolves.toMatchObject({ kind: 'unreachable' });
+  });
+
   it('never asks for what is not a digest', async () => {
     const { transport, asked } = serving(200, 'x');
     await expect(transport.file('../../etc/passwd')).resolves.toEqual({ kind: 'not-found' });
@@ -581,6 +614,22 @@ describe('HttpTransport: a person’s own slash commands', () => {
     };
     expect(await transport.slashCommands()).toBeUndefined();
     expect(asked).toEqual(['slash-commands', 'slash-commands', 'slash-commands']);
+  });
+});
+
+describe('HttpTransport: what a wrap has the server read again (#1035)', () => {
+  it('reads it from serve for the call’s line, and answers nothing where no wrap would be taken or there is no drive', async () => {
+    const asked: string[] = [];
+    let reply = () => Response.json({ tokens: 1234 });
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    expect(await transport.wrapPreview(6)).toBe(1234);
+    reply = () => new Response('{}', { status: 404 });
+    expect(await transport.wrapPreview(7)).toBeUndefined();
+    reply = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await transport.wrapPreview(6)).toBeUndefined();
+    expect(asked).toEqual(['wrap-preview/6', 'wrap-preview/7', 'wrap-preview/6']);
   });
 });
 
@@ -674,11 +723,17 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     expect(sent[0]!.init?.method).toBe('POST');
     expect(new Headers(sent[0]!.init?.headers).get('Content-Type')).toBe('image/png');
     expect(sent[0]!.init?.body).toBe(bytes);
+    const { signal } = new AbortController();
+    await transport.upload(bytes, signal);
+    expect(sent.map(({ init }) => init?.signal)).toEqual([undefined, signal]);
   });
 
   it('answers serve’s 400 as not a PNG, its 413 as over the cap, and no answer as unreachable', async () => {
     await expect(answering(400).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'not-a-png' });
     await expect(answering(413).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'too-large' });
+    // One that the drive could not keep, by its check; and one that says no more than its status.
+    await expect(answering(500, JSON.stringify({ check: 'copy-failed', reason: 'no space left on device' })).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'copy-failed' });
+    await expect(answering(500).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'http-500' });
     const down = new HttpTransport('', { EventSource: class extends FakeSource {}, fetch: () => Promise.reject(new TypeError('down')) });
     await expect(down.upload(bytes)).resolves.toEqual({ ok: false, refused: 'unreachable' });
   });
@@ -689,6 +744,14 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     await transport.dispatch({ kind: 'ask', text: 'this is wrong', files: [sha] });
     await transport.dispatch({ kind: 'ask', text: 'hi', files: [] });
     expect(posted).toEqual([{ kind: 'ask', text: 'this is wrong', files: [sha] }, { kind: 'ask', text: 'hi' }]);
+  });
+
+  it('answers which words of an ask name no file, also when the ask had to go again without its gap', async () => {
+    const answer = { seq: 1, turn: 1, no_such_file: ['icon.png'] };
+    const { transport } = stand({ commands: (body) => ('idle_gap' in body ? new Response('{}', { status: 400 }) : new Response(JSON.stringify(answer), { status: 200 })) });
+    const ask = { kind: 'ask', text: 'save it as icon.png' } as const;
+    await expect(transport.dispatch(ask)).resolves.toEqual({ ok: true, answer });
+    await expect(transport.dispatch(ask, { idle_gap: { opened_by: 7, notice: 100, read: 2000, compose: 900, away: 0, blocked: 0, ended_by: 'ask' } })).resolves.toEqual({ ok: true, answer });
   });
 });
 

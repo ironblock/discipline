@@ -1,16 +1,19 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
 import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures.tsx';
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
-import { FileResults } from './Files.tsx';
+import { DEFAULT_EFFORT } from './levels.ts';
+import { FileResults, Unseen } from './Files.tsx';
+import { earlierGone, keepsRefusing, OLDER_REFUSED, serverGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
+import { Words } from './Words.tsx';
 import './message.css';
 
 /**
@@ -58,18 +61,20 @@ export function SystemMessage({ node }: { readonly node: Folded<SystemNode> }) {
 }
 
 /**
- * The mark of a turn that ended without an answer -- cancelled, failed (a capped one among them), timed out -- on its
- * ask and on what answered it (#289): the words are the surface's, the fact the log's -- `diet` sends the model only
- * finished turns, so such a turn is gone from what it reads next.
+ * The mark of a turn that ended without an answer, however it ended, on its ask and on what answered it (#289): the words
+ * are the surface's, the fact the log's -- `diet` sends the model only finished turns, so such a turn is gone from what it
+ * reads next.
  */
 const outOfContext = (why: OffTrunk) => ({
   value: <span className="ex-context-out">not in the model's context</span>,
   title:
     why === 'rolled-back'
       ? 'this turn was inside a tangent the operator closed: the trunk was rolled back to before it, and the model will not read it again (#608)'
+      : why === 'refused'
+      ? 'the server refused the request that held this, so it left the conversation: say it again if the refusal had another cause (#1200)'
       : why === 'cancelled'
       ? 'this turn was cancelled before it said anything: the drive keeps nothing of it, and the model will not read this ask or its answer (#575)'
-      : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',
+      : 'this turn ended without an answer, and the model will not read this: the drive keeps only the steps that finished, with the ask before them (#541)',
 });
 
 /**
@@ -117,8 +122,8 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
           }
         : {})}
       stats={[
-        node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: its turn warrants the interview fork (#374)' },
-        node.steered && { value: 'sent while it worked', title: 'the model read this after what stands above it, in the same turn' },
+        node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: a session that asks side questions asks one after its turn (#374)' },
+        node.steered && { value: 'sent while it worked', title: 'it joined the turn after what stands above it' },
         node.outOfContext && outOfContext(node.outOfContext),
       ]}
       provenance={node}
@@ -132,13 +137,27 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
     >
       <Prose text={node.text} kind="ask" />
       {/* What the operator attached (#372): the screenshot, from its checked bytes, under the words. */}
-      {node.files ? <FileResults files={node.files} label="what the operator attached" /> : null}
+      {node.files ? <FileResults files={node.files} label="what the operator attached" unseen={node.outOfContext === undefined ? node.unseen : undefined} /> : null}
+      {node.olderUnseen !== undefined ? <Unseen says={OLDER_REFUSED} said={node.olderUnseen} /> : null}
       {/* What the harness sent after the ask (#574), in the order it did (#619): never the operator's words. */}
       {node.phaseNoted ? <HarnessNote note="phase" label="harness · phase ground rules" text={node.phaseNoted} /> : null}
       {node.delivered ? <HarnessNote note="delivered" label={`harness · fork delivery · ${node.delivered.framing}`} text={node.delivered.text} /> : null}
       {node.recalled ? <HarnessNote note="recalled" label={`harness · recall · ${node.recalled.recall}`} text={node.recalled.text} /> : null}
       {node.reminded ? <HarnessNote note="reminded" label="harness · self-capture reminder" text={node.reminded} /> : null}
       {node.noticed ? <HarnessNote note="notice" label="harness · notice" text={node.noticed} /> : null}
+      {/* The person's own commands that this message told the model of: each is drawn whole where it ran (OwnCommand.tsx). */}
+      {node.ran ? (
+        <section className="ex-harness-note" data-note="ran" aria-label="your commands sent with this message" title="the model was sent each of these commands, its exit code and its output, ahead of your words">
+          <span className="ex-harness-note__label">sent with it: the output of</span>
+          <ul className="ex-harness-note__ran">
+            {node.ran.map(({ id, command }) => (
+              <li key={id}>
+                <a href={`#${id}`}>{command}</a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </Block>
   );
 }
@@ -309,7 +328,7 @@ function AssistantBody({
 }
 
 /** What a change of model says of its window: what the server gives, this session's own bound or the default one, or that nobody gives one. */
-function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
+export function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
   if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
   if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
   if (windowBy === 'default') return `this session sends it ${count(window)} tokens at most, which is the default, and the server offers more`;
@@ -340,13 +359,74 @@ export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
 }
 
 /**
+ * Where the level of effort changed (#1182), drawn across the trunk. What the operator's own change can cost is said under
+ * it until a message has gone. Under a refusal is what became of the request, and the server's own words.
+ */
+export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
+  const { was, to, refused } = node;
+  const after = to ?? DEFAULT_EFFORT;
+  return (
+    <div className="ex-model-change" role="note" id={node.id} data-id={node.id} data-from={node.from.join(' ')} data-needs={node.needs.join(' ')}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        {refused ? (
+          <span>
+            {refused.by ?? 'the server'} refused the effort <strong>{was}</strong>
+          </span>
+        ) : (
+          <span>
+            the effort is <strong>{after}</strong> from here on
+          </span>
+        )}
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      {refused ? (
+        <p className="ex-model-change__cost">
+          {refused.by === undefined ? `The session goes on at ${after}.` : `It was asked again at ${after}.`}
+          {refused.said !== undefined ? ` The server said: ${refused.said}` : ''}
+        </p>
+      ) : null}
+      {node.unread ? (
+        <p className="ex-model-change__cost">For the next message, the server may read the whole conversation again, because some models are told the effort at its start.</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** An MCP server that did not start, or that stopped (#1184): its last lines are there to open. */
+export function ServerEnd({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
+  const [what, more] = serverGone(server);
+  const exit = 'exit' in server && server.exit !== undefined ? `It ended with the exit status ${server.exit}. ` : '';
+  const place = 'id' in server ? { id: server.id, 'data-id': server.id, 'data-from': server.from.join(' '), 'data-needs': server.needs.join(' ') } : {};
+  return (
+    <div className="ex-model-change" role="note" data-server={server.name} {...place}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        <span>{what}</span>
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      <p className="ex-model-change__cost">
+        {exit}
+        <Words text={more} />
+      </p>
+      {server.said !== undefined ? (
+        <details className="ex-model-change__cost">
+          <summary>what it wrote last</summary>
+          <pre>{server.said}</pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * The end of a turn that did not end on its own -- the step limit, a timeout,
  * a reason from a newer drive -- drawn across the trunk where the turn stopped.
  */
 export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
   // `failed` with `capped` is a capped turn (#290, ruled 5969297103), drawn under the settle word #297 proposes for it.
   const settled = settleOf(node.capped ? 'capped' : node.reason);
-  return (
+  const end = (
     <div
       className="ex-turnend"
       role="note"
@@ -364,5 +444,13 @@ export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
       </span>
       <span className="ex-turnend__rule" aria-hidden="true" />
     </div>
+  );
+  const says = node.earlierOutputs !== undefined ? earlierGone(node.earlierOutputs) : node.refusesEarlier && keepsRefusing(node.refusesEarlier);
+  if (says === undefined) return end;
+  return (
+    <>
+      {end}
+      <p className="ex-turnend__earlier">{says}</p>
+    </>
   );
 }

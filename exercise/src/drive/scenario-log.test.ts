@@ -66,10 +66,32 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(waited(TRUNK_ASK, 2, 100), waited(INTERLEAVED, 2, 50)).join('\n')).toMatch(/session.*trunk\.waited.*cap/);
   });
 
+  it('leaves out when a queued question was posted, a clock like t', () => {
+    const queued = (lines: LogLine[], at: number, question: string) =>
+      [...lines, { seq: 90, t: at, kind: 'fork.queued', question }, { seq: 91, t: at + 9, kind: 'fork', lane: 'interview', of_turn: 1, why: 'operator', question, queued_at: at }] as unknown as LogLine[];
+    expect(laneDiff(queued(TRUNK_ASK, 90, 'why?'), queued(INTERLEAVED, 217, 'why?'))).toEqual([]);
+    expect(laneDiff(queued(TRUNK_ASK, 90, 'why?'), queued(INTERLEAVED, 90, 'why not?'))).not.toEqual([]);
+  });
+
   it('reads a trigger that names a line by its seq as that line’s lane and place', () => {
     const triggered = (log: readonly LogLine[], at: number) => log.map((line) => (line.kind === 'fork' ? { ...line, trigger: `open:${at}` } : line)) as LogLine[];
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 11))).toEqual([]);
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 13)).join('\n')).toMatch(/trigger/);
+  });
+
+  it('reads the line of a person’s own command that its end names as that line’s place', () => {
+    const own = (lines: LogLine[], at: number, names = at) =>
+      [...lines, { seq: at - 1, t: 89, kind: 'shell', command: 'ls' }, { seq: at, t: 90, kind: 'shell', command: 'ls' }, { seq: at + 1, t: 91, kind: 'shell.ended', shell: names }] as unknown as LogLine[];
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95))).toEqual([]);
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95, 94)).join('\n')).toMatch(/shell/);
+  });
+
+  it('reads the line that a turn which was taken back began on as that line’s place', () => {
+    const undone = (from: number) => [{ seq: 90, t: 90, kind: 'turn.undone', turn: 1, from }] as unknown as LogLine[];
+    const asked = (log: readonly LogLine[]) => log.find((line) => line.kind === 'ask')!.seq;
+    expect(asked(TRUNK_ASK)).not.toBe(asked(INTERLEAVED));
+    expect(laneDiff([...TRUNK_ASK, ...undone(asked(TRUNK_ASK))], [...INTERLEAVED, ...undone(asked(INTERLEAVED))])).toEqual([]);
+    expect(laneDiff([...TRUNK_ASK, ...undone(asked(TRUNK_ASK))], [...INTERLEAVED, ...undone(asked(INTERLEAVED) + 1)]).join('\n')).toMatch(/session.*turn\.undone/);
   });
 
   it('gives a background job its own lane: when it ends against the session is a race, not a lever', () => {
@@ -79,6 +101,15 @@ describe('the kitchen sink, compared lane by lane', () => {
     const after = [...TRUNK_ASK, { seq: 8, t: 8, ...settled }, { seq: 9, t: 9, ...ended }] as LogLine[];
     expect(laneDiff(before, after)).toEqual([]);
     expect(Object.keys(byLane(before))).toContain('background:bg_1');
+  });
+
+  it('gives the files that a turn changed a lane of their own: they are compared beside the questions after it', () => {
+    const changed = { kind: 'files.changed', turn: 1, changes: [{ path: 'a.md', added: 1 }] };
+    const settled = { kind: 'settlement', from: 'turn', to: 'capture' };
+    const before = [...TRUNK_ASK, { seq: 8, t: 8, ...changed }, { seq: 9, t: 9, ...settled }] as unknown as LogLine[];
+    const after = [...TRUNK_ASK, { seq: 8, t: 8, ...settled }, { seq: 9, t: 9, ...changed }] as unknown as LogLine[];
+    expect(laneDiff(before, after)).toEqual([]);
+    expect(Object.keys(byLane(before))).toContain('files');
   });
 
   it('fails on a reference to the wrong line, naming the lane', () => {
@@ -122,6 +153,49 @@ describe('the scrub', () => {
     expect(after).toContain('"cwd":"/work/scenario-worktree"');
     expect(after).toContain('/work/scenario-worktree/notes.md');
     expect(residue(after)).toEqual([]);
+  });
+
+  it('finds a path that a stream delivered in pieces, and leaves every delta where it was', () => {
+    const home = ['', 'Users', 'a-person', 'runs', '7'].join('/');
+    const delta = (seq: number, fields: object) => ({ seq, t: seq, kind: 'delta', request: 0, ...fields });
+    const call = (seq: number, index: number, text: string) => delta(seq, { tool_call: { index, arguments: text } });
+    const cut = [home.slice(0, 5), home.slice(5, 12), home.slice(12)];
+    const log = [
+      START,
+      delta(1, { reasoning: `It is in ${cut[0]!}` }),
+      delta(2, { reasoning: cut[1] }),
+      // Two calls written at the same time are two streams, each with its own path.
+      call(3, 0, `{"path":"${cut[0]!}`),
+      call(4, 1, `{"path":"${home}/b"}`),
+      call(5, 0, `${cut[1]!}${cut[2]!}/a"}`),
+      delta(6, { reasoning: `${cut[2]!}/work, and in ${home}.` }),
+      { seq: 7, t: 7, kind: 'response', to_request: 0, reasoning: `It is in ${home}/work, and in ${home}.` },
+    ] as unknown as LogLine[];
+    const after = scrub(log, { [home]: '/work' }) as unknown as { seq: number; reasoning?: string; tool_call?: { index: number; arguments: string } }[];
+    expect(after.map((line) => line.seq)).toEqual(log.map((line) => line.seq));
+    const thought = after.slice(0, 7).map((line) => line.reasoning ?? '');
+    expect(thought.join('')).toBe('It is in /work/work, and in /work.');
+    expect(thought.join('')).toBe(after.at(-1)!.reasoning);
+    // What it becomes is in the delta that the path began in.
+    expect(thought.slice(1, 3)).toEqual(['It is in /work', '']);
+    const calls = (index: number) => after.flatMap((line) => (line.tool_call?.index === index ? [line.tool_call.arguments] : [])).join('');
+    expect([calls(0), calls(1)]).toEqual(['{"path":"/work/a"}', '{"path":"/work/b"}']);
+  });
+
+  it('counts the ids that a program prints, and what else the caller looks for', () => {
+    const id = ['0123abcd', '4567', '89ab', 'cdef', '0123456789ab'].join('-');
+    const line = { seq: 1, t: 1, kind: 'tool_call', stdout: `pid=4242 socket=browser-${id}.sock\nat noon\n`, stderr: `(node:51706) pid: 4242 ${id}` };
+    const [after] = scrub([line] as unknown as LogLine[], {}, [[/at (noon)/g, (match) => `past ${match[1]!}`]]) as unknown as (typeof line)[];
+    expect(after!.stdout).toBe('pid=1 socket=browser-id_1.sock\npast noon\n');
+    expect(after!.stderr).toBe('(node:2) pid: 1 id_1');
+  });
+
+  it('writes the folder that an undo keeps files in without when its session opened', () => {
+    // On a Mac `/tmp` is really `/private/tmp`, and the drive names the real one.
+    const folder = ['tmp', 'diet-scenario-work-4242-1798000000000', 'undone-1798000000001-679'];
+    const undone = [[''], ['', 'private']].map((at) => ({ seq: 1, t: 1, kind: 'turn.undone', kept_in: [...at, ...folder].join('/') }));
+    const after = scrub(undone as unknown as LogLine[]) as unknown as typeof undone;
+    expect(after.map((line) => line.kept_in)).toEqual(['/work/scenario-work/undone-0-679', '/work/scenario-work/undone-0-679']);
   });
 
   it('finds what the caller names, such as this machine’s user and host', () => {

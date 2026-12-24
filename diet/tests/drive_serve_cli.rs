@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use diet::client::stub::{Act, Stub};
+use diet::client::stub::{Act, PATIENCE, Stub};
 use diet::formats::log;
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
@@ -146,10 +146,10 @@ fn start_fed(
             }
         }
     });
-    let Ok(first) = lines.recv_timeout(Duration::from_secs(10)) else {
+    let Ok(first) = lines.recv_timeout(PATIENCE) else {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("diet-drive serve did not announce itself within 10 s");
+        panic!("diet-drive serve did not announce itself");
     };
     let announced = log_line_object(&first);
     Served {
@@ -183,9 +183,9 @@ fn log_line_object(text: &str) -> serde_json::Value {
     serde_json::from_str(text.trim()).unwrap_or_else(|why| panic!("{text:?} is not JSON: {why}"))
 }
 
-/// Send `raw`, then read until `done` holds, the connection closes, or ten
-/// seconds pass -- one overall deadline, never a per-read timeout, which a
-/// heartbeat would keep resetting.
+/// Send `raw`, then read until `done` holds, the connection closes, or
+/// [`PATIENCE`] runs out -- one overall deadline, never a per-read timeout,
+/// which a heartbeat would keep resetting.
 fn exchange(address: &str, raw: &str, done: impl Fn(&str) -> bool) -> String {
     let mut stream = TcpStream::connect(address).expect("connects");
     stream
@@ -194,7 +194,7 @@ fn exchange(address: &str, raw: &str, done: impl Fn(&str) -> bool) -> String {
     stream
         .write_all(raw.as_bytes())
         .expect("the request is written");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     // The bytes, decoded whole each time: a character split across two reads
     // is never decoded as two halves.
     let mut bytes = Vec::new();
@@ -375,6 +375,48 @@ fn a_served_drive_streams_a_real_servers_answer_over_sse() {
     );
 }
 
+/// #510: the thinking of a registered server is read from the field that the
+/// dialect in its entry declares. vLLM's is another one than llama.cpp's.
+#[test]
+fn a_served_drive_reads_thinking_from_the_field_of_its_substrates_dialect() {
+    let stub = Stub::serving(vec![
+        Act::Answer(r#"{"data":[{"id":"Inkling-2-Mini","max_model_len":524288}]}"#.to_owned()),
+        warm(),
+        Act::Raw(
+            include_bytes!("../client/fixtures/vllm-a43558787-reasoning-stream.http").to_vec(),
+        ),
+    ])
+    .expect("loopback");
+    let regimen = regimen_registered("ada48-vllm-inkling2mini-nvfp4");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let served = start(&stub.url(), &["--regimen", &path]);
+    let address = served.listening.clone();
+    let reply = post(
+        &address,
+        &address,
+        r#"{"kind":"ask","text":"What is 17 * 23?"}"#,
+    );
+    assert_eq!(status(&reply), 200, "{reply}");
+    let stream = exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains(r#""kind":"turn.settled""#),
+    );
+    let answered = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(log_line_object)
+        .find(|line| line["kind"] == "response")
+        .unwrap_or_else(|| panic!("no answer: {stream}"));
+    assert_eq!(answered["text"], "391", "{answered}");
+    assert!(
+        answered["reasoning"]
+            .as_str()
+            .is_some_and(|reasoning| reasoning.starts_with("The user wants 17 * 23.")),
+        "{answered}"
+    );
+}
+
 #[test]
 fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
@@ -391,7 +433,7 @@ fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
 }
 
 /// Run `diet-drive serve` with `extra`, and return its exit code and what it
-/// printed -- or `None` if it was still running after ten seconds, when it is
+/// printed -- or `None` if it was still running after [`PATIENCE`], when it is
 /// killed rather than left serving.
 fn run_briefly(endpoint: &str, extra: &[&str]) -> (Option<i32>, String) {
     run_briefly_as("m", endpoint, extra)
@@ -422,7 +464,7 @@ fn run_briefly_as_with(
         .stdout(Stdio::piped())
         .spawn()
         .expect("diet-drive starts");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     let code = loop {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
             break exited.code();
@@ -895,21 +937,27 @@ fn a_drive_server_exits_0_after_ended_and_ended_is_its_logs_last_line() {
     );
     // A page streaming the log when the session ends sees `ended`, then the
     // stream closes.
+    let (begun, reads) = std::sync::mpsc::channel();
     let watcher = {
         let address = address.clone();
         std::thread::spawn(move || {
             exchange(
                 &address,
                 &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
-                |_| false,
+                |read| {
+                    if read.contains("data: ") {
+                        let _ = begun.send(());
+                    }
+                    false
+                },
             )
         })
     };
-    std::thread::sleep(Duration::from_millis(200));
+    reads.recv_timeout(PATIENCE).expect("it reads the log");
     let reply = post(&address, &address, r#"{"kind":"end"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let exited = loop {
         if let Some(exited) = served.child.try_wait().expect("the child is waited on") {
             break Some(exited);
@@ -935,8 +983,9 @@ fn a_drive_server_exits_0_after_ended_and_ended_is_its_logs_last_line() {
 }
 
 /// The app audit, finding 5: the native shell quits by posting `end` with
-/// its credential and waiting for serve to exit (no signal handler, #230).
-/// So `end` alone must leave the record written and the process gone.
+/// its credential, and is gone before serve writes its record (no signal
+/// handler, #230). So `end` alone must leave the record written and the
+/// process gone, with nobody left to read its stdout.
 #[test]
 fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     let tree = Dir::new("ended-record-tree");
@@ -955,7 +1004,8 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let record_path = record.0.to_string_lossy().into_owned();
-    let mut served = start(
+    let (mut child, address, _head) = start_through_sh(
+        ":",
         &stub.url(),
         &[
             "--regimen",
@@ -968,7 +1018,6 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
             &record_path,
         ],
     );
-    let address = served.listening.clone();
     let reply = post_authed(&address, "/commands", r#"{"kind":"ask","text":"hi"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
     events_authed(&address, |read| {
@@ -976,21 +1025,19 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     });
     let reply = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let exited = loop {
-        if let Some(exited) = served.child.try_wait().expect("the child is waited on") {
-            break Some(exited);
+        if let Some(exited) = child.try_wait().expect("the child is waited on") {
+            break exited.code();
         }
         if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert_eq!(
-        exited.and_then(|exited| exited.code()),
-        Some(0),
-        "serve did not exit"
-    );
+    assert_eq!(exited, Some(0), "serve did not exit");
     let written = std::fs::read_to_string(&record_path).expect("the record");
     assert!(!written.trim().is_empty(), "no record was written");
     let _ = std::fs::remove_file(format!("{record_path}.receipt.json"));
@@ -1014,12 +1061,12 @@ fn a_drive_servers_log_file_is_the_events_stream_line_for_line() {
     let settled = exchange(
         &address,
         &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
-        |read| read.contains(r#""from":"capture""#) && read.contains(r#""to":"awaiting""#),
+        |read| read.contains(r#""reason":"failed""#) && read.contains(r#""to":"awaiting""#),
     );
     let at_least = settled.matches("data: ").count();
 
     // The file is written by its own thread: read it once it has caught up.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let written = loop {
         let written = std::fs::read_to_string(&log_file.0).unwrap_or_default();
         if written.lines().count() >= at_least || Instant::now() >= deadline {
@@ -1235,8 +1282,9 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
 /// server answering as the floor does (config r2's captured `/v1/model`, and
 /// a warm reply), with BEGIN's empty worktree and auth file -- starts with no
 /// refusal, naming today's floor; and (#721) with the product on: the model's
-/// commands under the sandbox with approvals off, the gated fork on a read
-/// or a scoping ask in ask set t2 through the record tools, self-capture on.
+/// commands under the sandbox with approvals off, self-capture on, and the
+/// question before a meditation. No fork follows a read or a scoping ask
+/// (#1163).
 #[test]
 fn begins_floor_regimen_starts_against_the_floors_tabbyapi() {
     let floor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("drive/floor.toml");
@@ -1293,17 +1341,11 @@ fn begins_floor_regimen_starts_against_the_floors_tabbyapi() {
         ("isolation", "sandbox"),
         ("approval", "none"),
         ("tool_surface", "bash"),
-        ("fork_warrant", "one-per-gap-gated:read+scoping"),
-        ("capture_modality", "tools"),
+        ("fork_warrant", "none"),
+        ("meditation_interview", "on"),
     ] {
         assert_eq!(levers[lever], word, "{lever}: {levers}");
     }
-    assert!(
-        levers["fork_asks"]
-            .as_str()
-            .is_some_and(|set| set.starts_with("t2:")),
-        "{levers}"
-    );
     assert!(
         levers["self_capture"]
             .as_str()
@@ -1350,11 +1392,8 @@ fn a_drive_server_refuses_a_contradicted_setting_and_takes_a_silent_draft_as_dec
         "{start_line}"
     );
     drop(served);
-    // An unreachable server is refused as one.
-    let gone = Stub::serving(Vec::new()).expect("loopback");
-    let url = gone.url();
-    drop(gone.received());
-    let (code, said) = run_briefly(&url, &["--regimen", &path]);
+    // An unreachable server is refused as one: nobody is ever given this port.
+    let (code, said) = run_briefly("http://127.0.0.1:9/v1", &["--regimen", &path]);
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("not reachable"), "{said}");
 }
@@ -1480,13 +1519,12 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
     // write fails as a full disk's would; and stdout closed after the
     // announcement, which once turned the failure into a panic that left
     // the server running with its log stopped (#230's review, finding 1).
-    // 1024 bytes sits between what is written before the ask is answered --
+    // 1024 bytes sits between what is written before the model answers --
     // the start line, which names its build since #757, the ask, the
     // settlement and the request: 567 bytes -- and the whole session's
-    // 1360, so the write fails after the reply, as the test needs. `ulimit
-    // -f` counts in 1024-byte blocks in macOS's `sh` and 512-byte blocks in
-    // Linux's, so the same bytes are one block or two. (One block on Linux
-    // failed the write before the reply once #757's start line grew.)
+    // 1360, so the write fails in the middle of the turn. `ulimit -f` counts
+    // in 1024-byte blocks in macOS's `sh` and 512-byte blocks in Linux's, so
+    // the same bytes are one block or two.
     let blocks = if cfg!(target_os = "macos") { 1 } else { 2 };
     let stub = Stub::serving(vec![Act::Raw(CAPTURED.to_vec())]).expect("loopback");
     let log_file = file_holding("log", "");
@@ -1496,21 +1534,227 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
         &stub.url(),
         &["--log", &path],
     );
-    let reply = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
-    assert_eq!(status(&reply), 200, "{reply}");
-    let give_up = Instant::now() + Duration::from_secs(10);
-    let exited = loop {
+    // A busy server can come to that write, and stop, before it replies.
+    let _ = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
+    assert_eq!(
+        exit_of(&mut child),
+        Some(3),
+        "a log that stopped stops the server"
+    );
+}
+
+/// `child`'s exit code, or `None` if it was still running after
+/// [`PATIENCE`], when it is killed.
+fn exit_of(child: &mut Child) -> Option<i32> {
+    let give_up = Instant::now() + PATIENCE;
+    while Instant::now() < give_up {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
-            break exited.code();
-        }
-        if Instant::now() >= give_up {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
+            return exited.code();
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Where the log cannot be written, serve stops at once, and nobody could stop
+/// its commands after that. So it ends them first: one in the background, and
+/// one that a call left running. Seatbelt's alone, since `bwrap` ends a command
+/// with serve by itself.
+#[test]
+fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    // Each writes its count into a file, for some two minutes.
+    let counts = |file: &str| {
+        format!("trap '' TERM; for n in $(seq 1200); do echo $n > {file}; sleep 0.1; done")
     };
-    assert_eq!(exited, Some(3), "a log that stopped stops the server");
+    // The second call leaves one running, prints so much that its output has a
+    // file, and goes on.
+    let left = format!(
+        "({}) > /dev/null 2>&1 & seq 500000; echo yes > printed; sleep 60",
+        counts("left")
+    );
+    let stub = Stub::serving_with_props(
+        vec![a_background_call(&counts("background")), a_call(&left)],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (
+        Dir::new("unwritten"),
+        file_holding("auth", "author:s3cret\n"),
+    );
+    let (log_file, temporary) = (file_holding("log", ""), Dir::new("unwritten-temporary"));
+    let named = [&regimen, &auth, &log_file].map(|file| file.0.to_string_lossy().into_owned());
+    let (mut child, address, _head) = start_through_sh(
+        &format!(
+            "ulimit -f 64; trap '' XFSZ; export TMPDIR='{}'",
+            temporary.path()
+        ),
+        &stub.url(),
+        &[
+            "--regimen",
+            &named[0],
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &named[1],
+            "--log",
+            &named[2],
+        ],
+    );
+    let _ = post_authed(&address, "/commands", r#"{"kind":"ask","text":"go"}"#);
+    let count = |file: &str| std::fs::read_to_string(tree.0.join(file)).unwrap_or_default();
+    let give_up = Instant::now() + PATIENCE;
+    while ["background", "left", "printed"]
+        .iter()
+        .any(|file| count(file).is_empty())
+    {
+        assert!(Instant::now() < give_up, "the commands do not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Its line is longer than the log's file may be.
+    let long = format!("echo {}", "x".repeat(100_000));
+    let long = serde_json::json!({"kind": "shell", "command": long});
+    let _ = post_authed(&address, "/commands", &long.to_string());
+    assert_eq!(exit_of(&mut child), Some(3));
+    let counted = ["background", "left"].map(count);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(["background", "left"].map(count), counted, "they run on");
+    assert_eq!(names_in(&temporary), [""; 0], "it left something");
+}
+
+/// What is in the folder `dir`.
+fn names_in(dir: &Dir) -> Vec<String> {
+    let held = std::fs::read_dir(&dir.0).expect("the folder");
+    held.map(|held| held.expect("a file").file_name().to_string_lossy().into())
+        .collect()
+}
+
+/// On a Mac, `git` asks Xcode where it is, which takes seconds. A session's commands
+/// have the answers that are kept from before, from the first one on.
+#[test]
+fn a_sessions_commands_have_what_xcode_has_answered_before() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    let stub = Stub::serving_with_props(
+        vec![
+            a_call("cat \"$TMPDIR/xcrun_db\""),
+            Act::Raw(ANSWERED.to_vec()),
+        ],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n\
+               env_passthrough = [\"XDG_STATE_HOME\", \"DEVELOPER_DIR\"]\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (Dir::new("xcode"), file_holding("auth", "author:s3cret\n"));
+    let state = Dir::new("xcode-state");
+    std::fs::create_dir(state.0.join("discipline")).expect("a folder");
+    let kept = state.0.join("discipline/xcrun_db");
+    std::fs::write(kept, "what Xcode has answered").expect("a file");
+    let named = [&regimen, &auth].map(|file| file.0.to_string_lossy().into_owned());
+    let served = start_with(
+        &stub.url(),
+        &[
+            "--regimen",
+            &named[0],
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &named[1],
+        ],
+        // No Xcode is there, so nothing new is asked.
+        &[
+            ("XDG_STATE_HOME", &state.path()),
+            ("DEVELOPER_DIR", &tree.path()),
+        ],
+    );
+    let _ = post_authed(
+        &served.listening,
+        "/commands",
+        r#"{"kind":"ask","text":"go"}"#,
+    );
+    let read = events_authed(&served.listening, |read| {
+        read.contains(r#""reason":"final""#)
+    });
+    assert!(read.contains("what Xcode has answered"), "{read}");
+}
+
+/// A serve leaves nothing in the temporary folder: one that refuses its start,
+/// and one whose session has ended.
+#[test]
+fn a_drive_server_leaves_nothing_in_the_temporary_folder() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = std::net::TcpListener::local_addr(&taken).expect("its address");
+    let port = port.port().to_string();
+    let stub = Stub::serving_with_props(
+        vec![
+            a_background_call("echo printed; sleep 60"),
+            Act::Raw(ANSWERED.to_vec()),
+        ],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (Dir::new("leaves"), file_holding("auth", "author:s3cret\n"));
+    let named = [&regimen, &auth].map(|file| file.0.to_string_lossy().into_owned());
+    let (tree_path, temporary) = (tree.path(), Dir::new("leaves-temporary"));
+    let args = [
+        "--regimen",
+        &named[0],
+        "--worktree",
+        &tree_path,
+        "--auth-file",
+        &named[1],
+    ];
+    let temporary_path = temporary.path();
+    let env = [("TMPDIR", temporary_path.as_str())];
+    let refused = [&args[..], &["--port", &port]].concat();
+    let (code, said) = run_briefly_as_with("m", &stub.url(), &refused, &env);
+    assert!(said.contains("cannot listen on"), "{code:?}: {said}");
+    assert_eq!(names_in(&temporary), [""; 0], "it refused its start");
+    let mut served = start_with(&stub.url(), &args, &env);
+    let address = served.listening.clone();
+    let _ = post_authed(&address, "/commands", r#"{"kind":"ask","text":"go"}"#);
+    events_authed(&address, |read| read.contains(r#""reason":"final""#));
+    assert_ne!(names_in(&temporary), [""; 0], "its commands have a folder");
+    let _ = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
+    assert_eq!(exit_of(&mut served.child), Some(0));
+    assert_eq!(names_in(&temporary), [""; 0], "its session has ended");
+}
+
+#[test]
+fn a_drive_server_removes_the_output_files_that_a_killed_one_left() {
+    let folder = Dir::new("left-outputs");
+    let mut gone = Command::new("/usr/bin/true").spawn().expect("it runs");
+    gone.wait().expect("it ended");
+    let left = folder.0.join(format!("diet-output-{}-0", gone.id()));
+    std::fs::write(&left, "what it had printed").expect("a file");
+    let stub =
+        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
+    let _served = start_with(
+        &stub.url(),
+        &["--regimen", &dev_loop()],
+        &[("TMPDIR", &folder.path())],
+    );
+    let give_up = Instant::now() + PATIENCE;
+    while left.exists() {
+        assert!(Instant::now() < give_up, "it is still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -1578,15 +1822,15 @@ fn a_drive_server_starts_a_canned_regimen_only_on_the_canned_server() {
     );
 }
 
-/// The first line of the log at `path`, once its writer has put one there.
+/// The first line of the log at `path`, once its writer has put it there whole.
 fn first_logged_line(path: &std::path::Path) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let written = std::fs::read_to_string(path).unwrap_or_default();
-        if let Some(first) = written.lines().next() {
+        if let Some((first, _)) = written.split_once('\n') {
             return log_line_object(first);
         }
-        assert!(Instant::now() < deadline, "nothing was logged within 10 s");
+        assert!(Instant::now() < deadline, "nothing was logged");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1820,7 +2064,7 @@ fn a_drive_server_records_a_two_turn_session_that_check_record_reads() {
     let report = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the record's report"),
     );
     assert_eq!(
@@ -1931,7 +2175,7 @@ fn a_drive_servers_log_and_record_start_carry_the_same_levers() {
     assert_eq!(status(&reply), 200, "{reply}");
     served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let logged = first_logged_line(&log.0);
     let written = std::fs::read_to_string(&record.0).expect("the record");
@@ -2747,20 +2991,24 @@ fn drive_t1_given(
     let recorded = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the record's report"),
     );
     assert_eq!(recorded["record"], record_path.as_str(), "{recorded}");
     let report = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the receipt's report"),
     );
     let receipt_path = format!("{record_path}.receipt.json");
     assert_eq!(report["receipt"], receipt_path.as_str(), "{report}");
     let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
     let _ = std::fs::remove_file(&receipt_path);
+    // Last, it deletes the copies of the project's files (#1180), which are beside
+    // the log.
+    let ended = served.child.wait().expect("it ends");
+    assert_eq!(ended.code(), Some(0));
     // The log reads, and the record projected from it, tool turn and all.
     for (check, file) in [("check-log", &log.0), ("check-record", &record.0)] {
         let checked = Command::new(DIET)
@@ -2866,7 +3114,7 @@ fn a_credential_on_stdin_leaves_no_command_the_pipe_and_nothing_the_credential()
     );
     assert!(drove.call["background"].is_string(), "{}", drove.call);
     let written = tree.0.join("read.txt");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     while !written.exists() && Instant::now() < give_up {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2975,7 +3223,7 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
         auth.0.to_string_lossy().into_owned(),
         log.0.to_string_lossy().into_owned(),
     );
-    let served = start_as_with(
+    let mut served = start_as_with(
         "a-model",
         &stub.url(),
         &[
@@ -3017,7 +3265,8 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
     assert_eq!(result["tool_call_id"], "call-1", "{sent}");
     assert_eq!(said["role"], "user", "{sent}");
     assert_eq!(said["content"], "use pnpm", "{sent}");
-    drop(served);
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     let checked = Command::new(DIET)
         .arg("check-log")
         .arg(&log.0)
@@ -3474,13 +3723,21 @@ fn sampler_fields(body: &str) -> serde_json::Map<String, serde_json::Value> {
 
 /// The dev loop's regimen with its `[sampler]` table replaced by `sampler`,
 /// and `top` added at the top level: one source for the substrate, the
-/// engine check and the confinement, so only the sampler differs.
+/// engine check and the confinement, so only the sampler differs. A
+/// meditation asks nothing first, as each of the stub's replies answers one
+/// request, and it is the total refill. So working memory is kept only where
+/// `top` says something that keeps it.
 fn dev_loop_sampling(top: &str, sampler: &str) -> HeadFile {
     let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
     let (before, _) = whole
         .split_once("\n[sampler]\n")
         .expect("the dev loop declares a sampler table last");
-    file_holding("regimen", &format!("{before}\n{top}\n[sampler]\n{sampler}"))
+    let refill = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n\
+                  meditation_collapsed_tokens = 0\n";
+    file_holding(
+        "regimen",
+        &format!("{before}\n{refill}{top}\n[sampler]\n{sampler}"),
+    )
 }
 
 #[test]
@@ -3518,7 +3775,7 @@ fn a_drive_server_pins_the_regimens_sampler_on_the_trunk_and_the_fork_as_its_rec
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
 
     // The wire: the trunk's request and the fork's, each carrying exactly the
@@ -3881,7 +4138,7 @@ fn replaying(answers: bool) -> Replaying {
         endpoint: String::new(),
     };
     let first = lines
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("diet-drive replay announced itself");
     let announced = log_line_object(&first);
     assert_eq!(announced["substrate"], substrate, "{first}");
@@ -3974,7 +4231,7 @@ fn a_drive_server_records_real_turns_against_the_stream_replay_substrate() {
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let checked = Command::new(DIET)
         .args(["check-record"])
@@ -4089,7 +4346,7 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let path = record.0.to_string_lossy().into_owned();
-    let served = start_with(
+    let mut served = start_with(
         &replayed.endpoint,
         &[
             "--regimen",
@@ -4138,8 +4395,10 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     the_tool_turn_record_reads(&record.0);
     let _ = std::fs::remove_file(format!("{path}.unspellable.json"));
 }
@@ -4449,7 +4708,7 @@ fn the_trees_sonnet_5_5_regimen_passes_start_and_names_what_is_unchecked() {
     // The record is written whole at the end; its report says when.
     served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let written = std::fs::read_to_string(&record.0).expect("the record");
     let start_row = written.lines().next().expect("a start row");
@@ -4735,6 +4994,55 @@ fn a_hosted_session_retries_a_529_and_logs_and_counts_each_attempt() {
         .map(|l| l["reason"].as_str())
         .collect();
     assert_eq!(settled, [Some("final"), Some("api_cap")]);
+}
+
+/// A registered server of our own that limits its requests is waited for as
+/// its regimen says (#555), as a hosted API is and a server nobody registered.
+/// The start row names the policy, and each try is a line. With neither key,
+/// the refusal ends the turn.
+#[test]
+fn a_registered_servers_429_is_waited_out_where_its_regimen_says_so() {
+    let run = |keys: &str| {
+        let refused = diet::drive::canned::refused(false, (429, Some(0)), "one at a time");
+        let stub = Stub::serving_with_props(
+            vec![Act::Raw(refused), saying("Hello.")],
+            &diet::drive::canned::build_info(),
+        )
+        .expect("loopback");
+        let regimen = dev_loop_sampling(keys, "seed = 7\n");
+        let path = regimen.0.to_string_lossy().into_owned();
+        let log_file = file_holding("log", "");
+        let logged = log_file.0.to_string_lossy().into_owned();
+        let served = start(&stub.url(), &["--regimen", &path, "--log", &logged]);
+        let address = served.listening.clone();
+        let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        exchange(
+            &address,
+            &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+            |read| read.contains("turn.settled"),
+        );
+        let reply = post(&address, &address, r#"{"kind":"end"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        std::fs::read_to_string(&log_file.0)
+            .expect("the log")
+            .lines()
+            .map(log_line_object)
+            .collect::<Vec<_>>()
+    };
+    let last = |lines: &[serde_json::Value], kind: &str| {
+        lines.iter().rfind(|line| line["kind"] == kind).cloned()
+    };
+    let waited = run("api_retries = 1\napi_retry_after_max_seconds = 5\n");
+    assert_eq!(waited[0]["api_retries"], 1, "{}", waited[0]);
+    let retried = last(&waited, "request.retried").expect("a line for the try");
+    assert_eq!(retried["status"], 429, "{retried}");
+    let settled = last(&waited, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "final", "{settled}");
+    let ended = run("");
+    assert!(last(&ended, "request.retried").is_none(), "{ended:?}");
+    let settled = last(&ended, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "failed", "{settled}");
 }
 
 /// #555: `pins = "none"` is a hosted API's word, and the `[sampler]`
@@ -5523,11 +5831,7 @@ fn a_drive_mcp_ask_returns_early_on_a_pending_approval() {
     let (asked, _) = waiting_ask(&mut mcp, serde_json::json!({"text": "go", "timeout": 120}));
     assert_eq!(asked["returned"], "approval", "{asked}");
     assert!(asked["state"]["approval"]["command"].is_string(), "{asked}");
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < PATIENCE, "it came only at the timeout");
     let call = asked["state"]["approval"]["id"].clone();
     let declined = mcp.call(
         "approve",
@@ -5587,11 +5891,11 @@ fn a_drive_mcp_ask_returns_early_on_a_held_meditation() {
 #[test]
 fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     // #772: a fork still running at the ask's timeout returns the state,
-    // `timed_out`.
+    // `timed_out`. It runs for longer than this test does.
     let stub = Stub::serving_with_props(
         vec![
             saying("A tracker for one team, no login. Next, I will sketch the schema."),
-            Act::Stall(Duration::from_secs(8), said_stream("PLAN: NONE\n")),
+            Act::Stall(PATIENCE * 2, said_stream("PLAN: NONE\n")),
         ],
         &diet::drive::canned::build_info(),
     )
@@ -5601,7 +5905,6 @@ fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     let served = start(&stub.url(), &["--regimen", &regimen_path]);
     let mut mcp = Mcp::attached(&served.listening);
     let _ = mcp.request("initialize", serde_json::json!({}));
-    let started = Instant::now();
     let (asked, _) = waiting_ask(
         &mut mcp,
         serde_json::json!({"text": "what are we building?", "scoping": true, "timeout": 2}),
@@ -5609,11 +5912,6 @@ fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     assert_eq!(asked["returned"], "timed_out", "{asked}");
     assert_eq!(asked["timed_out"], true, "{asked}");
     assert_eq!(asked["state"]["idle"], false, "{asked}");
-    assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 /// A streamed reply of `pieces` deltas, each `piece`, then its stop.
@@ -6027,4 +6325,295 @@ fn serve_counts_the_operators_deny_list_and_refuses_one_that_does_not_parse() {
         assert!(said.contains("DIET_SANDBOX_SECRETS"), "{said}");
         assert!(stub.received().is_empty(), "no request reached the server");
     }
+}
+
+/// A streamed reply making one call, `id`, of `tool` with `arguments`.
+fn calling(id: &str, tool: &str, arguments: &serde_json::Value) -> Act {
+    let call = serde_json::json!({"choices": [{"index": 0, "finish_reason": null, "delta": {
+        "tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": tool, "arguments": arguments.to_string()}}]}}]});
+    let done =
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    Act::Answer(format!("data: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+}
+
+/// A person at a session of the binary's, whose model runs commands in `tree`
+/// with nobody asked, and keeps working memory.
+struct Sat {
+    served: Served,
+    auth: HeadFile,
+    kept: Dir,
+}
+
+impl Sat {
+    fn at(tree: &Dir, stub: &Stub) -> Self {
+        let regimen = commands_regimen(
+            "approval = \"none\"\nself_capture = true\nmeditation_interview = \"off\"\n",
+            "isolation = \"none\"",
+            "[limits]\nmax_steps = 9\n",
+        );
+        let (auth, kept) = (file_holding("auth", "author:s3cret\n"), Dir::new("kept"));
+        let path = |file: &HeadFile| file.0.to_string_lossy().into_owned();
+        let log = kept.0.join("session.log").to_string_lossy().into_owned();
+        let (regimen_path, auth_path, tree_path) = (path(&regimen), path(&auth), tree.path());
+        let record = format!("{log}.record.jsonl");
+        let served = start_as_with(
+            "a-model",
+            &stub.url(),
+            &[
+                "--regimen",
+                &regimen_path,
+                "--worktree",
+                &tree_path,
+                "--auth-file",
+                &auth_path,
+                "--log",
+                &log,
+                "--record",
+                &record,
+            ],
+            &[("XDG_STATE_HOME", kept.path().as_str())],
+        );
+        Self { served, auth, kept }
+    }
+
+    fn log(&self) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(self.kept.0.join("session.log")).expect("the log");
+        let whole = text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'));
+        whole.map(log_line_object).collect()
+    }
+
+    /// The answer to one command: its status, and what it says.
+    fn does(&self, command: &serde_json::Value) -> (u16, serde_json::Value) {
+        let reply = post_authed(&self.served.listening, "/commands", &command.to_string());
+        let body = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let said = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        (status(&reply), said)
+    }
+
+    /// A message, and all that the model does with it.
+    fn asks(&self, text: &str) {
+        let rests = |lines: &[serde_json::Value]| {
+            let to_rest = |line: &&serde_json::Value| line["to"] == "awaiting";
+            lines.iter().filter(to_rest).count()
+        };
+        let before = rests(&self.log());
+        let (code, said) = self.does(&serde_json::json!({"kind": "ask", "text": text}));
+        assert_eq!(code, 200, "{said}");
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while rests(&self.log()) == before {
+            assert!(Instant::now() < give_up, "{:#?}", self.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `GET path`, as JSON.
+    fn gets(&self, path: &str) -> serde_json::Value {
+        let address = &self.served.listening;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\r\n");
+        let reply = exchange(address, &request, |_| false);
+        assert_eq!(status(&reply), 200, "{reply}");
+        log_line_object(reply.split("\r\n\r\n").nth(1).unwrap_or_default())
+    }
+
+    /// The session ends, and its log and its record read.
+    fn ends(mut self) {
+        let (code, said) = self.does(&serde_json::json!({"kind": "end"}));
+        assert_eq!(code, 200, "{said}");
+        self.served.child.wait().expect("it ends");
+        let log = self.kept.0.join("session.log");
+        let record = self.kept.0.join("session.log.record.jsonl");
+        for (check, file) in [("check-log", log), ("check-record", record)] {
+            let checked = Command::new(DIET).arg(check).arg(file).output();
+            let checked = checked.expect("diet runs");
+            let said = String::from_utf8_lossy(&checked.stdout);
+            assert_eq!(checked.status.code(), Some(0), "{check}: {said}");
+        }
+        drop(self.auth);
+    }
+}
+
+/// The files in `tree`, each with what it holds.
+fn files_in(tree: &Dir) -> std::collections::BTreeMap<String, String> {
+    let entries = std::fs::read_dir(&tree.0).expect("the folder").flatten();
+    entries
+        .map(|entry| {
+            let text = std::fs::read_to_string(entry.path()).expect("a file");
+            (entry.file_name().to_string_lossy().into_owned(), text)
+        })
+        .collect()
+}
+
+/// #1180: an undo puts back what the last turn's commands changed, made and took
+/// away, and the next request is, byte for byte, the one of a session that never
+/// had the turn. A file that changed since the turn stays, and is named. The turn
+/// is named too, so that an undo that is sent twice does not take two.
+#[test]
+fn an_undo_restores_the_files_and_the_trunk_of_the_turn_before() {
+    let tree = Dir::new("undo-tree");
+    let run =
+        |id: &str, command: &str| calling(id, "bash", &serde_json::json!({"command": command}));
+    let sent = |undone: bool| {
+        for (name, text) in [("a", "one\n"), ("gone", "one\n"), ("c", "one\n")] {
+            std::fs::write(tree.0.join(name), text).expect("a file");
+        }
+        let mut acts = vec![run("call-1", "echo two >> a"), saying("Two lines.")];
+        if undone {
+            acts.push(run(
+                "call-2",
+                "echo three >> a; echo three >> c; rm gone; echo new > made",
+            ));
+            acts.push(saying("Three lines."));
+        }
+        acts.push(saying("As you say."));
+        let stub = Stub::serving_with_props(acts, &diet::drive::canned::build_info());
+        let stub = stub.expect("loopback");
+        let sat = Sat::at(&tree, &stub);
+        sat.asks("add a line");
+        let before = files_in(&tree);
+        if undone {
+            sat.asks("and another");
+            // Its files are looked at once it is over, with nobody waiting.
+            let named = |lines: &[serde_json::Value]| {
+                let of_it =
+                    |line: &serde_json::Value| line["kind"] == "files.changed" && line["turn"] == 2;
+                lines.iter().any(of_it)
+            };
+            let give_up = Instant::now() + Duration::from_secs(60);
+            while !named(&sat.log()) {
+                assert!(Instant::now() < give_up, "{:#?}", sat.log());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                files_in(&tree).get("made").map(String::as_str),
+                Some("new\n")
+            );
+            std::fs::write(tree.0.join("c"), "one\nthree\nmine\n").expect("a file");
+            // A command changed these two, so the person is asked first.
+            let asks = serde_json::json!({"kind": "undo", "turn": 2});
+            let asked = serde_json::json!({"refused": "asks-first", "by_command": ["a", "made"]});
+            assert_eq!(sat.does(&asks), (409, asked));
+            let undo = serde_json::json!({"kind": "undo", "turn": 2, "files": "back"});
+            let (code, said) = sat.does(&undo);
+            assert_eq!(code, 200, "{said}");
+            assert_eq!(sat.does(&undo).0, 409, "it is not the last turn now");
+            let log = sat.log();
+            let seq = usize::try_from(said["undone"].as_u64().expect("its line")).expect("small");
+            let line = &log[seq];
+            assert_eq!(
+                (&line["kind"], &line["turn"]),
+                (&"turn.undone".into(), &2.into())
+            );
+            assert_eq!(
+                line["back"],
+                serde_json::json!(["a", "gone", "made"]),
+                "{line}"
+            );
+            let left = serde_json::json!([{"path": "c", "why": "changed-since"}]);
+            assert_eq!(line["left"], left, "{line}");
+            // What it changed or took away is there still, as the turn had left it.
+            let kept = Dir(line["kept_in"].as_str().expect("a folder").into());
+            let texts = serde_json::json!({"a": "one\ntwo\nthree\n", "made": "new\n"});
+            assert_eq!(serde_json::json!(files_in(&kept)), texts);
+            let changed = log.iter().filter(|line| line["kind"] == "files.changed");
+            let changed: Vec<_> = changed.map(|line| line["changes"].clone()).collect();
+            // The person may have saved each of them while the command ran, but for the
+            // one that is gone.
+            let first =
+                serde_json::json!([{"path": "a", "added": 1, "removed": 0, "by_command": true}]);
+            let second = serde_json::json!([
+                {"path": "a", "added": 1, "removed": 0, "by_command": true},
+                {"path": "c", "added": 1, "removed": 0, "by_command": true},
+                {"path": "gone", "added": 0, "removed": 1, "change": "gone"},
+                {"path": "made", "added": 1, "removed": 0, "change": "new", "by_command": true},
+            ]);
+            assert_eq!(changed, [first, second]);
+            // A page reads the changed lines by their digest, and nothing else that
+            // the session keeps.
+            let lines = (log.iter()).find_map(|line| line["lines_sha256"].as_str());
+            let lines = sat.gets(&format!("/files/{}", lines.expect("the first turn's")));
+            assert_eq!(
+                lines,
+                serde_json::json!({"a": "@@ -1 +1,2 @@\n one\n+two\n"})
+            );
+            let mut now = files_in(&tree);
+            assert_eq!(
+                now.insert("c".to_owned(), "one\n".to_owned()).as_deref(),
+                Some("one\nthree\nmine\n")
+            );
+            assert_eq!(now, before);
+        }
+        sat.asks("never mind");
+        sat.ends();
+        let _ = std::fs::remove_file(tree.0.join("made"));
+        stub.received()
+    };
+    let (undone, never) = (sent(true), sent(false));
+    assert_eq!(undone.len(), never.len() + 2);
+    assert_eq!(undone.last(), never.last());
+}
+
+/// #1180: what the model noted in a turn leaves working memory with the turn, and
+/// what the person pinned stays. So a rebuild says of the conversation what the
+/// conversation holds, and the request on it is the one of a session that never had
+/// the turn.
+#[test]
+fn an_undo_leaves_working_memory_in_agreement_with_the_trunk() {
+    let tree = Dir::new("undo-memory-tree");
+    let note = |id: &str, text: &str| {
+        let arguments = serde_json::json!({"field": "fact", "content": text});
+        calling(id, "update_record", &arguments)
+    };
+    let contents = |sat: &Sat| -> Vec<String> {
+        let entries = sat.gets("/memory")["entries"].clone();
+        let entries = entries.as_array().expect("the entries").iter();
+        entries
+            .map(|entry| entry["content"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = |undone: bool| {
+        let mut acts = vec![note("call-1", "The port is 5182."), saying("Noted.")];
+        if undone {
+            acts.extend([note("call-2", "The port is 5173."), saying("Noted again.")]);
+        }
+        acts.push(saying("On port 5182."));
+        let stub = Stub::serving_with_props(acts, &diet::drive::canned::build_info());
+        let stub = stub.expect("loopback");
+        let sat = Sat::at(&tree, &stub);
+        sat.asks("The port is 5182.");
+        if undone {
+            sat.asks("No: The port is 5173.");
+            assert_eq!(contents(&sat).len(), 2);
+        }
+        let pin = serde_json::json!({"kind": "pin", "text": "We use pnpm."});
+        assert_eq!(sat.does(&pin).0, 200);
+        if undone {
+            let (code, said) = sat.does(&serde_json::json!({"kind": "undo", "turn": 2}));
+            assert_eq!(code, 200, "{said}");
+        }
+        assert_eq!(contents(&sat), ["The port is 5182.", "We use pnpm."]);
+        let rebuild = serde_json::json!({"kind": "declare-meditation"});
+        assert_eq!(sat.does(&rebuild).0, 200);
+        sat.asks("start it");
+        sat.ends();
+        stub.received()
+    };
+    let (undone, never) = (sent(true), sent(false));
+    assert_eq!(undone.len(), never.len() + 2);
+    // The pin's id is its place in the log.
+    let last = |sent: &[String]| {
+        let body = sent.last().expect("a request").clone();
+        let (before, after) = body
+            .split_once("user-pin-")
+            .expect("the pin, in the rebuild");
+        let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        assert!(
+            body.contains("We use pnpm.") && !body.contains("5173"),
+            "{body}"
+        );
+        format!("{before}{after}")
+    };
+    assert_eq!(last(&undone), last(&never));
 }

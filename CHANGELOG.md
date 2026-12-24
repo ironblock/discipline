@@ -4,6 +4,115 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+The app now opens as a plain page, and it has most of what 0.4.0 still lacked. You can go on with an old session, take a turn back, choose how much the model thinks, and give it tools from MCP servers.
+
+This version also mends many faults. The worst of them could block a session for good, lose a part of a file, or change what you had typed.
+
+The app runs on a Mac with macOS 14 or newer. Before the release it was tried on macOS 26 with an Intel processor alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+
+### Open the app
+
+1. Download `exercise-0.5.0-apple-silicon.tar.gz` or `exercise-0.5.0-intel.tar.gz`, whichever fits your Mac.
+2. Open the file, and move `exercise` to your Applications folder. If you have 0.4.0, quit it first, and let the new one take its place. Your settings and your sessions stay.
+3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
+4. Fill in the setup page, if this is your first version. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
+
+The model's commands run in a sandbox, and the app does not ask before each one.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
+- An MCP server runs outside the sandbox, with your own rights. The app starts only the servers that you add.
+
+### Added
+
+- **Going on with an old session.** **Go on** stands beside each session in the list, and in an old session that is open. The new session has the old conversation, the notes and what you pinned, and it works in the same project folder. ([#1179](https://github.com/ironblock/discipline/issues/1179))
+- **When an old session is refused.** Another server may keep refusing something from the old conversation. The page then offers to go on from the model's notes alone. ([#1223](https://github.com/ironblock/discipline/issues/1223))
+- **The way back to it.** When the app opens on an empty session, **Earlier sessions** on that page opens the list. Before, only the File menu led there. ([#1243](https://github.com/ironblock/discipline/pull/1243))
+- **Undo.** `Undo` under the last turn, or `/undo` in the ask box, takes the turn back. The files that it changed are as they were before it, the model knows nothing of it, and your words are in the box again. ([#1180](https://github.com/ironblock/discipline/issues/1180))
+  - A file that you changed since then stays as it is, and the page names it.
+  - Where files changed while a command ran, the page asks first, and you can leave those files as they are.
+  - What an undo takes away is kept in a folder.
+  - In a very large project the files cannot go back. The page says so, and then asks first.
+  - What a tool of an MCP server did elsewhere stays, such as a ticket that it made.
+- **Tools from MCP servers.** Paste the block that the page of a server gives into the setup page, and the model can use the tools of that server. ([#1184](https://github.com/ironblock/discipline/issues/1184))
+  - The app starts each server once before the session does. It names the server's tools, and says how much of the context window they take.
+  - The model uses these tools without asking you, so add only servers that you trust.
+  - When a server does not start, the page says why. When one stops later, the page says so, and the session goes on.
+- **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name, and the next message goes at that level. On a small context window, try `low` first. ([#1182](https://github.com/ironblock/discipline/issues/1182), [#1192](https://github.com/ironblock/discipline/issues/1192))
+- **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- **Every file that a turn changed.** The page also names the files that a command changed, and shows the lines. Before, it knew only the model's own edits. ([#1180](https://github.com/ironblock/discipline/issues/1180))
+- **`/pin` and a fact** in the ask box pins the fact, so that no rebuild loses it. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- **What a wrap costs.** A wrap keeps a part of a long output in its place. Its window now says beforehand how many tokens the server reads again. ([#1035](https://github.com/ironblock/discipline/issues/1035))
+- **How often a setting works.** `diet-drive table` says for each arm how likely it is that at least one of three runs is right, and that all three are. ([#965](https://github.com/ironblock/discipline/issues/965))
+- **What each run's turns did.** `diet-drive table` shows it before the means: the phase that each turn opened in, the start of its reply, and what became of its phase proposals. ([#1085](https://github.com/ironblock/discipline/issues/1085))
+
+### Changed
+
+- **The page is plain.** The page shows what you asked, what the model said, and one line for each thing that it did. A line opens to the output, or to the lines that changed. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- **When something goes wrong,** a button on the page offers the next step.
+- **What the page showed before** is behind **Details**, and the app remembers whether you opened it.
+- A rebuild of the context lists only the messages that the model had. The page marks the others, and you can send them again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- A regimen that does not say otherwise now asks the model for its notes before a rebuild, and keeps the newest steps. The app did both before. ([#1208](https://github.com/ironblock/discipline/pull/1208))
+- The menu for a side question offers one question about the whole turn first. The older questions are under "more". ([#1218](https://github.com/ironblock/discipline/pull/1218))
+
+### Fixed
+
+**Sessions that stopped or lost something**
+
+- When the server refuses a text, the session goes on without it. The page marks what the model does not have. Before, such a text could block the session for good. ([#1200](https://github.com/ironblock/discipline/issues/1200), [#1197](https://github.com/ironblock/discipline/pull/1197))
+- When the server's limit cuts off an answer in the middle of a tool call, the turn goes on. The model is told to write a long file in parts. Before, the turn failed, and a long file could never be written. ([#1205](https://github.com/ironblock/discipline/issues/1205))
+- When the model calls a tool that does not exist, it is told so, with the names that are nearest, and the turn goes on. Before, one wrong letter in a name ended the turn. ([#1228](https://github.com/ironblock/discipline/pull/1228))
+- When you quit the app or close its window while the model works, the app asks you first. It says that the turn stops, and that what it changed in your files stays. The app also asks when a command of yours still runs, and it never holds up a logout or a restart. ([#1243](https://github.com/ironblock/discipline/pull/1243))
+- When you quit the app after a long session, the session's record is kept. Before, the app stopped the program that writes it after ten seconds, and the file stayed empty. ([#1183](https://github.com/ironblock/discipline/issues/1183))
+- When `diet-drive` cannot write the session's log, for example on a full disk, it ends, and the model's commands end with it. Before, commands in the background ran on, and nothing stopped them. ([#1225](https://github.com/ironblock/discipline/pull/1225))
+- A session can start from the last rebuild of an old one (`--carry`). It keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
+- Some model servers send a call without an id, or one id twice. The session now gives such a call an id of its own. Before, `check-log` refused the log of that session. ([#1204](https://github.com/ironblock/discipline/pull/1204))
+- When you clear or wrap an output, that holds after you close a tangent. Before, the close could bring the whole output back. ([#1214](https://github.com/ironblock/discipline/issues/1214))
+
+**Your files, and what a command prints**
+
+- A file that the model writes or edits is never left half written. When the disk is full, the file stays as it was, and the model is told so. Before, a large file could lose a part while the model was told that the edit had worked. ([#1225](https://github.com/ironblock/discipline/pull/1225), [#1234](https://github.com/ironblock/discipline/pull/1234))
+- The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing. ([#1225](https://github.com/ironblock/discipline/pull/1225))
+- A command that prints without end does not fill your disk any more. The session keeps the first 256 MB of an output, and the command runs on. In the background, a command is stopped once it has printed 1 GB. ([#1225](https://github.com/ironblock/discipline/pull/1225))
+- When you stop a command that has printed very much, the model gets the beginning and the end of that. Before, it got up to 3 MB, and your next message began with a rebuild of the context. ([#1225](https://github.com/ironblock/discipline/pull/1225))
+- `diet-drive` takes its folders out of your computer's temporary folder when it ends. ([#1237](https://github.com/ironblock/discipline/pull/1237))
+
+**What you type, and pictures**
+
+- What you type in the Mac app stays as you typed it. Before, macOS changed straight quotes into curly ones and `--` into a dash, so the model read other code than you had typed. The app marks no misspelled words any more, because macOS changes the text only where it checks the spelling. ([#1235](https://github.com/ironblock/discipline/pull/1235))
+- When your model server refuses a picture, the page says so at the picture, and shows what the server said. The next picture is tried. Before, only the model was told, and it got no other picture in that session. ([#1244](https://github.com/ironblock/discipline/pull/1244))
+- When you come back from Settings, or load the page again, the pictures in the box are still there, as its words are. ([#1226](https://github.com/ironblock/discipline/pull/1226))
+- When your message has a word that ends in `.png` and names no file, it goes to the model as you wrote it. Before, "save it as icon.png" was refused, and so was the address of a picture on the web. ([#1233](https://github.com/ironblock/discipline/pull/1233))
+- When a picture cannot go with your message, the box says why, and what you can do. An upload that has no answer ends after a minute. ([#1233](https://github.com/ironblock/discipline/pull/1233))
+
+**The page**
+
+- A long session stays quick while the model writes, also when the model is fast. Before, a letter that you typed could take almost a second to appear. ([#1215](https://github.com/ironblock/discipline/pull/1215), [#1220](https://github.com/ironblock/discipline/pull/1220), [#1222](https://github.com/ironblock/discipline/pull/1222))
+- When you scroll up while the model writes, you stay there. Before, the page could take you back to its end. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- When you open something at the end of the page, it stays where you pressed it. ([#1231](https://github.com/ironblock/discipline/pull/1231))
+- The mark on a wrapped output counts what the server really reads again. ([#1035](https://github.com/ironblock/discipline/issues/1035))
+
+**On a Mac**
+
+- With Xcode, the first `git` of a session is as quick as the next one. Before, it could take four seconds. The same holds for `make`, `cc`, `swift` and other tools that builds use. ([#1242](https://github.com/ironblock/discipline/pull/1242))
+- When you stop a command, what it was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running. ([#1225](https://github.com/ironblock/discipline/pull/1225))
+- A session no longer hangs when a server starts in the same moment as one of the session's own helpers. ([#1236](https://github.com/ironblock/discipline/pull/1236))
+
+**Rebuilds with a regimen of your own**
+
+- When you stop the model while it sums up the older messages (`meditation_carry = "native_summary"`), it stops at once. ([#936](https://github.com/ironblock/discipline/issues/936))
+- When the model answers the question before a rebuild with the question's own example, the session keeps no note of it. ([#20](https://github.com/ironblock/discipline/issues/20))
+
+### Not there yet
+
+- Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
+- The app is not notarized, and it does not update itself.
+
 ## [0.4.0] - 2026-12-22
 
 This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 14 or newer. Until now it was tried on macOS 26 alone.

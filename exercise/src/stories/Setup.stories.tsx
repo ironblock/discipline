@@ -2,12 +2,12 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
 import { nativeShell } from '../drive/shell.ts';
-import type { Kept, Models, Shell } from '../drive/shell.ts';
+import type { Kept, Models, Shell, Tried } from '../drive/shell.ts';
 import { ShellPages } from '../ui/ShellPages.tsx';
 import { contrast } from './contrast.ts';
 
 /** The first launch: nothing is kept, and there is no session to go back to. */
-const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, keyFor: null, back: false, instead: null };
+const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, servers: [], back: false, instead: null };
 
 /** Settings…, opened over a session. */
 const FILLED: Kept = {
@@ -15,7 +15,9 @@ const FILLED: Kept = {
   endpoint: 'http://localhost:8000/v1',
   model: 'my-model',
   contextWindow: 131_072,
+  effort: 'low',
   keyFor: 'http://localhost:8000',
+  servers: [],
   back: true,
   instead: null,
 };
@@ -28,12 +30,24 @@ const LISTED: Models = {
   ],
 };
 
+/** Two MCP servers that start. */
+const STARTED: Tried = {
+  ok: true,
+  servers: [
+    { name: 'notes', titles: ['Find a note', 'Delete all notes'], tools_tokens: 412 },
+    { name: 'web', titles: ['fetch'], tools_tokens: 90 },
+  ],
+  room: 9_100,
+};
+const BLOCK = '{"mcpServers": {"notes": {"command": "notes-mcp"}, "web": {"command": "npx", "args": ["-y", "web-mcp"]}}}';
+
 /** A shell that keeps KEPT and whose server answers SAID, and what the page asks of it. */
 const shellWith = (kept: Kept, said: Models | Promise<Models> = LISTED, over: Partial<Shell> = {}): Shell => ({
   ...nativeShell({}),
   kept: fn(async () => kept),
   chooseFolder: fn(async () => '~/projects/my-app'),
   listModels: fn(async () => said),
+  tryServers: fn(async () => STARTED),
   start: fn(async () => true),
   openSettings: fn(async () => {}),
   goBack: fn(async () => {}),
@@ -107,9 +121,9 @@ export const Chosen: Story = {
     await expect(page.getByText('The server says that this model holds 131,072.')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Start session' }));
     // Nobody typed the number, so the session takes it by itself and says who gave it.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] });
     // The window goes on to the session from here, so the page starts one alone.
-    await expect(await page.findByRole('button', { name: 'Starting…' })).toBeDisabled();
+    await expect(await page.findByRole('button', { name: 'Starting…' })).toHaveAttribute('aria-disabled', 'true');
   },
 };
 
@@ -128,7 +142,7 @@ export const OffersMore: Story = {
     await userEvent.clear(window);
     await userEvent.type(window, '262144');
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144', effort: 'low', servers: '', removed: [] });
   },
 };
 
@@ -146,6 +160,36 @@ export const SaysNoWindow: Story = {
     await userEvent.type(window, '32768');
     // Nothing is assumed of it now.
     await expect(page.getByText('The server does not say how much this model can hold.')).toBeVisible();
+  },
+};
+
+/** The level of effort: the server's own default until the person chooses one, the usual ones, and a field for another, since no server lists its levels. */
+export const Effort: Story = {
+  name: 'how much the model is asked to think',
+  args: { shell: holding(131_072, 131_072) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    const effort = await page.findByLabelText('Effort');
+    await expect(effort).toHaveValue('low');
+    await expect(effort).toHaveAccessibleDescription(/On a small context window, try low first\./);
+    await expect([...effort.querySelectorAll('option')].map((level) => level.textContent)).toEqual(['The server’s default', 'low', 'medium', 'high', 'Another level…']);
+    await userEvent.selectOptions(effort, 'The server’s default');
+    await expect(page.queryByLabelText('Another level of effort')).toBeNull();
+    await userEvent.selectOptions(effort, 'Another level…');
+    await userEvent.type(page.getByLabelText('Another level of effort'), 'xhigh');
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '', effort: 'xhigh', servers: '', removed: [] });
+  },
+};
+
+/** A level that is kept and is none of the usual ones stands in its field. */
+export const EffortKept: Story = {
+  name: 'a kept level that is not a usual one',
+  args: { shell: shellWith({ ...FILLED, effort: 'xhigh' }) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByLabelText('Another level of effort')).toHaveValue('xhigh');
+    await expect(page.getByRole('option', { name: 'Another level…', selected: true })).toBeTruthy();
   },
 };
 
@@ -191,7 +235,7 @@ export const StartedUnasked: Story = {
     await expect(args.shell.start).not.toHaveBeenCalled();
     // Not every server lists its models, so the person may go on.
     await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] });
     await expect(args.shell.listModels).toHaveBeenCalledOnce();
   },
 };
@@ -227,7 +271,7 @@ export const Filled: Story = {
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
     // The window that is kept is one that the person typed.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '', removed: [] });
   },
 };
 
@@ -242,6 +286,203 @@ export const AnotherServer: Story = {
     await expect(page.getByText(/^The key that is kept is for http:\/\/localhost:8000, and it goes to no other server\./)).toBeVisible();
     // The list was the first server's, and the model that was chosen from it can be typed over.
     await expect(page.getByRole('textbox', { name: 'Model' })).toHaveValue('my-model');
+  },
+};
+
+/** Unfold the MCP servers, and put TEXT into their field, as a person pastes it. */
+async function paste(root: HTMLElement, text: string): Promise<void> {
+  const field = await within(root).findByLabelText('MCP servers');
+  // They are folded away: a session needs none.
+  await expect(field).not.toBeVisible();
+  await userEvent.click(within(root).getByText('MCP servers'));
+  await waitFor(async () => expect(field).toBeVisible());
+  await userEvent.click(field);
+  await userEvent.paste(text);
+}
+
+/** The MCP servers are tried before the session starts: what each offers, and what all of them take of the window. */
+export const Servers: Story = {
+  name: 'MCP servers: the start tries them once and goes on when they all start, and each opens to its tools',
+  args: { shell: shellWith(FILLED) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    // The combobox is there once the model server has answered.
+    await page.findByRole('combobox', { name: 'Model' });
+    await expect(page.queryByRole('button', { name: 'Try the servers' })).toBeNull();
+    await paste(canvasElement, BLOCK);
+    // What a person allows with one is said before it starts.
+    await expect(page.getByText(/The model uses its tools without asking you\. Add only servers that you trust\.$/)).toBeVisible();
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(await page.findByText('Both servers start.')).toBeVisible();
+    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, [], '131072');
+    await expect(page.getByText('Their tools add about 502 tokens to every request. The context window has room for about 9,100.')).toBeVisible();
+    await expect([...canvasElement.querySelectorAll('.ex-setup__servers summary')].map((line) => line.textContent)).toEqual(['notes: 2 tools, about 412 tokens', 'web: 1 tool, about 90 tokens']);
+    await expect(page.getByText('Delete all notes')).not.toBeVisible();
+    await userEvent.click(page.getByText(/2 tools, about 412 tokens/));
+    await expect(page.getByText('Delete all notes')).toBeVisible();
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', servers: BLOCK, removed: [] }));
+    await expect(args.shell.tryServers).toHaveBeenCalledOnce();
+  },
+};
+
+/** One MCP server does not start: the start stops once, says why, and has what the server wrote to open. The person may go on without it. */
+export const ServerFails: Story = {
+  name: 'MCP servers: one does not start, and the start stops once',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({
+        ok: true,
+        servers: [
+          { name: 'notes', failed: 'It stopped before it listed its tools.', said: 'Error: Set NOTES_URL to the address of your notes.\n    at notes.js:12:9\nNode.js v26.15.1' },
+          { name: 'web', failed: 'It is reached over the network, and a session starts only programs that run here. Put this in its place, with its address: {"command": "npx", "args": ["-y", "mcp-remote", "THE ADDRESS"]}' },
+          { name: 'wiki', titles: ['read'], tools_tokens: 90 },
+        ],
+        room: 9_100,
+      })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(await page.findByText('2 of 3 servers do not start.')).toBeVisible();
+    await expect(args.shell.start).not.toHaveBeenCalled();
+    for (const line of canvasElement.querySelectorAll('.ex-setup__servers li, .ex-setup__servers .ex-shell__why, .ex-setup__servers summary')) await expect(contrast(line)).toBeGreaterThan(4.5);
+    // A program often says why it stopped, so what it wrote is there at once.
+    await expect(page.getByText(/Set NOTES_URL to the address of your notes\./)).toBeVisible();
+    // What a person is to put in the place of a server is drawn as what they paste.
+    await expect(page.getByText('{"command": "npx", "args": ["-y", "mcp-remote", "THE ADDRESS"]}').localName).toBe('code');
+    await expect(page.getByText('Its tools add about 90 tokens to every request. The context window has room for about 9,100.')).toBeVisible();
+    await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
+    await expect(args.shell.start).toHaveBeenCalledOnce();
+    await expect(args.shell.tryServers).toHaveBeenCalledOnce();
+  },
+};
+
+/** An MCP server says nothing at all: the session is started without it, and does not wait for it again. */
+export const ServerSilent: Story = {
+  name: 'MCP servers: one says nothing, and the session starts without it',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({
+        ok: true,
+        servers: [
+          { name: 'notes', failed: 'It did not list its tools within 30 seconds.' },
+          { name: 'web', titles: ['fetch'], tools_tokens: 90 },
+        ],
+        late: ['notes'],
+        room: 9_100,
+      })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(await page.findByText('1 of 2 servers does not start.')).toBeVisible();
+    await expect(page.getByText(/The first start may have to download the server\. Try once more\./)).toBeVisible();
+    await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith(expect.objectContaining({ servers: BLOCK, without: ['notes'] })));
+  },
+};
+
+export const ServerFailsInLight: Story = { ...ServerFails, name: 'MCP servers: one does not start, in light', globals: { mode: 'light' } };
+
+/** A block that is not quite JSON: the sentence says where it breaks, and the place is selected in the field. */
+export const ServersNoJson: Story = {
+  name: 'MCP servers: a block that is not valid JSON, and where it breaks',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({ ok: false, error: 'This is not valid JSON. Take out the comma before the marked place (line 1, column 35).', at: 34 })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, '{"notes": {"command": "notes-mcp",}}');
+    await userEvent.click(page.getByRole('button', { name: 'Try the servers' }));
+    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toBe('This is not valid JSON. Take out the comma before the marked place (line 1, column 35).'));
+    const field = page.getByLabelText<HTMLTextAreaElement>('MCP servers');
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(document.activeElement).toBe(field);
+    await expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('}');
+    // No session starts with it.
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await waitFor(async () => expect(args.shell.tryServers).toHaveBeenCalledTimes(2));
+    await waitFor(async () => expect(page.getByRole('button', { name: 'Start a new session' })).toBeEnabled());
+    await expect(args.shell.start).not.toHaveBeenCalled();
+  },
+};
+
+/** More tools than the window has room for: no session starts with them, and the sentence says what to do. */
+export const ServersCrowd: Story = {
+  name: 'MCP servers: their tools leave too little room to work in',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({
+        ok: true,
+        servers: [{ name: 'everything', titles: Array.from({ length: 200 }, (_, at) => `tool ${at}`), tools_tokens: 30_012 }],
+        room: 9_100,
+        crowded:
+          'The tools of the MCP servers leave the model too little room to work in. They add about 30,012 tokens to every request (`everything` 30,012). The context window is 32,768 tokens, and beside the rest of a request it has room for about 9,100 tokens of tools. Leave a server out, or take a model with a larger window.',
+      })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toMatch(/^The tools of the MCP servers leave the model too little room/));
+    await waitFor(async () => expect(page.getByRole('button', { name: 'Start a new session' })).toBeEnabled());
+    await expect(args.shell.start).not.toHaveBeenCalled();
+  },
+};
+
+/** A value that nothing fills in stops the start once too: the server starts with it, and its calls would fail in the session. */
+export const ServerUnfilled: Story = {
+  name: 'MCP servers: one starts with a value that nothing fills in',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({ ok: true, servers: [{ name: 'github', titles: ['Create an issue'], tools_tokens: 90, unfilled: ['env.GITHUB_PERSONAL_ACCESS_TOKEN'] }], room: 9_100 })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-setup__servers')?.textContent).toContain('Its block still has a placeholder in env.GITHUB_PERSONAL_ACCESS_TOKEN. Nothing fills it in here, so write the value itself there.'));
+    await expect(args.shell.start).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
+    await expect(args.shell.start).toHaveBeenCalledOnce();
+  },
+};
+
+/** The kept servers are named, each with a way to remove it, and nothing else of their block is on the page. */
+export const ServersKept: Story = {
+  name: 'MCP servers: the kept ones, to which a pasted block adds',
+  args: { shell: shellWith({ ...FILLED, servers: ['notes', 'web', 'wiki'] }) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    const field = await page.findByLabelText('MCP servers');
+    // Where some are kept, they are not folded away.
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue('');
+    await expect(field).toHaveAccessibleDescription(/^Paste a block here to add a server\. It takes the place of a kept one with the same name\./);
+    await userEvent.click(page.getByRole('button', { name: 'Remove web' }));
+    const kept = () => [...canvasElement.querySelectorAll('.ex-setup__kept b')].map((name) => name.textContent);
+    await expect(kept()).toEqual(['notes', 'wiki']);
+    await userEvent.click(field);
+    await userEvent.paste(BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Try the servers' }));
+    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, ['web'], '131072');
+    await page.findByRole('combobox', { name: 'Model' });
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', servers: BLOCK, removed: ['web'] }));
+    await expect(args.shell.tryServers).toHaveBeenCalledOnce();
   },
 };
 
@@ -278,15 +519,23 @@ export const TurnKept: Story = {
 
 export const Starting: Story = {
   name: 'a session starts',
-  args: { page: { kind: 'starting' } },
+  args: { page: { kind: 'starting', servers: false } },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('status').textContent).toBe('Starting the session…');
   },
 };
 
+export const StartingServers: Story = {
+  name: 'a session starts, and waits for its MCP servers',
+  args: { page: { kind: 'starting', servers: true } },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status').textContent).toBe('Starting the session…It waits for the MCP servers, which can take 30 seconds.');
+  },
+};
+
 export const Failed: Story = {
   name: 'a start that failed: why, and two ways on',
-  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.', again: true } },
+  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.', again: true, earlier: false } },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(page.getByRole('alert').textContent).toMatch(/did not answer/);
@@ -301,7 +550,7 @@ export const Failed: Story = {
 export const NoCredential: Story = {
   name: 'a session’s page that got no credential: Settings… says the other way there',
   args: {
-    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false },
+    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false, earlier: false },
     shell: shellWith(NOTHING, LISTED, { openSettings: fn(async () => Promise.reject('Open Settings… from the menu.')) }),
   },
   play: async ({ canvasElement }) => {
@@ -313,7 +562,7 @@ export const NoCredential: Story = {
 
 export const StoppedProfile: Story = {
   name: 'a profile’s session that stopped: no second start, which would empty its log',
-  args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false } },
+  args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false, earlier: false } },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(page.queryByRole('button', { name: 'Try again' })).toBeNull();

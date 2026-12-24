@@ -16,6 +16,9 @@ const PRESENCE_WINDOW_MS = 2_000;
 
 const MODIFIERS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape']);
 
+/** The field where the person writes: the plain page has its own, and so has the page with the details (`Composer.tsx`). */
+const FIELD = '.ex-box__input, .ex-composer__input';
+
 /**
  * The idle gap each settled turn opens, measured on the page (Q4, `gap.ts`):
  * opened when a `turn.settled` arrives, fed by what the person does, and
@@ -85,7 +88,7 @@ export function useIdleGap(session: Session): IdleGapCarrier {
     };
     const onKey = (e: KeyboardEvent) => {
       present();
-      const input = e.target instanceof HTMLElement ? e.target.closest<HTMLTextAreaElement>('.ex-composer__input') : null;
+      const input = e.target instanceof HTMLElement ? e.target.closest<HTMLTextAreaElement>(FIELD) : null;
       if (!input || MODIFIERS.has(e.key)) return;
       const now = performance.now();
       if (e.key === 'Enter' && !e.shiftKey && busy.current && input.value.trim() !== '') meter.current?.refused(now);
@@ -97,7 +100,7 @@ export function useIdleGap(session: Session): IdleGapCarrier {
     };
     // Text that arrives with no keystroke -- pasted from a menu, dropped, dictated -- is composing too (#289).
     const onInput = (e: Event) => {
-      if (!(e.target instanceof HTMLElement) || !e.target.closest('.ex-composer__input')) return;
+      if (!(e.target instanceof HTMLElement) || !e.target.closest(FIELD)) return;
       present();
       meter.current?.composing(performance.now());
     };

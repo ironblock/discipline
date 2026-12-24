@@ -19,6 +19,10 @@ interview_shadow_offer = "chips"
 capture_modality = "fields"
 # Self-capture writes through the record tools, so a change it tries on an operator entry is refused (#1050).
 self_capture = "on"
+# The meditation asks nothing first, because no reply is written for a question, and it is the total refill.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 
 [limits]
 max_steps = 4

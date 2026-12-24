@@ -10,13 +10,14 @@ import { SCENE_PNG, SCENE_REF, SCENE_SHA256, SCREENSHOT } from '../drive/screens
 import { fold } from '../session/fold.ts';
 import { useSession } from '../session/useSession.ts';
 import { SessionView } from '../ui/SessionView.tsx';
+import { NO_PICTURES, olderPicturesRefused, picturesRefused } from './day.ts';
 
 /**
  * A tool call whose result is a file (#372): T1's screenshot, carried in the
  * log by reference and drawn from its bytes once they hash to its digest --
  * from `serve` live, from the recording's published asset in a replay -- and
- * what is said instead when they cannot be: withheld, not found, or not the
- * bytes the log pins.
+ * what is said instead when they cannot be: withheld, not found, not the
+ * bytes the log pins, or no picture at all.
  */
 const meta = {
   title: 'Session/Files',
@@ -89,10 +90,10 @@ export const NotTheBytes: StoryObj = {
 };
 
 export const NotFound: StoryObj = {
-  name: 'a digest the source has no file for: a refusal naming it',
+  name: 'a digest the source has no file for: that there was a picture, and the digest',
   render: () => <Logged source={() => Promise.resolve({ kind: 'not-found' })} />,
   play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(unshown(canvasElement)).toBe(`refused: no file ${SCENE_SHA256}`));
+    await waitFor(async () => expect(unshown(canvasElement)).toBe(`there was a picture here, and its file is missing: ${SCENE_SHA256}`));
   },
 };
 
@@ -126,6 +127,45 @@ export const AskAttachedReplayed: StoryObj = {
     />
   ),
   play: async ({ canvasElement }) => drawn(canvasElement, 'user'),
+};
+
+/** The model server refused the pictures (log v60): what the plain page says stands here too, in the same words, with what the server said. What the model has nothing of says only that. */
+export const Refused: StoryObj = {
+  name: 'pictures that the model server refused: said under each',
+  render: () => <SessionView session={picturesRefused(SCENE_REF, { ...SCENE_REF, path: 'shots/before.png' }).session()} surface={surface} composer={{ phases: PHASES }} files={() => Promise.resolve({ kind: 'bytes', bytes: SCENE_PNG })} />,
+  play: async ({ canvasElement }) => {
+    const one = `The model did not get this picture, because the model server refused it. The server said: ${NO_PICTURES}`;
+    await expect([...canvasElement.querySelectorAll('.ex-files__unseen')].map((says) => [says.closest<HTMLElement>('[data-tone]')?.dataset['tone'], says.textContent])).toEqual([
+      ['user', `The model did not get these pictures, because the model server refused them. The server said: ${NO_PICTURES}`],
+      ['tool', one],
+      ['user', one],
+    ]);
+    await drawn(canvasElement, 'user');
+  },
+};
+
+export const OlderRefused: StoryObj = {
+  name: 'pictures from before that another model does not get: said under the message that found it out',
+  render: () => <SessionView session={olderPicturesRefused(SCENE_REF).session()} surface={surface} composer={{ phases: PHASES }} files={() => Promise.resolve({ kind: 'bytes', bytes: SCENE_PNG })} />,
+  play: async ({ canvasElement }) => {
+    const says = [...canvasElement.querySelectorAll('.ex-files__unseen')];
+    await expect(says.map((one) => one.textContent)).toEqual([`The model does not have the older pictures, because the model server refused them. The server said: ${NO_PICTURES}`]);
+    await expect(says[0]!.closest('[data-tone]')?.textContent).toContain('And how long is the shadow?');
+  },
+};
+
+/** The kitchen sink's sketch: twelve bytes that begin as a PNG does, and are none. */
+const SKETCH = new Uint8Array([...SCENE_PNG.slice(0, 8), 0x30, 0x30, 0x30, 0x30]);
+const SKETCH_REF = { ...SCENE_REF, sha256: '7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11', bytes: SKETCH.length };
+const sketched = fold(snapshot(SCREENSHOT, { beat: SCREENSHOT.length }).map((line) => (line.kind === 'ask' ? { ...line, files: [SKETCH_REF] } : line)));
+
+export const AskAttachedNoPicture: StoryObj = {
+  name: 'a file on their ask that does not open as a picture: said in words, and no broken picture',
+  render: () => <SessionView session={sketched} surface={surface} composer={{ phases: PHASES }} files={() => Promise.resolve({ kind: 'bytes', bytes: SKETCH })} />,
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(asked(canvasElement)?.querySelector('.ex-file__unshown')?.textContent).toBe('there was a picture here, and its file does not open'));
+    await expect(asked(canvasElement)?.querySelector('img')).toBeNull();
+  },
 };
 
 export const AskAttachedNotTheBytes: StoryObj = {

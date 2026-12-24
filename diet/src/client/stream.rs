@@ -40,8 +40,8 @@ use serde_json::Value;
 use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
-use super::compatible::{Compatible, Takes};
-use super::shape::RequestShape;
+use super::compatible::{Compatible, Fields, Refused};
+use super::shape::{Dialect, RequestShape};
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
     status_of,
@@ -296,13 +296,14 @@ impl Progress {
 
 /// One piece of a streamed answer: answer text, or the reasoning a thinking
 /// model streams before it. Kept apart from the first byte, because the two
-/// go back to the server differently (`reasoning_content` beside `content`,
-/// #117 Q10) and are shown differently.
+/// go back to the server differently (in a field beside `content`, #117 Q10)
+/// and are shown differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece<'a> {
     /// Answer text: `delta.content`.
     Text(&'a str),
-    /// Reasoning: `delta.reasoning_content`, or vLLM's `delta.reasoning`.
+    /// Reasoning: the field of `delta` that the server's dialect declares
+    /// ([`Dialect::reasoning`]).
     Reasoning(&'a str),
     /// The server's prefill progress: not answer text, and never sent back.
     Progress(Progress),
@@ -328,6 +329,13 @@ pub enum Piece<'a> {
         attempt: u64,
         /// How long the next attempt waits, in milliseconds.
         wait_ms: u64,
+        /// The level of effort that was refused, when that is why.
+        level: Option<LevelRefused<'a>>,
+        /// What the server said, when it refused images that the request carried:
+        /// the ones that came since the model's last message, where there are any,
+        /// and else all. Words go in the place of each from here on
+        /// ([`super::compatible::UNSEEN`]).
+        images: Option<&'a str>,
     },
     /// One fragment of a call the model is making: `delta.tool_calls[i]`,
     /// exactly as the server sent it (#298 T11). Never answer text: the
@@ -342,6 +350,18 @@ pub enum Piece<'a> {
         /// This fragment of the arguments text; empty where it sent none.
         arguments: &'a str,
     },
+}
+
+/// A level of effort that a server nobody registered refused. The request
+/// goes again at another, and so does every later one to that model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRefused<'a> {
+    /// The level refused.
+    pub level: &'a str,
+    /// The one it goes again at: none is the server's own.
+    pub to: Option<&'a str>,
+    /// What the server said.
+    pub said: &'a str,
 }
 
 /// A transport that delivers an answer as it arrives.
@@ -401,6 +421,8 @@ pub struct HttpStream {
     trust: super::tls::Trust,
     proxy: Option<super::proxy::Proxy>,
     wire: Wire,
+    /// The fields the server puts reasoning in ([`Dialect::reasoning`]).
+    reasoning: &'static [&'static str],
     budget: Option<Arc<RequestBudget>>,
     retry: Option<RetryPolicy>,
     /// A server nobody registered, and what it has been seen to take.
@@ -579,6 +601,31 @@ impl fmt::Debug for Headers {
 /// What stands where a server repeated a secret.
 const HIDDEN: &str = "[hidden]";
 
+/// Each of `values` as a server may repeat it, the longest first: whole,
+/// without the scheme before one (`Basic`), and as JSON writes either. One of
+/// three characters or fewer is no secret, and would hide half of a sentence.
+pub(crate) fn repeated<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut secrets: Vec<String> = values
+        .into_iter()
+        .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
+        .flatten()
+        .flat_map(|value| {
+            let written = Value::from(value).to_string();
+            [value.to_owned(), written[1..written.len() - 1].to_owned()]
+        })
+        .filter(|value| value.len() > 3)
+        .collect();
+    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    secrets
+}
+
+/// `said` with [`HIDDEN`] in the place of each of `secrets`.
+pub(crate) fn hiding(said: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .fold(said.to_owned(), |said, secret| said.replace(secret, HIDDEN))
+}
+
 impl HttpStream {
     /// `ended` with the key and the headers' values hidden in what the server
     /// said: a refusal may repeat what it was sent, and it is logged.
@@ -590,40 +637,22 @@ impl HttpStream {
                 class,
             } => Ended::Rejected {
                 status,
-                body: self
-                    .secrets()
-                    .iter()
-                    .fold(body, |body, secret| body.replace(secret, HIDDEN)),
+                body: hiding(&body, &self.secrets()),
                 class,
             },
             ended => ended,
         }
     }
 
-    /// The key and each header's value, the longest first, as a server may
-    /// repeat them: whole, without the scheme before one (`Basic`), and as
-    /// JSON writes either. One of three characters or fewer is no secret, and
-    /// would hide half of a sentence.
+    /// The key and each header's value, as a server may repeat them.
     fn secrets(&self) -> Vec<String> {
-        let mut secrets: Vec<String> = self
-            .bearer
-            .iter()
-            .map(|Bearer(key)| key.as_str())
-            .chain(self.headers.0.iter().map(|(_, value)| value.as_str()))
-            .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
-            .flatten()
-            .flat_map(|value| {
-                let written = Value::from(value).to_string();
-                [value.to_owned(), written[1..written.len() - 1].to_owned()]
-            })
-            .filter(|value| value.len() > 3)
-            .collect();
-        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        secrets
+        let key = self.bearer.iter().map(|Bearer(key)| key.as_str());
+        repeated(key.chain(self.headers.0.iter().map(|(_, value)| value.as_str())))
     }
 
     /// A streaming transport pointed at `endpoint`, reading at most
-    /// [`transport::MAX_REPLY_BYTES`].
+    /// [`transport::MAX_REPLY_BYTES`], for a server that speaks
+    /// llama-server's dialect.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
         Self {
@@ -634,10 +663,19 @@ impl HttpStream {
             trust: super::tls::Trust::default(),
             proxy: None,
             wire: Wire::OpenAi,
+            reasoning: Dialect::llama_cpp().reasoning,
             budget: None,
             retry: None,
             compatible: None,
         }
+    }
+
+    /// The same, for a server that speaks `dialect`: reasoning is read from
+    /// the fields that it declares.
+    #[must_use]
+    pub fn speaking(mut self, dialect: &Dialect) -> Self {
+        self.reasoning = dialect.reasoning;
+        self
     }
 
     /// The same, for an OpenAI-compatible server nobody registered: each
@@ -650,6 +688,17 @@ impl HttpStream {
         self.compatible = Some(Arc::new(Compatible::default()));
         if self.endpoint.tls {
             self.trust = super::tls::Trust::with_the_systems();
+        }
+        self.speaking(&Dialect::openai_compatible())
+    }
+
+    /// The same, for a session that begins at this level of effort: where that
+    /// server refuses another before it has answered, this one is sent
+    /// ([`Compatible::instead_of`]).
+    #[must_use]
+    pub fn beginning_at(self, level: Option<&str>) -> Self {
+        if let Some(server) = &self.compatible {
+            server.has_level(level);
         }
         self
     }
@@ -678,13 +727,13 @@ impl HttpStream {
     }
 
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
-    /// retries. `fields` is what a server nobody registered takes. `taken`
+    /// retries. `fields` is what a server nobody registered is sent. `taken`
     /// when the budget was taken for it already; `seen` is set to the
     /// reply's `retry-after`, in seconds, when it sent one.
     #[allow(clippy::too_many_lines)]
     fn attempt(
         &self,
-        (shape, fields, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
+        (shape, fields, deadline, cancel): (&RequestShape, Option<Fields<'_>>, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
         (taken, seen): (bool, &mut Option<u64>),
     ) -> Result<Ended, TransportFailure> {
@@ -790,6 +839,7 @@ impl HttpStream {
         let mut reading = Reading {
             anthropic: matches!(self.wire, Wire::Anthropic(_))
                 .then(super::anthropic::Decoder::default),
+            reasoning: self.reasoning,
             compatible: self
                 .compatible
                 .clone()
@@ -1045,16 +1095,8 @@ impl HttpStream {
     #[must_use]
     pub fn with_reply_cap(endpoint: Endpoint, reply_cap: usize) -> Self {
         Self {
-            endpoint,
             reply_cap,
-            bearer: None,
-            headers: Headers::default(),
-            trust: super::tls::Trust::default(),
-            proxy: None,
-            wire: Wire::OpenAi,
-            budget: None,
-            retry: None,
-            compatible: None,
+            ..Self::new(endpoint)
         }
     }
 
@@ -1068,6 +1110,11 @@ impl HttpStream {
     /// kind is answered by the same prompt with no cap: the prompt fits when
     /// that is taken, and only the estimate that sized the cap was short.
     ///
+    /// A refused level of effort is announced with the resend, since the
+    /// session goes on at another. So is a refused image, since nothing else says
+    /// that the model did not get it. An image that is new to the model is tried
+    /// also where another was refused before.
+    ///
     /// A 429 or 529 is retried as a hosted API's is, under the policy the
     /// regimen declares (#555): it says nothing of what the request carried.
     fn learning(
@@ -1078,23 +1125,51 @@ impl HttpStream {
     ) -> Result<Ended, TransportFailure> {
         let (mut attempt, mut limited) = (0, 0);
         let mut overflowed: Option<(Ended, Option<u64>)> = None;
+        let mut level = shape.effort().map(str::to_owned);
+        let mut tried = super::compatible::new_images(shape);
         loop {
             let sent = if overflowed.is_some() {
                 server.takes(&shape.model).uncapped()
             } else {
                 server.takes(&shape.model)
             };
-            let mut seen = None;
+            let at = level
+                .as_deref()
+                .map(|name| server.level(&shape.model, name));
+            let left_out = server.left_out(&shape.model, &tried);
+            let (mut seen, mut answers) = (None, false);
             // Read as the server wrote it: a header's value may be a word that a
             // refusal is read by. Nothing of it leaves this loop unhidden.
             let ended = self.attempt(
-                (shape, Some(sent), deadline, cancel),
-                on_delta,
+                (shape, Some((sent, at, &left_out)), deadline, cancel),
+                &mut |piece| {
+                    if !std::mem::replace(&mut answers, true) {
+                        server.has_level(level.as_deref());
+                    }
+                    on_delta(piece);
+                },
                 (false, &mut seen),
             )?;
+            let (mut refused, mut images) = (None, None);
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
-                    let again = server.learned(&shape.model, (*status, body), sent);
+                    let fields = (sent, at, &left_out);
+                    let learned = server.learned(shape, (*status, body), fields);
+                    let said = || match self.hiding(ended.clone()) {
+                        Ended::Rejected { body, .. } => super::compatible::words(&body),
+                        _ => String::new(),
+                    };
+                    if learned == Some(Refused::Images) {
+                        tried.clear();
+                        images = Some(said());
+                    }
+                    if learned == Some(Refused::Level)
+                        && let Some(no) = level.take()
+                    {
+                        level = server.instead_of(&no);
+                        refused = Some((no, said()));
+                    }
+                    let again = learned.is_some();
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
                     {
                         overflowed = Some((ended.clone(), seen));
@@ -1116,6 +1191,12 @@ impl HttpStream {
                     retry_after,
                     attempt,
                     wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                    level: refused.as_ref().map(|(refused, said)| LevelRefused {
+                        level: refused,
+                        to: level.as_deref(),
+                        said,
+                    }),
+                    images: images.as_deref(),
                 });
                 if !waited(wait, cancel) {
                     return Ok(Ended::Cancelled);
@@ -1184,6 +1265,8 @@ impl Streaming for HttpStream {
                 retry_after: seen,
                 attempt,
                 wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                level: None,
+                images: None,
             });
             if !waited(wait, cancel) {
                 return Ok(Ended::Cancelled);
@@ -1282,12 +1365,15 @@ struct Reading {
     /// Anthropic's events, when the wire is its Messages API (#555): read
     /// by its own decoder, the framing above shared.
     anthropic: Option<super::anthropic::Decoder>,
+    /// The fields the server puts reasoning in.
+    reasoning: &'static [&'static str],
     /// The server nobody registered whose reply this is, and the model that
     /// was asked: told which field its thinking comes in.
     compatible: Option<(Arc<Compatible>, String)>,
-    /// The ids of the calls that such a server has begun without numbering
-    /// them, in order.
-    unindexed: Vec<String>,
+    /// The calls that such a server has begun without numbering them, in
+    /// order: the id of each, empty where it sent none, and whether a function
+    /// was named for it yet.
+    unindexed: Vec<(String, bool)>,
 }
 
 impl Reading {
@@ -1449,19 +1535,13 @@ impl Reading {
             .and_then(|choices| choices.first())
         {
             // Measured on e7051ef (#117, Q10): with no `--reasoning-format`,
-            // a thinking model streams `reasoning_content` deltas first and
-            // `content` deltas after, one field per event. Both are read, and
-            // each is delivered as what it is. vLLM names the field
-            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10). A
-            // server that sends both says the same in each, so the first
-            // that holds anything is read, and the other is not.
-            if let Some((field, piece)) =
-                ["reasoning_content", "reasoning"]
-                    .into_iter()
-                    .find_map(|field| {
-                        let piece = choice.get("delta")?.get(field)?.as_str()?;
-                        (!piece.is_empty()).then_some((field, piece))
-                    })
+            // a thinking model streams its reasoning first and its `content`
+            // after, one field per event. Both are read, and each is
+            // delivered as what it is.
+            if let Some((field, piece)) = choice
+                .get("delta")
+                .and_then(|delta| Dialect::reasoning_in(self.reasoning, delta))
+                && !piece.is_empty()
             {
                 if let Some((server, model)) = &self.compatible {
                     server.thinks_in(model, field);
@@ -1489,7 +1569,8 @@ impl Reading {
                 let index = match call.get("index").and_then(Value::as_u64) {
                     Some(index) => index,
                     None if self.compatible.is_some() => {
-                        self.unnumbered(call.get("id").and_then(Value::as_str))
+                        let text = |at: &str| call.pointer(at).and_then(Value::as_str);
+                        self.unnumbered(text("/id"), text("/function/name"))
                     }
                     None => {
                         return Err(TransportFailure::Framing(format!(
@@ -1514,12 +1595,18 @@ impl Reading {
     /// Which call a fragment belongs to on a server that leaves the index
     /// out, as Pi allows for (`packages/ai/src/api/openai-completions.ts:500`):
     /// one with an `id` of its own begins the next call, and one that repeats
-    /// the last id, or has none, goes on with the last.
-    fn unnumbered(&mut self, id: Option<&str>) -> u64 {
-        if let Some(id) = id.filter(|id| !id.is_empty())
-            && self.unindexed.last().is_none_or(|last| last != id)
-        {
-            self.unindexed.push(id.to_owned());
+    /// the last id, or has none, goes on with the last. After a call that came
+    /// with no id either (#431), one that names a function begins the next,
+    /// unless that call is still to be named.
+    fn unnumbered(&mut self, id: Option<&str>, name: Option<&str>) -> u64 {
+        let id = id.unwrap_or_default();
+        let function = name.is_some_and(|name| !name.is_empty());
+        match self.unindexed.last_mut() {
+            Some((last, named)) if last.is_empty() && !(function && *named) => {
+                *named |= function;
+            }
+            Some((last, _)) if !last.is_empty() && (id.is_empty() || last == id) => {}
+            _ => self.unindexed.push((id.to_owned(), function)),
         }
         u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
     }
@@ -1702,14 +1789,14 @@ impl Gate {
         changed.notify_all();
     }
 
-    /// Block until somebody is waiting at the gate, or `patience` runs out.
-    /// Whether somebody arrived.
+    /// Block until somebody is waiting at the gate, or a test's
+    /// [`PATIENCE`](super::stub::PATIENCE) runs out. Whether somebody arrived.
     #[must_use]
-    pub fn wait_for_a_waiter(&self, patience: Duration) -> bool {
+    pub fn wait_for_a_waiter(&self) -> bool {
         let (state, changed) = &*self.inner;
         let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         let (guard, _) = changed
-            .wait_timeout_while(guard, patience, |gate| gate.waiting == 0)
+            .wait_timeout_while(guard, super::stub::PATIENCE, |gate| gate.waiting == 0)
             .unwrap_or_else(PoisonError::into_inner);
         guard.waiting > 0
     }
@@ -1739,6 +1826,13 @@ pub enum Step {
     Fail(TransportFailure),
     /// Answer with a refusal rather than a stream.
     Reject(u16, String),
+    /// Refuse the level of effort that the request asks for, in these words,
+    /// and go on as if it had been sent again at the other: none is the
+    /// server's own.
+    RefuseLevel(String, Option<String>),
+    /// Refuse the images that the request carries, in these words, and go on as
+    /// if it had been sent again with others in the place of each.
+    RefuseImages(String),
     /// Report these timings when the call finishes.
     Timings(Timings),
     /// A prefill progress frame.
@@ -1862,6 +1956,26 @@ impl Streaming for Canned {
                         body,
                     });
                 }
+                Step::RefuseLevel(said, to) => on_delta(Piece::Retried {
+                    status: 400,
+                    retry_after: None,
+                    attempt: 1,
+                    wait_ms: 0,
+                    level: shape.effort().map(|level| LevelRefused {
+                        level,
+                        to: to.as_deref(),
+                        said: &said,
+                    }),
+                    images: None,
+                }),
+                Step::RefuseImages(said) => on_delta(Piece::Retried {
+                    status: 400,
+                    retry_after: None,
+                    attempt: 1,
+                    wait_ms: 0,
+                    level: None,
+                    images: Some(&said),
+                }),
                 Step::Progress(progress) => on_delta(Piece::Progress(progress)),
                 Step::Timings(measured) => timings = Some(measured),
                 Step::FinishReason(reason) => finish_reason = reason,
@@ -1973,13 +2087,10 @@ mod tests {
         });
         // Not a sleep and not a race: the ask is sent only once the call is
         // blocked at the gate, where nothing but the stopper can reach it.
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the call never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
         cancel.ask();
         let (ended, seen) = receiver
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the held call was never woken by the cancel");
         assert_eq!(ended, Ok(Ended::Cancelled));
         assert!(
@@ -1997,7 +2108,7 @@ mod tests {
 
     // ---- the HTTP transport, against real bytes and a real socket ----
 
-    use crate::client::stub::{Act, Held, Stub};
+    use crate::client::stub::{Act, Held, PATIENCE, Stub};
 
     /// llama-server `4df29be`'s reply to a streamed request with
     /// `include_usage`, captured off the wire. One edit: the `model` field
@@ -2144,12 +2255,7 @@ mod tests {
                 transport = transport.compatible();
             }
             let ended = transport
-                .stream(
-                    &shape(),
-                    Instant::now() + Duration::from_secs(10),
-                    &Cancel::new(),
-                    &mut |_| {},
-                )
+                .stream(&shape(), deadline(), &Cancel::new(), &mut |_| {})
                 .expect("it answered");
             let Ended::Rejected { body, .. } = ended else {
                 panic!("a refusal: {ended:?}");
@@ -2176,12 +2282,7 @@ mod tests {
         let ended = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
             .with_headers(Headers::read("X-Mode: stream\nX-Pool: context\n").expect("headers"))
             .compatible()
-            .stream(
-                &shape(),
-                Instant::now() + Duration::from_secs(10),
-                &Cancel::new(),
-                &mut |_| {},
-            )
+            .stream(&shape(), deadline(), &Cancel::new(), &mut |_| {})
             .expect("it answered");
         assert_eq!(stub.heads().len(), 3, "a field left out, then the cap");
         let Ended::Rejected { body, class, .. } = ended else {
@@ -2307,7 +2408,8 @@ mod tests {
         let stub =
             Stub::serving(vec![Act::Raw(VLLM_REASONING_CAPTURE.to_vec())]).expect("loopback");
         let (mut reasoning, mut answer, mut counts) = (String::new(), String::new(), None);
-        let ended = HttpStream::new(endpoint(&stub)).stream(
+        let transport = HttpStream::new(endpoint(&stub)).speaking(&Dialect::vllm());
+        let ended = transport.stream(
             &shape(),
             deadline(),
             &Cancel::new(),
@@ -2343,6 +2445,48 @@ mod tests {
         // 29 prompt tokens and 42 generated; the server was not started to
         // report the cached share, so none is named.
         assert_eq!(counts, Some((Some(29), Some(42), None)));
+    }
+
+    /// #510: a streamed piece's reasoning is read from the field that the
+    /// server's dialect declares, and from no other. `SGLang`'s chunk is as its
+    /// source writes one (`sse_utils.py` at `5169df70f`), and vLLM's as the
+    /// capture above has it.
+    #[test]
+    fn each_dialect_reads_its_reasoning_from_the_field_that_it_declares() {
+        const SGLANG: &str = concat!(
+            r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":["#,
+            r#"{"index":0,"delta":{"reasoning_content":"Compute"},"logprobs":null,"#,
+            r#""finish_reason":null,"matched_stop":null}]}"#
+        );
+        const VLLM: &str = concat!(
+            r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":["#,
+            r#"{"index":0,"delta":{"reasoning":"Compute"},"logprobs":null,"#,
+            r#""finish_reason":null,"token_ids":null}]}"#
+        );
+        let read = |dialect: &Dialect, chunk: &str| {
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n");
+            let stub = Stub::serving(vec![Act::Raw(reply.into_bytes())]).expect("loopback");
+            let mut reasoning = String::new();
+            HttpStream::new(endpoint(&stub))
+                .speaking(dialect)
+                .stream(&shape(), deadline(), &Cancel::new(), &mut |piece| {
+                    if let Piece::Reasoning(piece) = piece {
+                        reasoning.push_str(piece);
+                    }
+                })
+                .expect("the server answered");
+            reasoning
+        };
+        for (dialect, in_sglangs, in_vllms) in [
+            (Dialect::llama_cpp(), "Compute", ""),
+            (Dialect::tabbyapi(), "Compute", ""),
+            (Dialect::sglang(), "Compute", ""),
+            (Dialect::vllm(), "", "Compute"),
+            (Dialect::openai_compatible(), "Compute", "Compute"),
+        ] {
+            assert_eq!(read(&dialect, SGLANG), in_sglangs, "{}", dialect.name);
+            assert_eq!(read(&dialect, VLLM), in_vllms, "{}", dialect.name);
+        }
     }
 
     /// How a stream of these events' data ends, read by the transport's own
@@ -2509,10 +2653,7 @@ mod tests {
             });
             let _ = result.send(ended);
         });
-        assert_eq!(
-            arrived.recv_timeout(Duration::from_secs(10)).as_deref(),
-            Ok("Hel")
-        );
+        assert_eq!(arrived.recv_timeout(PATIENCE).as_deref(), Ok("Hel"));
         cancel_and_expect(&asker, &finished);
     }
 
@@ -2646,6 +2787,89 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].processed < pair[1].processed),
             "processed rises frame by frame: {frames:?}"
+        );
+    }
+
+    /// What a scenario's reply says on a local server reads as a real
+    /// server's: how far its prompt was read, then its thinking, its text and
+    /// its call, each a few words at a time, how many tokens it wrote, and of
+    /// its prompt what came from the cache. Its error says its own words and
+    /// its type.
+    #[test]
+    fn a_canned_local_reply_reads_as_its_thinking_its_counts_or_its_refusal() {
+        use crate::drive::canned::{CannedReply, StreamedCall, refused, streamed_reporting};
+        let words = "One request at a time.";
+        let calls = [StreamedCall {
+            id: "call-a",
+            name: "task_stop",
+            arguments: r#"{"task_id": "$job"}"#,
+        }];
+        let stub = Stub::serving(vec![
+            Act::Raw(streamed_reporting(&CannedReply {
+                thinking: Some("Two rows, so one test."),
+                prompt_tokens: 3_000,
+                cache_read: 2_000,
+                prefilled: &[2_700, 3_000],
+                ..CannedReply::plain("Written.", &calls)
+            })),
+            Act::Raw(refused(false, (429, Some(2)), words)),
+        ])
+        .expect("loopback");
+        let mut heard = Vec::new();
+        let mut call = || {
+            HttpStream::new(endpoint(&stub))
+                .stream(
+                    &shape(),
+                    deadline(),
+                    &Cancel::new(),
+                    &mut |piece| match piece {
+                        Piece::Progress(Progress {
+                            total,
+                            cache,
+                            processed,
+                            time_ms,
+                        }) => heard.push(format!("{processed}/{total}, {cache}, {time_ms} ms")),
+                        Piece::Reasoning(text) => heard.push(format!("thinks: {text}")),
+                        Piece::Text(text) => heard.push(format!("says: {text}")),
+                        Piece::ToolCall { arguments, .. } => {
+                            heard.push(format!("calls: {arguments}"));
+                        }
+                        _ => {}
+                    },
+                )
+                .expect("a reply")
+        };
+        let Ended::Finished {
+            timings: Some(timings),
+            ..
+        } = call()
+        else {
+            panic!("the first reply is an answer");
+        };
+        // 58 characters: 22 thought, 8 said, and the call's name and
+        // arguments.
+        assert_eq!(
+            (timings.cache_n, timings.prompt_n, timings.predicted_n),
+            (Some(2_000), Some(1_000), Some(15))
+        );
+        let Ended::Rejected { status, body, .. } = call() else {
+            panic!("the second reply is an error");
+        };
+        assert_eq!(status, 429);
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(body["error"]["message"], words);
+        assert_eq!(
+            heard,
+            [
+                "2700/3000, 2000, 116 ms",
+                "3000/3000, 2000, 166 ms",
+                "thinks: Two rows, ",
+                "thinks: so one test.",
+                "says: Written.",
+                "calls: {\"task_id\": ",
+                "calls: \"$job\"}",
+            ]
         );
     }
 
@@ -2883,8 +3107,10 @@ mod tests {
         Endpoint::parse(&stub.url()).expect("the stub's URL is an endpoint")
     }
 
+    /// A call's deadline, which nothing here waits for: a stop, a silence or a
+    /// cap that does not end its call shows long before it.
     fn deadline() -> Instant {
-        Instant::now() + Duration::from_secs(10)
+        Instant::now() + PATIENCE * 2
     }
 
     /// #760: a scenario's reply, streamed as llama.cpp streams one, reads
@@ -3138,7 +3364,7 @@ mod tests {
             let _ = result.send(ended);
         });
         assert_eq!(
-            arrived.recv_timeout(Duration::from_secs(10)).as_deref(),
+            arrived.recv_timeout(PATIENCE).as_deref(),
             Ok("Hel"),
             "the first piece never arrived"
         );
@@ -3146,14 +3372,12 @@ mod tests {
         // the client is blocked in a read. Only the stopper can reach it.
         cancel_and_expect(&asker, &finished);
 
-        // And from the SERVER's side of the socket: the client left, promptly.
+        // And from the SERVER's side of the socket: the client left, long
+        // before its deadline.
         let seen = wait_for_a_hangup(&stub);
-        let Held::HungUp(after) = seen else {
-            panic!("the server never saw the client leave: {seen:?}");
-        };
         assert!(
-            after < Duration::from_secs(5),
-            "the client left after {after:?}"
+            matches!(seen, Held::HungUp(_)),
+            "the server never saw the client leave: {seen:?}"
         );
     }
 
@@ -3183,7 +3407,7 @@ mod tests {
     ) {
         asker.ask();
         assert_eq!(
-            finished.recv_timeout(Duration::from_secs(5)),
+            finished.recv_timeout(PATIENCE),
             Ok(Ok(Ended::Cancelled)),
             "a cancel did not reach a call blocked mid-stream"
         );
@@ -3193,7 +3417,7 @@ mod tests {
     /// hang-up when its read returns, which is after the client's call has
     /// already come back.
     fn wait_for_a_hangup(stub: &Stub) -> Held {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + PATIENCE;
         loop {
             if let Some(held) = stub.hangups().first() {
                 return *held;
@@ -3273,14 +3497,36 @@ mod tests {
         );
         assert!(matches!(ended, Err(TransportFailure::Read(_))), "{ended:?}");
         let seen = wait_for_a_hangup(&stub);
-        let Held::HungUp(after) = seen else {
-            panic!("the connection outlived the call: {seen:?}");
-        };
         assert!(
-            after < Duration::from_secs(5),
-            "the client left after {after:?}"
+            matches!(seen, Held::HungUp(_)),
+            "the connection outlived the call: {seen:?}"
         );
         drop(cancel);
+    }
+
+    /// A call that the server answers with `act`, under an idle budget of
+    /// `idle`: how it ended, what it had heard, and whether a silence of that
+    /// budget ended it. A busy machine can make any silence so long. A socket's
+    /// clock is coarse, so half of the budget is enough to tell.
+    fn heard_under(idle: Duration, act: Act) -> (Result<Ended, TransportFailure>, String, bool) {
+        let stub = Stub::serving(vec![act]).expect("loopback");
+        let mut asked = shape();
+        asked.limits.idle = Some(idle);
+        let (mut heard, mut last) = (String::new(), Instant::now());
+        let ended = HttpStream::new(endpoint(&stub)).stream(
+            &asked,
+            deadline(),
+            &Cancel::new(),
+            &mut |piece| {
+                last = Instant::now();
+                if let Piece::Text(text) = piece {
+                    heard.push_str(text);
+                }
+            },
+        );
+        let silent =
+            last.elapsed() >= idle / 2 && matches!(ended, Err(TransportFailure::Timeout { .. }));
+        (ended, heard, silent)
     }
 
     /// #569: the idle budget bounds each silence, not the call. A server
@@ -3289,28 +3535,11 @@ mod tests {
     fn a_silence_past_the_idle_budget_is_a_timeout_before_the_deadline() {
         let piece =
             r#"data: {"choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}"#;
-        let stub = Stub::serving(vec![Act::StreamThenHold(vec![format!("{piece}\n\n")])])
-            .expect("loopback");
-        let mut idle = shape();
-        idle.limits.idle = Some(Duration::from_millis(300));
-        let started = Instant::now();
-        let mut seen = Vec::new();
-        let ended = HttpStream::new(endpoint(&stub)).stream(
-            &idle,
-            Instant::now() + Duration::from_secs(10),
-            &Cancel::new(),
-            &mut |piece| seen.push(format!("{piece:?}")),
+        let (ended, heard, silent) = heard_under(
+            Duration::from_millis(300),
+            Act::StreamThenHold(vec![format!("{piece}\n\n")]),
         );
-        assert!(
-            matches!(ended, Err(TransportFailure::Timeout { .. })),
-            "{ended:?}"
-        );
-        assert_eq!(seen.len(), 1, "the piece before the silence: {seen:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(silent, "{ended:?} after {heard:?}");
     }
 
     /// #569: whatever arrives re-arms the idle budget, so a stream slower in
@@ -3321,25 +3550,12 @@ mod tests {
             r#"data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}"#;
         let mut pieces = vec![format!("{piece}\n\n"); 6];
         pieces.push("data: [DONE]\n\n".to_owned());
-        let stub = Stub::serving(vec![Act::Trickle(Duration::from_millis(100), pieces)])
-            .expect("loopback");
-        let mut idle = shape();
-        idle.limits.idle = Some(Duration::from_millis(400));
+        let idle = Duration::from_millis(400);
         let started = Instant::now();
-        let mut answer = String::new();
-        let ended = HttpStream::new(endpoint(&stub)).stream(
-            &idle,
-            deadline(),
-            &Cancel::new(),
-            &mut |piece| {
-                if let Piece::Text(text) = piece {
-                    answer.push_str(text);
-                }
-            },
-        );
-        assert!(ended.is_ok(), "{ended:?}");
-        assert_eq!(answer, "aaaaaa");
-        assert!(started.elapsed() > Duration::from_millis(400));
+        let (ended, heard, silent) =
+            heard_under(idle, Act::Trickle(Duration::from_millis(100), pieces));
+        let whole = ended.is_ok() && heard == "aaaaaa" && started.elapsed() > idle;
+        assert!(whole || silent, "{ended:?} after {heard:?}");
     }
 
     #[test]

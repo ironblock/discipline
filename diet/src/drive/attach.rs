@@ -12,9 +12,12 @@
 //! surrounding quotes, backticks and brackets and of trailing punctuation,
 //! that ends in `.png`, any case ([`candidates`]). Its `~` is the drive's `HOME`
 //! ([`home_expanded`], the policy's own expansion); a relative path is
-//! resolved against the worktree, and refused when there is none. The file
-//! must lie inside the regimen's read scope ([`readable`]) -- never a
-//! secret -- exist, and begin with the PNG signature: the media type is the
+//! resolved against the worktree. Where nothing is there, the operator may
+//! speak of a picture that is still to be made, or give an address of the
+//! web: the word is no path, the ask goes as it stands, and `serve` says in
+//! its answer that no picture went with it ([`Attached::no_such_file`]). A file
+//! that is there must lie inside the regimen's read scope ([`readable`]) --
+//! never a secret -- and begin with the PNG signature: the media type is the
 //! bytes', never the extension's. The ask's words are sent and logged as
 //! the operator wrote them; nothing is rewritten.
 //!
@@ -31,7 +34,7 @@
 //! longer than [`MAX_BYTES`] is refused, and a read that does not finish
 //! within its patience (a FIFO) is killed and refused.
 //!
-//! A named `.png` that fails any of this refuses the whole ask, before
+//! A file that fails any of this refuses the whole ask, before
 //! anything is logged, copied or sent ([`Unattachable`]): `serve` answers
 //! `400` with the path and the check, as it does every command it could not
 //! log.
@@ -74,8 +77,9 @@ pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long the read of one attachment may take before its reader is killed
 /// and the file refused [`Check::Unreadable`]: a FIFO named `x.png` would
-/// otherwise hold the connection open forever (#461 F2).
-const READ_PATIENCE: Duration = Duration::from_secs(10);
+/// otherwise hold the connection open forever (#461 F2). Long, since a busy
+/// machine can need more than ten seconds to start the reader.
+const READ_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The eight bytes every PNG begins with (the PNG specification, 5.2).
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -95,14 +99,11 @@ vocabulary! {
     Check {
         /// No regimen declares a read scope, so nothing is readable.
         NoReadScope => "no-read-scope",
-        /// The path is relative and the session has no worktree to resolve
-        /// it against.
-        RelativeWithoutWorktree => "relative-without-worktree",
         /// The path is, or lies inside, a secret the policy denies.
         Secret => "secret",
         /// The path lies outside the regimen's read scope.
         OutsideReadScope => "outside-read-scope",
-        /// Nothing is there.
+        /// Nothing is there. It refuses no ask ([`Attached::no_such_file`]).
         Missing => "missing",
         /// Something is there and could not be read as a file.
         Unreadable => "unreadable",
@@ -114,7 +115,8 @@ vocabulary! {
         CopyFailed => "copy-failed",
         /// The file is longer than [`MAX_BYTES`].
         TooLarge => "too-large",
-        /// The ask names a digest that was never uploaded to this server.
+        /// The ask names a digest that was never uploaded to this server, and
+        /// that its recording has no copy of.
         NotUploaded => "not-uploaded",
     }
 }
@@ -146,7 +148,7 @@ impl std::error::Error for Unattachable {}
 
 /// What an ask's attachments are checked against and copied to.
 ///
-/// [`Default`] has no read scope, so every named `.png` is refused: a
+/// [`Default`] has no read scope, so every file that is named is refused: a
 /// session with no regimen has declared nothing readable.
 #[derive(Debug, Clone, Default)]
 pub struct Attaching {
@@ -174,6 +176,9 @@ pub struct Attached {
     /// The `ask` line's `files`, in the order attached: empty when nothing
     /// was attached or nothing was copied.
     pub files: Vec<RecordedFile>,
+    /// The words that end in `.png` and under which no file is, in order, each
+    /// once: no picture went with the ask for them.
+    pub no_such_file: Vec<String>,
 }
 
 impl Attached {
@@ -183,6 +188,7 @@ impl Attached {
         Self {
             message: Message::new(Role::User, text),
             files: Vec::new(),
+            no_such_file: Vec::new(),
         }
     }
 }
@@ -247,7 +253,7 @@ pub fn candidates(text: &str) -> Vec<&str> {
 ///
 /// # Errors
 ///
-/// [`Unattachable`] for the first named `.png` that fails a check, or whose
+/// [`Unattachable`] for the first file it names that fails a check, or whose
 /// copy cannot be kept; then nothing was copied for it, and the ask must not
 /// be sent.
 pub fn attached(text: &str, attaching: &Attaching) -> Result<Attached, Unattachable> {
@@ -256,7 +262,8 @@ pub fn attached(text: &str, attaching: &Attaching) -> Result<Attached, Unattacha
 
 /// [`attached`], with `uploads` -- PNGs posted to `/files` and named by the
 /// ask's `files` (#513) -- attached first, in their order, then the PNGs
-/// `text` names. Each upload is named on the `ask` line before the named
+/// `text` names, but for one that is among the uploads: a message that comes
+/// back unsent has the picture that it names with it. Each upload is named on the `ask` line before the named
 /// files, recording or not; with a recording its copy is kept again (whole,
 /// or refused).
 ///
@@ -272,15 +279,23 @@ pub fn attached_with(
     // Every check first, so a refusal copies nothing: not even the files
     // named before the one refused.
     let mut found = Vec::new();
+    let mut no_such_file: Vec<String> = Vec::new();
     for named in candidates(text) {
-        let refused = |check: Check, why: String| Unattachable {
-            path: named.to_owned(),
-            check,
-            why,
-        };
-        let (file, bytes) =
-            checked(named, attaching).map_err(|(check, why)| refused(check, why))?;
-        found.push((named, file, bytes));
+        match checked(named, attaching) {
+            Ok((file, bytes)) => found.push((named, file, bytes)),
+            Err((Check::Missing, _)) => {
+                if !no_such_file.iter().any(|before| before == named) {
+                    no_such_file.push(named.to_owned());
+                }
+            }
+            Err((check, why)) => {
+                return Err(Unattachable {
+                    path: named.to_owned(),
+                    check,
+                    why,
+                });
+            }
+        }
     }
     let mut message = Message::new(Role::User, text);
     for upload in uploads {
@@ -292,12 +307,20 @@ pub fn attached_with(
             }
         })?;
     }
-    for (named, file, bytes) in &found {
-        message = crate::client::attach(message, file, bytes).map_err(|why| Unattachable {
-            path: (*named).to_owned(),
+    let mut named_alone = Vec::new();
+    for (named, file, bytes) in found {
+        message = crate::client::attach(message, &file, &bytes).map_err(|why| Unattachable {
+            path: named.to_owned(),
             check: Check::Unreadable,
             why: why.to_string(),
         })?;
+        // Told by what the model is sent: one that came back may be scaled down.
+        let (uploaded, of_text) = message.images.split_at(uploads.len());
+        if of_text.last().is_some_and(|it| uploaded.contains(it)) {
+            message.images.pop();
+        } else {
+            named_alone.push((named, file, bytes));
+        }
     }
     let mut files = Vec::new();
     // An upload is named on the line with or without a recording: serve
@@ -314,7 +337,7 @@ pub fn attached_with(
         files.push(upload.file.clone());
     }
     if let Some(recording) = &attaching.recording {
-        for (named, file, bytes) in &found {
+        for (named, file, bytes) in &named_alone {
             kept(recording, file, bytes).map_err(|(check, why)| Unattachable {
                 path: (*named).to_owned(),
                 check,
@@ -323,28 +346,30 @@ pub fn attached_with(
             files.push(file.clone());
         }
     }
-    Ok(Attached { message, files })
+    Ok(Attached {
+        message,
+        files,
+        no_such_file,
+    })
 }
 
 /// The file `named` names, checked, as the reference the log would carry
 /// and its bytes: read once, by [`read_through`], and never reopened.
 fn checked(named: &str, attaching: &Attaching) -> Result<(RecordedFile, Vec<u8>), (Check, String)> {
+    let expanded = home_expanded(named);
+    let located = if expanded.is_absolute() {
+        Some(expanded)
+    } else {
+        attaching.worktree.as_ref().map(|tree| tree.join(expanded))
+    };
+    // First of all, whatever may be read: a word that names no file is none.
+    let Some(located) = located.filter(|at| is_there(at)) else {
+        return Err((Check::Missing, format!("{named} is no file")));
+    };
     let Some(policy) = &attaching.policy else {
         return Err((
             Check::NoReadScope,
             "no regimen declares a read scope, so nothing may be attached".to_owned(),
-        ));
-    };
-    let expanded = home_expanded(named);
-    let located = if expanded.is_absolute() {
-        expanded
-    } else if let Some(tree) = &attaching.worktree {
-        tree.join(expanded)
-    } else {
-        return Err((
-            Check::RelativeWithoutWorktree,
-            "a relative path is resolved against the worktree, and this session has none"
-                .to_owned(),
         ));
     };
     // Resolved before it is compared, so a link inside the scope to a file
@@ -368,6 +393,16 @@ fn checked(named: &str, attaching: &Attaching) -> Result<(RecordedFile, Vec<u8>)
     Ok((file, bytes))
 }
 
+/// Whether something is at `path`, or may be: where serve is not let look, it
+/// cannot tell. A name that no file can have, as a long address of the web, is
+/// at no path.
+fn is_there(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(_) => true,
+        Err(why) => why.kind() == std::io::ErrorKind::PermissionDenied,
+    }
+}
+
 /// `bytes` -- a capped tool output whole (#554) -- kept in the recording by
 /// digest, as an attachment is, and the reference a line carries for it.
 ///
@@ -381,6 +416,90 @@ pub fn kept_whole(
 ) -> Result<RecordedFile, (Check, String)> {
     let file = referenced(bytes, media_type);
     kept(recording, &file, bytes)?;
+    Ok(file)
+}
+
+/// [`kept_whole`], of a `file` that is too long to hold in memory. The copy
+/// takes no room of its own where the file system shares what two files have
+/// in common, as a Mac's does.
+///
+/// # Errors
+///
+/// The copy's [`Check::CopyFailed`].
+pub fn kept_file(
+    recording: &Path,
+    file: &Path,
+    media_type: &str,
+) -> Result<RecordedFile, (Check, String)> {
+    use sha2::Digest as _;
+    let dir = recording.join(FILES);
+    own_dir(recording, FILES)
+        .map_err(|why| (Check::CopyFailed, format!("{}: {why}", dir.display())))?;
+    // Nobody can foresee this name. The copy would follow a link that somebody
+    // had put there.
+    let name = format!(
+        "{:?} {} {}",
+        std::time::SystemTime::now(),
+        std::process::id(),
+        PARTIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let partial = dir.join(format!(".whole.partial-{}", sha256_hex(name.as_bytes())));
+    let copied = std::fs::copy(file, &partial).and_then(|_| {
+        let mut hash = sha2::Sha256::new();
+        let bytes = in_chunks(&partial, |chunk| {
+            hash.update(chunk);
+            Ok(())
+        })?;
+        Ok((crate::digest::hex(hash.finalize().into()), bytes))
+    });
+    under_its_digest(recording, &partial, copied, media_type)
+}
+
+/// The bytes of the file `path` to `each`, a chunk at a time: how many it has.
+fn in_chunks(
+    path: &Path,
+    mut each: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+        each(&chunk[..read])?;
+        bytes += u64::try_from(read).unwrap_or(u64::MAX);
+    }
+}
+
+/// `partial`, a file in `recording` that was `written` with this digest and as
+/// many bytes, under the name of its digest.
+fn under_its_digest(
+    recording: &Path,
+    partial: &Path,
+    written: std::io::Result<(String, u64)>,
+    media_type: &str,
+) -> Result<RecordedFile, (Check, String)> {
+    let failed = |why: std::io::Error| {
+        let _ = std::fs::remove_file(partial);
+        let dir = recording.join(FILES);
+        (Check::CopyFailed, format!("{}: {why}", dir.display()))
+    };
+    let (sha256, bytes) = written.map_err(failed)?;
+    let file = RecordedFile {
+        path: format!("{FILES}/{sha256}"),
+        sha256,
+        media_type: media_type.to_owned(),
+        bytes,
+    };
+    let at = recording.join(&file.path);
+    // Already kept: the same digest names the same bytes.
+    if at.exists() {
+        let _ = std::fs::remove_file(partial);
+        return Ok(file);
+    }
+    std::fs::rename(partial, &at).map_err(failed)?;
     Ok(file)
 }
 
@@ -421,7 +540,6 @@ pub fn kept_whole_from(
         let mut out = std::io::BufWriter::new(created_new(&partial)?);
         let mut hash = sha2::Sha256::new();
         let mut bytes = 0_u64;
-        let mut chunk = vec![0_u8; 64 * 1024];
         for part in parts {
             match part {
                 Part::Bytes(held) => {
@@ -430,44 +548,17 @@ pub fn kept_whole_from(
                     bytes += u64::try_from(held.len()).unwrap_or(u64::MAX);
                 }
                 Part::File(path) => {
-                    use std::io::Read as _;
-                    let mut file = std::fs::File::open(path)?;
-                    loop {
-                        let read = file.read(&mut chunk)?;
-                        if read == 0 {
-                            break;
-                        }
-                        hash.update(&chunk[..read]);
-                        out.write_all(&chunk[..read])?;
-                        bytes += u64::try_from(read).unwrap_or(u64::MAX);
-                    }
+                    bytes += in_chunks(path, |chunk| {
+                        hash.update(chunk);
+                        out.write_all(chunk)
+                    })?;
                 }
             }
         }
         out.flush()?;
         Ok((crate::digest::hex(hash.finalize().into()), bytes))
     })();
-    let (sha256, bytes) = copied.map_err(|why| {
-        let _ = std::fs::remove_file(&partial);
-        failed(why)
-    })?;
-    let file = RecordedFile {
-        path: format!("{FILES}/{sha256}"),
-        sha256,
-        media_type: media_type.to_owned(),
-        bytes,
-    };
-    let at = recording.join(&file.path);
-    // Already kept: the same digest names the same bytes.
-    if at.exists() {
-        let _ = std::fs::remove_file(&partial);
-        return Ok(file);
-    }
-    std::fs::rename(&partial, &at).map_err(|why| {
-        let _ = std::fs::remove_file(&partial);
-        failed(why)
-    })?;
-    Ok(file)
+    under_its_digest(recording, &partial, copied, media_type)
 }
 
 /// The reference a line would carry for `bytes` of `media_type`, kept or
@@ -478,6 +569,18 @@ pub fn referenced(bytes: &[u8], media_type: &str) -> RecordedFile {
         media_type: media_type.to_owned(),
         ..reference(bytes)
     }
+}
+
+/// The pictures of `message` as files, for one whose line is not at hand: as
+/// the model was sent them.
+#[must_use]
+pub fn pictures(message: &Message) -> Vec<(RecordedFile, Vec<u8>)> {
+    let images = message.images.iter();
+    let files = images.map(|image| {
+        let bytes = image.bytes();
+        (referenced(&bytes, image.media_type()), bytes)
+    });
+    files.collect()
 }
 
 /// The reference an `ask` line carries for `bytes`: its copy's path under
@@ -574,7 +677,7 @@ const STDERR_KEPT: u64 = 4096;
 /// `confinement` in `tree` reads them: the environment the policy passes,
 /// no standard input, and killed past `patience` or once it has printed more
 /// than the cap.
-fn confined(
+pub(crate) fn confined(
     confinement: &Confinement,
     policy: &Policy,
     tree: &Path,
@@ -591,7 +694,8 @@ fn confined(
     let Some((program, rest)) = composed.split_first() else {
         return Err(unreadable("the confinement composed no command".to_owned()));
     };
-    let mut child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .env_clear()
         .envs(crate::isolation::passed(
             &policy.environment,
@@ -601,8 +705,8 @@ fn confined(
         .current_dir(tree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = crate::isolation::started(&mut command)
         .map_err(|why| unreadable(format!("{program} could not be run: {why}")))?;
     let deadline = Instant::now() + patience;
     // Each stream on a thread of its own, so a reader that never ends is
@@ -713,6 +817,13 @@ static PARTIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// recording holds.
 #[must_use]
 pub fn recorded(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
+    recorded_as_is(recording, sha256).filter(|bytes| bytes.starts_with(SIGNATURE))
+}
+
+/// The same, whatever its bytes are: for a caller who knows that from the line
+/// that names it.
+#[must_use]
+pub fn recorded_as_is(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
     let named = sha256.len() == 64
         && sha256
             .bytes()
@@ -725,7 +836,7 @@ pub fn recorded(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
         .and_then(|opened| opened.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .ok()?;
     let whole = u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= MAX_BYTES;
-    (whole && bytes.starts_with(SIGNATURE) && sha256_hex(&bytes) == sha256).then_some(bytes)
+    (whole && sha256_hex(&bytes) == sha256).then_some(bytes)
 }
 
 /// `bytes` kept at `file`'s path under `recording`: written when absent
@@ -811,12 +922,13 @@ pub(in crate::drive) mod tests {
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{
-        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, attached, candidates,
-        read_through,
+        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, Upload, attached, attached_with,
+        candidates, pictures, read_through, uploaded,
     };
+    use crate::client::stub::PATIENCE;
     use crate::drive::tool_loop::tests::scratch;
     use crate::isolation::{Confinement, Isolation, Policy};
 
@@ -936,6 +1048,38 @@ pub(in crate::drive) mod tests {
         std::fs::write(at, bytes).expect("written");
     }
 
+    /// A long file is copied as it is, under the name of its digest, and what
+    /// is written into it later is not in the copy.
+    #[test]
+    fn a_long_file_is_kept_as_it_was_under_the_name_of_its_digest() {
+        use std::io::Write as _;
+        let recording = scratch("kept-file");
+        let long = recording.join("long");
+        std::fs::write(&long, "a line\n".repeat(30_000)).expect("a file");
+        let bytes = std::fs::read(&long).expect("read");
+        let first = super::kept_file(&recording, &long, "text/plain").expect("kept");
+        assert_eq!(first.sha256, crate::digest::sha256_hex(&bytes));
+        assert_eq!(first.bytes, 210_000);
+        std::fs::File::options()
+            .append(true)
+            .open(&long)
+            .and_then(|mut file| file.write_all(b"more"))
+            .expect("written");
+        assert_eq!(
+            std::fs::read(recording.join(&first.path)).expect("read"),
+            bytes
+        );
+        // The same again is the same file, and nothing else is left beside it.
+        std::fs::write(&long, &bytes).expect("a file");
+        let again = super::kept_file(&recording, &long, "text/plain").expect("kept");
+        assert_eq!(again, first);
+        let kept = std::fs::read_dir(recording.join(FILES)).expect("a folder");
+        assert_eq!(kept.count(), 1);
+        std::fs::remove_file(&long).expect("removed");
+        super::kept_file(&recording, &long, "text/plain").expect_err("there is no file");
+        let _ = std::fs::remove_dir_all(&recording);
+    }
+
     #[test]
     fn a_candidate_is_a_token_ending_in_png_trimmed_of_quotes_and_trailing_punctuation() {
         assert_eq!(
@@ -960,8 +1104,12 @@ pub(in crate::drive) mod tests {
         let bytes = png("one");
         write(&fixture.tree.join("shots/one.png"), &bytes);
         let text = "what is wrong in shots/one.png?";
-        let Attached { message, files } =
-            attached(text, &fixture.attaching(Policy::merged_usr())).expect("attached");
+        let Attached {
+            message,
+            files,
+            no_such_file,
+        } = attached(text, &fixture.attaching(Policy::merged_usr())).expect("attached");
+        assert!(no_such_file.is_empty(), "{no_such_file:?}");
 
         let sha256 = crate::digest::sha256_hex(&bytes);
         assert_eq!(message.content, text, "the ask's words are not rewritten");
@@ -1007,6 +1155,38 @@ pub(in crate::drive) mod tests {
         );
     }
 
+    /// A message that names a picture by its path and comes back unsent has
+    /// the picture with it, so sending it again names the same picture twice:
+    /// it goes once. Another picture that the text names goes too.
+    #[test]
+    fn a_picture_that_is_uploaded_and_named_goes_once() {
+        let fixture = Fixture::new("named-twice");
+        let (one, two) = (png("one"), png("two"));
+        write(&fixture.tree.join("one.png"), &one);
+        write(&fixture.tree.join("two.png"), &two);
+        let attaching = fixture.attaching(Policy::merged_usr());
+        let text = "is one.png like two.png?";
+        let sent = attached(text, &attaching).expect("attached");
+        assert_eq!((sent.files.len(), sent.message.images.len()), (2, 2));
+        let upload = uploaded(one, Some(&fixture.recording)).expect("kept");
+        let again = attached_with(text, &[upload], &attaching).expect("attached");
+        assert_eq!(again, sent);
+
+        // A large one may come back as it was sent, which is scaled down.
+        let mut large = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1_700, 17)
+            .write_to(&mut large, image::ImageFormat::Png)
+            .expect("a picture");
+        write(&fixture.tree.join("one.png"), &large.into_inner());
+        let sent = attached(text, &attaching).expect("attached");
+        let (file, bytes) = pictures(&sent.message).swap_remove(0);
+        assert_ne!(file, sent.files[0]);
+        let bytes = std::sync::Arc::new(bytes);
+        let back = [Upload { file, bytes }];
+        let again = attached_with(text, &back, &attaching).expect("attached");
+        assert_eq!(again.message, sent.message);
+    }
+
     #[test]
     fn with_no_recording_the_png_is_attached_and_nothing_is_copied_or_named() {
         let fixture = Fixture::new("unrecorded");
@@ -1015,7 +1195,7 @@ pub(in crate::drive) mod tests {
             recording: None,
             ..fixture.attaching(Policy::merged_usr())
         };
-        let Attached { message, files } =
+        let Attached { message, files, .. } =
             attached("look at one.png", &attaching).expect("attached");
         assert_eq!(message.images.len(), 1);
         assert!(
@@ -1023,6 +1203,52 @@ pub(in crate::drive) mod tests {
             "a reference to a copy nobody kept: {files:?}"
         );
         assert!(fixture.copies().is_empty());
+    }
+
+    /// A word that ends in `.png` and names no file is no picture: a name that a
+    /// file is still to have, an address of the web, also one that is too long
+    /// for a file, a path outside of what may be read, and any of them in a
+    /// session that has no folder or may read nothing. The ask goes as it
+    /// stands, with the picture that it does name, and says which are not there.
+    #[test]
+    fn a_word_that_names_no_file_is_no_picture() {
+        let fixture = Fixture::new("no-such-file");
+        let (policy, key, _) = fixture.with_a_secret();
+        write(&fixture.tree.join("fine.png"), &png("fine"));
+        write(&fixture.tree.join("notes.txt"), b"a note");
+        let no_secret = key.with_file_name("none.png").display().to_string();
+        let outside = fixture.outside.join("none.png").display().to_string();
+        let long = format!("https://example.com/{}.png", "a".repeat(300));
+        let attaching = || fixture.attaching(policy.clone());
+        for (word, attaching) in [
+            ("icon.png", attaching()),
+            ("shots/icon.PNG", attaching()),
+            ("notes.txt/icon.png", attaching()),
+            ("https://example.com/logo.png", attaching()),
+            (&long, attaching()),
+            (&no_secret, attaching()),
+            (&outside, attaching()),
+            (
+                "icon.png",
+                Attaching {
+                    worktree: None,
+                    ..attaching()
+                },
+            ),
+            (&outside, Attaching::default()),
+        ] {
+            let text = format!("save it as {word}, and link to `{word}`.");
+            let sent = attached(&text, &attaching).expect(word);
+            assert_eq!(sent.no_such_file, [word], "once");
+            assert_eq!(
+                (sent.message.content.as_str(), sent.message.images.len()),
+                (text.as_str(), 0)
+            );
+            assert!(sent.files.is_empty() && fixture.copies().is_empty());
+        }
+        let sent = attached("make icon.png like fine.png", &attaching()).expect("attached");
+        assert_eq!((sent.message.images.len(), sent.files.len()), (1, 1));
+        assert_eq!(sent.no_such_file, ["icon.png"]);
     }
 
     /// Each check, on its own: the ask is refused naming the path and the
@@ -1048,7 +1274,7 @@ pub(in crate::drive) mod tests {
 
         let away = fixture.outside.join("away.png");
         let key = secret.join("key.png");
-        let cases: [(String, Attaching, Check); 7] = [
+        let cases: [(String, Attaching, Check); 5] = [
             (
                 away.display().to_string(),
                 fixture.attaching(policy.clone()),
@@ -1060,11 +1286,6 @@ pub(in crate::drive) mod tests {
                 Check::Secret,
             ),
             (
-                "gone.png".to_owned(),
-                fixture.attaching(policy.clone()),
-                Check::Missing,
-            ),
-            (
                 "text.png".to_owned(),
                 fixture.attaching(policy.clone()),
                 Check::NotPng,
@@ -1073,14 +1294,6 @@ pub(in crate::drive) mod tests {
                 "dir.png".to_owned(),
                 fixture.attaching(policy.clone()),
                 Check::Unreadable,
-            ),
-            (
-                "fine.png".to_owned(),
-                Attaching {
-                    worktree: None,
-                    ..fixture.attaching(policy.clone())
-                },
-                Check::RelativeWithoutWorktree,
             ),
             (
                 in_scope.display().to_string(),
@@ -1094,7 +1307,7 @@ pub(in crate::drive) mod tests {
         for (path, attaching, check) in cases {
             // The good one first where it is good, so a refusal that copied
             // what came before it would show.
-            let text = if matches!(check, Check::NoReadScope | Check::RelativeWithoutWorktree) {
+            let text = if check == Check::NoReadScope {
                 path.clone()
             } else {
                 format!("compare fine.png with {path}")
@@ -1115,6 +1328,21 @@ pub(in crate::drive) mod tests {
                 fixture.copies()
             );
         }
+
+        // Where serve is not let look, something may be there.
+        let shut = fixture.tree.join("shut");
+        write(&shut.join("shot.png"), &png("shut"));
+        let mode = |bits| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).expect("chmod");
+        };
+        mode(0o000);
+        let refused = attached("see shut/shot.png", &fixture.attaching(policy.clone()));
+        mode(0o755);
+        assert_eq!(
+            refused.expect_err("a closed folder").check,
+            Check::Unreadable
+        );
 
         // A declared readable path that is no secret is in scope.
         let text = format!("and {}", readable.join("open.png").display());
@@ -1174,7 +1402,7 @@ pub(in crate::drive) mod tests {
             fixture.tree.join("alias.png"),
         )
         .expect("a link");
-        let Attached { message, files } =
+        let Attached { message, files, .. } =
             attached("see alias.png", &fixture.attaching(policy)).expect("attached");
         assert_eq!(message.images.len(), 1);
         assert_eq!(
@@ -1241,7 +1469,6 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_path_swapped_for_a_link_to_a_secret_never_attaches_the_secret() {
         const ASKS: usize = 200;
-        const RACE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
         const HOLD: std::time::Duration = std::time::Duration::from_micros(500);
         let fixture = Fixture::new("swapped");
         let (policy, key, secret) = fixture.with_a_secret();
@@ -1300,16 +1527,16 @@ pub(in crate::drive) mod tests {
         // swapper provably runs between asks. An ask refused at the path
         // check returns in microseconds, and 200 of them fit inside one
         // hold: a starved swapper never swapped while they ran (#478's CI).
-        // The deadline is generous; past it the race could not be run, and
-        // that is a failure, never a pass.
-        let deadline = std::time::Instant::now() + RACE_DEADLINE;
+        // Each swap has its own time to come, however long the asks before it
+        // took; past that the race could not be run, and that is a failure,
+        // never a pass.
         let mut seen = before;
         for asked in 0..ASKS {
+            let deadline = std::time::Instant::now() + PATIENCE;
             while swaps.load(Ordering::Relaxed) == seen {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "could not race: the swapper made no swap before ask {asked} \
-                     within {RACE_DEADLINE:?}"
+                    "could not race: the swapper made no swap before ask {asked}"
                 );
                 std::thread::yield_now();
             }
@@ -1383,28 +1610,29 @@ pub(in crate::drive) mod tests {
         let attaching = fixture.attaching(Policy::merged_usr());
         // Each call on a thread of its own, so a read that waits forever
         // fails this test rather than hanging the suite.
-        let within = |call: Box<dyn FnOnce() -> Option<Check> + Send>| {
+        let returned = |call: Box<dyn FnOnce() -> Option<(Check, String)> + Send>| {
             let (sender, received) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = sender.send(call());
             });
             received
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the read returned within 5 s")
+                .recv_timeout(PATIENCE)
+                .expect("the read returned")
+                .expect("a refusal")
         };
         let asked = attaching.clone();
-        let refused = within(Box::new(move || {
+        let (check, why) = returned(Box::new(move || {
             attached("see pipe.png", &asked)
                 .err()
-                .map(|refused| refused.check)
+                .map(|refused| (refused.check, refused.why))
         }));
-        assert_eq!(refused, Some(Check::Unreadable));
+        assert_eq!(check, Check::Unreadable);
+        assert!(why.ends_with("is not a regular file"), "{why}");
         if sandboxed(&attaching) {
             // Past the path check, as a FIFO swapped in after it would be:
             // the confined `cat` opens it and waits for a writer, and only
             // the read's patience ends it.
-            let began = Instant::now();
-            let read = within(Box::new(move || {
+            let (check, why) = returned(Box::new(move || {
                 let policy = attaching.policy.clone().expect("a policy");
                 let confinement = attaching.confinement.clone().expect("a confinement");
                 let tree = attaching.worktree.clone().expect("a worktree");
@@ -1416,10 +1644,9 @@ pub(in crate::drive) mod tests {
                     Duration::from_millis(300),
                 )
                 .err()
-                .map(|(check, _)| check)
             }));
-            assert_eq!(read, Some(Check::Unreadable));
-            assert!(began.elapsed() < Duration::from_secs(5));
+            assert_eq!(check, Check::Unreadable);
+            assert!(why.contains("it was not read within 300ms"), "{why}");
         }
     }
 

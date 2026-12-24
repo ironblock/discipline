@@ -47,6 +47,12 @@ export function newlineOnly(before: string, after: string): string | undefined {
   return same ? (after.endsWith('\n') ? 'The only change is a newline added at the end.' : 'The only change is the newline at the end taken out.') : undefined;
 }
 
+/** What `+3 −1` says to someone who hears the page: 3 lines added, 1 line taken out. */
+export function linesSaid(added: number, removed: number): string {
+  const lines = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
+  return `${lines(added)} added, ${lines(removed)} taken out`;
+}
+
 /** Every line of `before` and `after`, each marked as kept, taken out or put in; a removal comes before the insertion that replaces it. */
 export function diffLines(before: string, after: string): DiffLine[] {
   const a = cut(before);
@@ -132,6 +138,35 @@ function grouped(lines: readonly DiffLine[]): DiffLine[] {
   }
   flush();
   return out;
+}
+
+/** What stands after the last line of a text that has no line break there. */
+const NO_BREAK = ' (no line break at the end)';
+
+/**
+ * The rows of UNIFIED, a file's changed lines as `diff -u` writes them from the first `@@` on. A row says how many
+ * unchanged lines each part of it leaves out before it.
+ */
+export function rowsOf(unified: string): Row[] {
+  const rows: Row[] = [];
+  // The first line of the text before that no part has shown yet.
+  let next = 1;
+  for (const line of cut(unified)) {
+    const part = /^@@ -(\d+)(?:,(\d+))? \+/.exec(line);
+    if (part) {
+      const lines = Number(part[2] ?? 1);
+      // A part that takes nothing out names the line that it comes after.
+      const from = Number(part[1]) + (lines === 0 ? 1 : 0);
+      if (from > next) rows.push({ sign: '…', skipped: from - next });
+      next = from + lines;
+      continue;
+    }
+    const sign = line.charAt(0);
+    const last = rows.at(-1);
+    if (sign === '+' || sign === '-' || sign === ' ') rows.push({ sign, text: line.slice(1) });
+    else if (sign === '\\' && last && last.sign !== '…') rows[rows.length - 1] = { sign: last.sign, text: last.text + NO_BREAK };
+  }
+  return rows;
 }
 
 /** How many lines a diff put in and took out. */

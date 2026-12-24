@@ -49,11 +49,12 @@ use crate::formats::spelling;
 /// a k-arm batch's `run`: its `arm` a name, its digest `arms`; 6 (#948)
 /// the start's `carried_from`, a session carried from another's meditation;
 /// 7 (#932) the batch's id; 8 (#230) the `end` row, a session whose log
-/// stopped before its `ended`.
-pub const VERSION: i64 = 8;
+/// stopped before its `ended`; 9 the start's `resumed_from`, a session that
+/// goes on from another's end, whose turns count on from there.
+pub const VERSION: i64 = 9;
 
-/// Every version this module reads: 1, a start naming none, then 2 to 8.
-pub const READS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+/// Every version this module reads: 1, a start naming none, then 2 to 9.
+pub const READS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// The version a start's `run` arrived in (#910).
 const RUN_ARRIVED_IN: i64 = 3;
@@ -72,6 +73,9 @@ const BATCH_ARRIVED_IN: i64 = 7;
 
 /// The version the `end` row arrived in (#230).
 const END_ARRIVED_IN: i64 = 8;
+
+/// The version a start's `resumed_from` arrived in.
+const RESUMED_FROM_ARRIVED_IN: i64 = 9;
 
 #[derive(Parser)]
 #[grammar = "../formats/record/grammar.pest"]
@@ -1236,7 +1240,10 @@ pub enum Event {
         /// #948), as its log's `session.start` names it: the first log's
         /// digest, the meditation's `seq`, and the trunk's and object's
         /// digests. Absent, the session started from its head.
-        carried_from: Option<log::CarriedFrom>,
+        carried_from: Option<Box<log::CarriedFrom>>,
+        /// Where a session that goes on from another's end started (v9), as
+        /// its log's `session.start` says it.
+        resumed_from: Option<Box<ResumedFrom>>,
     },
     /// A turn happened.
     Turn {
@@ -1685,6 +1692,17 @@ impl Event {
             | Self::Unknown { .. } => None,
         }
     }
+}
+
+/// Where a session that goes on from another's end started (v9): the start's
+/// `resumed_from`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumedFrom {
+    /// The other session's log, as it stood when it was read.
+    pub log_sha256: String,
+    /// How many turns the conversation had had: this record's count on from
+    /// there.
+    pub turns: u32,
 }
 
 /// A phase by name and its document's sha256 (#787): `phase` and
@@ -3973,6 +3991,7 @@ fn start(members: &mut BTreeMap<String, Value>, of: &'static str) -> Result<Even
         run: take_run(members, of)?,
         rehearsing_as: take_rehearsing_as(members, of)?,
         carried_from: take_carried_from(members, of)?,
+        resumed_from: take_resumed_from(members, of)?,
         regime: Box::new(regime(&mut take_object(members, of, "regime")?, of)?),
         source: source(members, of)?,
         regimen_sha256: take_optional_digest(members, of, "regimen_sha256")?,
@@ -4272,7 +4291,7 @@ fn take_rehearsing_as(
 fn take_carried_from(
     members: &mut BTreeMap<String, Value>,
     of: &'static str,
-) -> Result<Option<log::CarriedFrom>, ParseError> {
+) -> Result<Option<Box<log::CarriedFrom>>, ParseError> {
     let version = match members.get("version") {
         Some(Value::Integer(version)) => *version,
         _ => 1,
@@ -4321,7 +4340,7 @@ fn take_carried_from(
         }
         .into());
     }
-    Ok(Some(log::CarriedFrom {
+    Ok(Some(Box::new(log::CarriedFrom {
         log_sha256,
         meditation_seq,
         trunk_sha256,
@@ -4331,7 +4350,47 @@ fn take_carried_from(
         worktree: None,
         variant_sha256: None,
         rerooted: None,
-    }))
+        beside_sha256: None,
+    })))
+}
+
+/// A start's `resumed_from` (v9): the other session's `log_sha256`, and the
+/// `turns` the conversation had had. Refused in a record of version 8 or
+/// less, so it is taken before `version` is.
+fn take_resumed_from(
+    members: &mut BTreeMap<String, Value>,
+    of: &'static str,
+) -> Result<Option<Box<ResumedFrom>>, ParseError> {
+    let wrong = |why: String| -> ParseError { SchemaError::Inconsistent { of, why }.into() };
+    let version = match members.get("version") {
+        Some(Value::Integer(version)) => *version,
+        _ => 1,
+    };
+    let Some(resumed) = members.remove("resumed_from") else {
+        return Ok(None);
+    };
+    if version < RESUMED_FROM_ARRIVED_IN {
+        return Err(wrong(format!(
+            "`resumed_from` arrived in version {RESUMED_FROM_ARRIVED_IN}: a version {version} \
+             record carries none"
+        )));
+    }
+    let Value::Object(mut inner) = resumed else {
+        return Err(wrong("`resumed_from` is not an object".to_owned()));
+    };
+    let log_sha256 = take_optional_digest(&mut inner, of, "log_sha256")?;
+    let turns = match inner.remove("turns") {
+        Some(Value::Integer(turns)) => u32::try_from(turns).ok(),
+        _ => None,
+    };
+    match (log_sha256, turns, inner.keys().next()) {
+        (Some(log_sha256), Some(turns), None) => {
+            Ok(Some(Box::new(ResumedFrom { log_sha256, turns })))
+        }
+        _ => Err(wrong(
+            "`resumed_from` names its `log_sha256` and its `turns`, and nothing else".to_owned(),
+        )),
+    }
 }
 
 /// A start's `run` (v3, #910): `script_sha256`, `repeat` from 1 to `of`,
@@ -4807,6 +4866,9 @@ struct Seen<'a> {
     ids: BTreeMap<&'a str, Kind>,
     turns: BTreeSet<u32>,
     next_turn: u32,
+    /// The turns before a session that goes on from another's end (v9): no
+    /// row of this record is one of them.
+    turns_before: u32,
     prefill_tokens: Count,
     /// Whether some turn's prefill went unspelled (#645): a drive summary's
     /// total then cannot be checked.
@@ -4862,9 +4924,22 @@ enum Predecessor<'a> {
 }
 
 impl<'a> Seen<'a> {
-    fn new() -> Self {
+    /// Before the first row of `events`. Where the session goes on from
+    /// another's end, its turns are counted on from there (v9), and the last
+    /// of those before it is the turn that a meditation made before its first
+    /// names.
+    fn before(events: &[Event]) -> Self {
+        let turns = match events.first() {
+            Some(Event::Start {
+                resumed_from: Some(from),
+                ..
+            }) => from.turns,
+            _ => 0,
+        };
         Self {
-            next_turn: 1,
+            turns: Some(turns).filter(|turns| *turns > 0).into_iter().collect(),
+            next_turn: turns.saturating_add(1),
+            turns_before: turns,
             ..Self::default()
         }
     }
@@ -5156,7 +5231,7 @@ impl<'a> Seen<'a> {
                 turns,
                 prefill_tokens_total,
             } => {
-                let counted = self.next_turn - 1;
+                let counted = self.next_turn - 1 - self.turns_before;
                 if *turns != counted {
                     return Err(StructureError::SummaryDisagrees {
                         field: "turns",
@@ -5221,7 +5296,7 @@ impl<'a> Seen<'a> {
 /// written, which is the only time anyone would want to walk it.
 fn validate(events: &[Event]) -> Result<(), ParseError> {
     let mut regime = None;
-    let mut seen = Seen::new();
+    let mut seen = Seen::before(events);
     let mut summary_seen = false;
     // Set by the `start` row, which the walk refuses to proceed without.
     let mut live = false;
@@ -5522,8 +5597,18 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             run,
             rehearsing_as,
             carried_from,
+            resumed_from,
         } => {
             put_phase(&mut members, phase.as_ref());
+            if let Some(ResumedFrom { log_sha256, turns }) = resumed_from.as_deref() {
+                members.put(
+                    "resumed_from",
+                    Value::Object(BTreeMap::from([
+                        ("log_sha256".to_owned(), Value::String(log_sha256.clone())),
+                        ("turns".to_owned(), Value::Integer(i64::from(*turns))),
+                    ])),
+                );
+            }
             members.put_optional("rehearsing_as", rehearsing_as.clone().map(Value::String));
             if let Some(carried) = carried_from {
                 let mut inner = BTreeMap::from([

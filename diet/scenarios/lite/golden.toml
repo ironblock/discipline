@@ -26,6 +26,8 @@ interview_warrant = []
 refutation_interview = "off"
 self_capture = "off"
 meditation_tail_tokens = "none"
+# No meditation is made, so no step is kept by this. The other arms write it, and a key that one arm leaves out counts as a difference.
+meditation_collapsed_tokens = 0
 
 # A declared meditation over an empty working memory refills anyway, carrying nothing (#942): every arm crosses its refill, so an
 # interviews run that captured nothing pays the held-out cost in its own numbers. The same in every arm: never a contrast.

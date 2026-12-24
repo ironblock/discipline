@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { KeptSession } from '../drive/shell.ts';
-import { factsOf, holds, projectOf, when } from './sessions.ts';
+import { factsOf, goesOnFrom, holds, projectOf, when } from './sessions.ts';
 
 /** A moment of the reader's own clock, as the list reads one: the month counts from 1. */
 const at = (year: number, month: number, day: number, hour = 9, minute = 15) => new Date(year, month - 1, day, hour, minute).getTime();
@@ -15,6 +15,8 @@ const SESSION: KeptSession = {
   model: 'my-model',
   turns: 12,
   ask: 'Make the parser read an empty line',
+  from: null,
+  whyNot: null,
   running: false,
 };
 const NOW = at(2026, 1, 31);
@@ -39,6 +41,19 @@ describe('when a session began, as a person says it', () => {
 
   it('is today for a session that began ahead of a clock that was set back', () => {
     expect(plain(when(at(2026, 2, 1), NOW))).toBe('today at 9:15 AM');
+  });
+});
+
+describe('what a session says of the one that it goes on from', () => {
+  it('is when that began, and that the model has what was said there, when anything was', () => {
+    const said = (turns: number) => plain(goesOnFrom({ opened: SESSION.began, turns }, NOW));
+    const began = 'This session goes on from an earlier one, which began yesterday at 4:02 PM';
+    expect(said(12)).toBe(`${began} and had 12 turns. The model has what was said there. This page shows what came after it.`);
+    expect(said(1)).toContain('and had 1 turn. ');
+    // It was stopped in its first turn, whose message came back to the box.
+    expect(said(0)).toBe(`${began}. This page shows what came after it.`);
+    // The server refused something of it, and the person let the model go on from its notes.
+    expect(plain(goesOnFrom({ opened: SESSION.began, turns: 12, notesAlone: true }, NOW))).toBe(`${began} and had 12 turns. The model has its notes of that. This page shows what came after it.`);
   });
 });
 

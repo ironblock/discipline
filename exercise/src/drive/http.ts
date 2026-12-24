@@ -22,12 +22,17 @@
  *   GET  /slash-commands      a person's own commands, as their files say now:
  *                             `{"commands": [{name, description?, text, from}],
  *                             "left_out": [{file, reason}]}`.
+ *   GET  /wrap-preview/<seq>  what a wrap of that line's result has the server
+ *                             read again (#1035), `{"tokens"}`; 404 when no
+ *                             wrap of it would be taken.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
- *                             {path, check, reason}}`, nothing logged.
+ *                             {path, check, reason}}`, nothing logged. A word
+ *                             of the ask that ends in `.png` and names no file
+ *                             is in its answer, `"no_such_file": [<word>]`.
  *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
  *                             `{"ok": true, "models": [{"id", "context", "session"}]}`, or `{"ok": false, "error"}`. 404 where
  *                             the session keeps the model it started with.
@@ -57,7 +62,7 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
-import type { Ack, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
+import type { Ack, AsksFirst, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
 import type { Model, Models } from './shell.ts';
 
@@ -87,6 +92,19 @@ const FIRST_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 /** How long the browser retries a stream before the transport asks why (finding 4). */
 const SLOW_MS = 10_000;
+
+/** What stands beside the tag of an `asks-first` ({@link AsksFirst}), as `stands_in_the_way` of `diet/src/drive/serve.rs` writes it. */
+interface Asked {
+  readonly by_command?: readonly string[];
+  readonly left?: Extract<AsksFirst, { readonly left: unknown }>['left'];
+  readonly all_stay?: string;
+  readonly more?: number;
+}
+
+function asksFirst({ by_command: byCommand, left, all_stay: allStay, more = 0 }: Asked): AsksFirst | undefined {
+  if (byCommand) return { byCommand, more };
+  return left && { left, more, ...(allStay !== undefined ? { allStay } : {}) };
+}
 
 /** Why a closed stream is closed, from the status its resume was answered with. */
 export function whyClosed(status: number | undefined): string {
@@ -148,11 +166,11 @@ export class HttpTransport implements DriveTransport {
   }
 
   /** A tool call's file by its digest: unchecked bytes, or why there are none. */
-  readonly file = async (sha256: string): Promise<FileAnswer> => {
+  readonly file = async (sha256: string, signal?: AbortSignal): Promise<FileAnswer> => {
     if (!/^[0-9a-f]{64}$/.test(sha256)) return { kind: 'not-found' };
     let reply: Response;
     try {
-      reply = await this.#web.fetch(`${this.#base}files/${sha256}`);
+      reply = await this.#web.fetch(`${this.#base}files/${sha256}`, signal ? { signal } : undefined);
     } catch {
       return { kind: 'unreachable', why: whyClosed(undefined) };
     }
@@ -186,18 +204,29 @@ export class HttpTransport implements DriveTransport {
     }
   };
 
+  /** What a wrap of the result of the line CALL has the server read again, in tokens (`GET /wrap-preview/<seq>`). */
+  readonly wrapPreview = async (call: number): Promise<number | undefined> => {
+    try {
+      const said = (await (await this.#web.fetch(`${this.#base}wrap-preview/${call}`)).json()) as { readonly tokens?: unknown };
+      return typeof said.tokens === 'number' ? said.tokens : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** The operator's PNG, sent ahead of the ask that names it (`POST /files`). */
-  async upload(bytes: Uint8Array): Promise<Uploaded> {
+  async upload(bytes: Uint8Array, signal?: AbortSignal): Promise<Uploaded> {
     let reply: Response;
     try {
-      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer> });
+      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer>, ...(signal ? { signal } : {}) });
     } catch {
       return { ok: false, refused: 'unreachable' };
     }
     if (reply.status === 400 || reply.status === 415) return { ok: false, refused: 'not-a-png' };
     if (reply.status === 413) return { ok: false, refused: 'too-large' };
-    if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
-    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
+    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown; readonly check?: unknown };
+    // The drive could not keep it, and says why.
+    if (!reply.ok) return { ok: false, refused: typeof said.check === 'string' ? said.check : `http-${reply.status}` };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
   }
 
@@ -240,13 +269,15 @@ export class HttpTransport implements DriveTransport {
     }
     const plain = this.#body(command);
     if (typeof plain['refused'] === 'string') return { ok: false, refused: plain['refused'] };
-    // What the drive answered rides back only for the operator's gestures (#1021): a fork's seq, a keep's or a pin's entry,
+    // What the drive answered rides back for the operator's gestures (#1021), and for an ask (below): a fork's seq, a keep's or a pin's entry,
     // and an accepted suggestion's fork (#1031).
     if (command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry') return (await this.#post(plain, 'commands', true)).ack;
     const gap = extras?.idle_gap;
-    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain);
+    // An ask's answer may say that a word of it names no picture.
+    const answered = command.kind === 'ask';
+    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain, 'commands', answered);
     // An ask whose attachment the drive refused is refused for that, gap or none: it does not go again.
-    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain)).ack : first.ack;
+    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain, 'commands', answered)).ack : first.ack;
   }
 
   /** One post, and what it came to: its status (0 when nothing answered), and the ack. */
@@ -265,12 +296,13 @@ export class HttpTransport implements DriveTransport {
       return { status: reply.status, ack: answer ? { ok: true, answer } : { ok: true } };
     }
     if (reply.status === 409) {
-      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown; readonly entry?: unknown };
+      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown; readonly entry?: unknown } & Asked;
       const refused = typeof said.refused === 'string' ? said.refused : 'refused';
-      return { status: 409, ack: typeof said.entry === 'string' ? { ok: false, refused, entry: said.entry } : { ok: false, refused } };
+      const asks = refused === 'asks-first' ? asksFirst(said) : undefined;
+      return { status: 409, ack: { ok: false, refused, ...(typeof said.entry === 'string' ? { entry: said.entry } : {}), ...(asks ? { asks } : {}) } };
     }
     if (reply.status === 400) {
-      // An attachment the drive would not take (#372): an upload it never had, or a named path it refused -- by its check.
+      // An attachment the drive would not take (#372): a digest it has no picture under, or a named path it refused -- by its check.
       const said = (await reply.json().catch(() => ({}))) as { readonly unattachable?: { readonly check?: unknown } };
       const check = said.unattachable?.check;
       if (typeof check === 'string') return { status: 400, ack: { ok: false, refused: check }, unattachable: true };
@@ -349,6 +381,10 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'steer', text: command.text, ...(command.files ? { files: command.files } : {}) };
       case 'take-back':
         return { kind: 'take-back', steer: command.steer };
+      case 'shell':
+        return { kind: 'shell', command: command.command };
+      case 'stop-shell':
+        return { kind: 'stop-shell', shell: command.shell };
       case 'suggestion':
         return { kind: 'suggestion', shadow: command.shadow, answer: command.answer };
       case 'wrap':
@@ -358,8 +394,12 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'correction', refused: command.refused, answer: command.answer };
       case 'retire-entry':
         return { kind: 'retire-entry', id: command.id };
+      case 'undo':
+        return { kind: 'undo', turn: command.turn, ...(command.files !== undefined ? { files: command.files } : {}) };
       case 'change-model':
         return { kind: 'change-model', model: command.model };
+      case 'change-effort':
+        return { kind: 'change-effort', ...(command.effort !== undefined ? { effort: command.effort } : {}) };
     }
   }
 

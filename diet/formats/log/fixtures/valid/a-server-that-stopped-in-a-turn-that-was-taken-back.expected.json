@@ -1,0 +1,267 @@
+{
+  "events": [
+    {
+      "compaction_persists": true,
+      "head": [
+        {
+          "content": "you are the trunk",
+          "role": "system"
+        }
+      ],
+      "kind": "session.start",
+      "mcp_results": "/sessions/one/files",
+      "mcp_servers": [
+        {
+          "name": "notes",
+          "program": "notes-mcp",
+          "program_version": "1.2.3",
+          "titles": [
+            "Find a note",
+            "add"
+          ],
+          "tools": [
+            "mcp__notes__find",
+            "mcp__notes__add"
+          ],
+          "tools_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "tools_tokens": 412
+        }
+      ],
+      "model": "a-model",
+      "notes_in_the_ask": true,
+      "opened": 1790000000000,
+      "seq": 0,
+      "t": 0,
+      "tools": [
+        "bash",
+        "mcp__notes__find",
+        "mcp__notes__add"
+      ],
+      "version": 60
+    },
+    {
+      "kind": "ask",
+      "seq": 1,
+      "t": 5,
+      "text": "Write down that we need milk.",
+      "turn": 1
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 2,
+      "t": 10,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 3,
+      "t": 15,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 3,
+      "seq": 4,
+      "t": 20,
+      "tool_call": {
+        "arguments": "{}",
+        "id": "call-3",
+        "index": 0,
+        "name": "mcp__notes__add"
+      }
+    },
+    {
+      "finish_reason": "tool_calls",
+      "kind": "response",
+      "seq": 5,
+      "t": 25,
+      "text": "",
+      "to_request": 3
+    },
+    {
+      "exit": 3,
+      "kind": "mcp.ended",
+      "said": "The disk is full.",
+      "seq": 6,
+      "server": "notes",
+      "t": 30
+    },
+    {
+      "arguments": "{}",
+      "id": "call-3",
+      "kind": "tool_call",
+      "name": "mcp__notes__add",
+      "outcome": "ran",
+      "request": 3,
+      "seq": 7,
+      "shown": "(the MCP server `notes` stopped before it answered this call. What the call was to do may be done, or a part of it.)\n",
+      "t": 35,
+      "turn": 1
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 8,
+      "t": 40,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 8,
+      "seq": 9,
+      "t": 45,
+      "text": "The server has stopped."
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 10,
+      "t": 50,
+      "text": "The server has stopped.",
+      "to_request": 8
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 11,
+      "t": 55,
+      "turn": 1
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 12,
+      "t": 60,
+      "to": "awaiting"
+    },
+    {
+      "changes": [
+        {
+          "added": 1,
+          "by_command": true,
+          "path": "notes.txt",
+          "removed": 0
+        }
+      ],
+      "kind": "files.changed",
+      "seq": 13,
+      "t": 65,
+      "turn": 1
+    },
+    {
+      "because": "asks-first",
+      "command": "undo",
+      "during": "awaiting",
+      "kind": "refused",
+      "seq": 14,
+      "t": 70
+    },
+    {
+      "back": [
+        "notes.txt"
+      ],
+      "from": 1,
+      "kept_in": "~/sessions/undone-1790000000000-1",
+      "kind": "turn.undone",
+      "seq": 15,
+      "stays": [
+        6
+      ],
+      "t": 75,
+      "turn": 1
+    },
+    {
+      "kind": "ask",
+      "seq": 16,
+      "t": 80,
+      "text": "What did I write down?",
+      "turn": 1
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 17,
+      "t": 85,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 18,
+      "t": 90,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 18,
+      "seq": 19,
+      "t": 95,
+      "tool_call": {
+        "arguments": "{}",
+        "id": "call-18",
+        "index": 0,
+        "name": "mcp__notes__find"
+      }
+    },
+    {
+      "finish_reason": "tool_calls",
+      "kind": "response",
+      "seq": 20,
+      "t": 100,
+      "text": "",
+      "to_request": 18
+    },
+    {
+      "arguments": "{}",
+      "id": "call-18",
+      "kind": "tool_call",
+      "name": "mcp__notes__find",
+      "outcome": "refused",
+      "reason": "server_gone",
+      "request": 18,
+      "seq": 21,
+      "shown": "(the drive did not run this call: the MCP server that has this tool is gone.)\n",
+      "t": 105,
+      "turn": 1
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 22,
+      "t": 110,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 22,
+      "seq": 23,
+      "t": 115,
+      "text": "I cannot read your notes."
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 24,
+      "t": 120,
+      "text": "I cannot read your notes.",
+      "to_request": 22
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 25,
+      "t": 125,
+      "turn": 1
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 26,
+      "t": 130,
+      "to": "awaiting"
+    }
+  ],
+  "torn": 0
+}

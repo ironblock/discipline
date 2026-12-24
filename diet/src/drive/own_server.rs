@@ -21,7 +21,7 @@ use crate::client::stream::{HttpStream, RetryPolicy};
 use crate::client::transport::{Endpoint, TransportFailure, printable};
 use crate::drive::session::Refusal;
 use crate::formats::log;
-use crate::formats::record::{Regime, Weights};
+use crate::formats::record::{Budget, ReasoningControl, Regime, Weights};
 
 /// What stands where a regimen's path does when `serve` runs under the one
 /// built into this binary, and what its refusals call it.
@@ -63,12 +63,28 @@ pub fn undeclared(offers: Option<u64>) -> (u64, &'static str) {
     }
 }
 
-/// The start line's word for [`undeclared`], in the shape of
-/// [`super::served::in_force`]'s: what is in force, who gave it, and what the
-/// server offers. None where the server's own window is taken whole.
+/// Who gave a window that a session goes on with from an earlier one
+/// (`serve --resume`): that session.
+pub const RESUMED: &str = "resumed";
+
+/// [`undeclared`], in a session that goes on with a conversation that `had` a
+/// window: that one, where it is the larger, up to what the server `offers`.
+/// The conversation may be longer than the default, and the question before a
+/// rebuild would not fit in that.
 #[must_use]
-pub fn undeclared_lever(offers: Option<u64>) -> Option<String> {
-    let (tokens, by) = undeclared(offers);
+pub fn undeclared_after(had: Option<u64>, offers: Option<u64>) -> (u64, &'static str) {
+    let new = undeclared(offers);
+    had.map(|had| offers.map_or(had, |offers| had.min(offers)))
+        .filter(|had| *had > new.0)
+        .map_or(new, |had| (had, RESUMED))
+}
+
+/// The start line's word for the window that [`undeclared`] or
+/// [`undeclared_after`] gave, where the server `offers` one, or none, in the
+/// shape of [`super::served::in_force`]'s: what is in force, who gave it, and
+/// what the server offers. None where the server's own window is taken whole.
+#[must_use]
+pub fn undeclared_lever((tokens, by): (u64, &'static str), offers: Option<u64>) -> Option<String> {
     let served = offers.map_or_else(
         || "served:none".to_owned(),
         |tokens| format!("reported:{tokens}"),
@@ -149,6 +165,34 @@ pub fn naming(mut regime: Regime, registry: &str, model: &str) -> Regime {
     regime
 }
 
+/// `regime` as the record of the log `lines` states it: each model that the
+/// session asked ([`naming`]), and on the operator's own server the level of
+/// effort that it began with, whoever named it. It is what was asked for: no
+/// server says whether it obeyed. A later change is a `prefix.changed` row.
+#[must_use]
+pub fn as_asked(regime: Regime, registry: &str, lines: &[log::Line]) -> Regime {
+    let mut regime = naming(regime, registry, &models_asked(lines));
+    let level = lines.first().and_then(|line| match &line.event {
+        log::Event::SessionStart {
+            template_kwargs: Some(kwargs),
+            ..
+        } => kwargs.reasoning_effort.clone(),
+        _ => None,
+    });
+    for substrate in &mut regime.substrates {
+        let own = super::registry::identity(registry, &substrate.id)
+            .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"));
+        if let Some(level) = level.as_ref().filter(|_| own) {
+            let named = substrate.reasoning_control.take();
+            substrate.reasoning_control = Some(ReasoningControl {
+                effort: level.clone(),
+                budget_tokens: named.map_or(Budget::Uncapped, |named| named.budget_tokens),
+            });
+        }
+    }
+    regime
+}
+
 /// The models that the session of the log `lines` asked, each once and in the
 /// order it first asked them (#1182). A record's rows name the substrate that
 /// answered and no model, and a session's substrate is one, so its entry names
@@ -193,18 +237,27 @@ pub struct Own {
     /// The context window that the operator declared, and by what: no model is
     /// asked in a larger one.
     declared: Option<(u64, &'static str)>,
+    /// The window that the conversation had in an earlier session, when this
+    /// one goes on from that ([`undeclared_after`]).
+    had: Option<u64>,
     /// The models of the server's last list that held any.
     known: Arc<Mutex<Vec<Model>>>,
 }
 
 impl Own {
     /// What a session asks its server about its models through: the session's
-    /// own `transport`, and the context window that the operator `declared`.
+    /// own `transport`, the context window that the operator `declared`, and
+    /// the one that the conversation `had` before.
     #[must_use]
-    pub fn new(transport: HttpStream, declared: Option<(u64, &'static str)>) -> Self {
+    pub fn new(
+        transport: HttpStream,
+        declared: Option<(u64, &'static str)>,
+        had: Option<u64>,
+    ) -> Self {
         Self {
             transport,
             declared,
+            had,
             known: Arc::default(),
         }
     }
@@ -229,7 +282,7 @@ impl Own {
 
     /// The context window to ask `model` in, in tokens, and who gives it: the
     /// server's for it (`reported`), held to the operator's own bound, or to
-    /// the default one ([`undeclared`]). `None` when the server gives none. Its last list stands where it answers with
+    /// the default one ([`undeclared_after`]). `None` when the server gives none. Its last list stands where it answers with
     /// none now: a request that failed once does not change what it holds. Where
     /// it never listed any, the operator's word for the name is taken: a server
     /// that answers chat requests need not list its models.
@@ -248,7 +301,7 @@ impl Own {
             return Ok(None);
         };
         Ok(match self.declared {
-            None => Some(undeclared(Some(tokens))),
+            None => Some(undeclared_after(self.had, Some(tokens))),
             declared => super::served::in_force(declared, Some((tokens, "reported"))).0,
         })
     }
@@ -595,7 +648,10 @@ mod tests {
     /// that is not the server's, and what the server offers beside it.
     #[test]
     fn a_session_takes_what_the_server_offers_up_to_the_default() {
-        let said = |offers| (undeclared(offers), undeclared_lever(offers));
+        let said = |offers| {
+            let window = undeclared(offers);
+            (window, undeclared_lever(window, offers))
+        };
         assert_eq!(said(Some(65_536)), ((65_536, "reported"), None));
         assert_eq!(said(Some(131_072)), ((131_072, "reported"), None));
         assert_eq!(
@@ -614,6 +670,30 @@ mod tests {
         );
     }
 
+    /// A session that goes on with an earlier one takes the window of that
+    /// one, where it is more than a new session takes, and never more than the
+    /// server offers.
+    #[test]
+    fn a_session_that_goes_on_takes_the_larger_of_the_earlier_window_and_its_own() {
+        let said = |had, offers| undeclared_after(Some(had), offers);
+        assert_eq!(said(1_048_576, Some(1_048_576)), (1_048_576, "resumed"));
+        assert_eq!(said(1_048_576, Some(262_144)), (262_144, "resumed"));
+        assert_eq!(said(200_000, None), (200_000, "resumed"));
+        for (had, offers) in [
+            (1_048_576, Some(65_536)),
+            (32_768, Some(262_144)),
+            (131_072, Some(262_144)),
+            (100_000, None),
+        ] {
+            assert_eq!(said(had, offers), undeclared(offers), "{had}");
+        }
+        assert_eq!(undeclared_after(None, Some(262_144)), (131_072, "default"));
+        assert_eq!(
+            undeclared_lever((262_144, RESUMED), Some(1_048_576)).as_deref(),
+            Some("none:in_force:262144:resumed;reported:1048576")
+        );
+    }
+
     /// The window for a model that the operator picks (#1182): the one that the
     /// server reports, held to the operator's own bound, or to the default one.
     /// None where the list gives none, or where there never was a list. A name
@@ -626,7 +706,7 @@ mod tests {
         let own = |acts: Vec<Act>, declared| {
             let stub = Stub::serving(acts).expect("loopback");
             let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
-            (Own::new(HttpStream::new(endpoint), declared), stub)
+            (Own::new(HttpStream::new(endpoint), declared, None), stub)
         };
         let said = |act: Act, declared, model: &str| {
             let (own, _stub) = own(vec![act], declared);
@@ -664,6 +744,39 @@ mod tests {
             assert_eq!(own.window("larg"), Err(Refusal::NoSuchModel));
             assert_eq!(own.window("small"), Ok(Some((8_192, "reported"))));
         }
+    }
+
+    /// A record on the operator's own server states the level of effort that its
+    /// session began with, whether a flag or the regimen named it, and leaves a
+    /// registered substrate's as its regimen has it.
+    #[test]
+    fn a_record_states_the_effort_that_was_asked_for() {
+        let log = |level: &str| {
+            let start = format!(
+                "{{\"head\":[],\"kind\":\"session.start\",\"model\":\"a\",\"opened\":1,\"seq\":0,\
+                 \"t\":0{level},\"version\":{}}}",
+                log::VERSION
+            );
+            vec![log::line(&start).expect("a line")]
+        };
+        let low = log(",\"template_kwargs\":{\"reasoning_effort\":\"low\"}");
+        let read = regimen::parse(&regimen_where(true)).expect("the built-in regimen parses");
+        let own = crate::drive::regimen::regime_registered(&read, REGISTRY).expect("registered");
+        let stated = |regime: &Regime, lines: &[log::Line]| {
+            let regime = as_asked(regime.clone(), REGISTRY, lines);
+            regime.substrates[0].reasoning_control.clone()
+        };
+        let control = |effort: &str, budget_tokens| {
+            Some(ReasoningControl {
+                effort: effort.to_owned(),
+                budget_tokens,
+            })
+        };
+        assert_eq!(stated(&own, &log("")), None);
+        assert_eq!(stated(&own, &low), control("low", Budget::Uncapped));
+        let mut registered = own.clone();
+        registered.substrates[0].id = "canned-scenario".to_owned();
+        assert_eq!(stated(&registered, &low), None);
     }
 
     /// A record names each model that the session asked, in order: not one it
@@ -733,11 +846,8 @@ mod tests {
             kind(Act::Answer("<html></html>".to_owned())),
             NoList::NotAModelServer
         );
-        // A port nothing listens on: bound, then let go.
-        let gone = Stub::serving(Vec::new()).expect("loopback");
-        let url = gone.url();
-        drop(gone.received());
-        let endpoint = Endpoint::parse(&url).expect("an endpoint");
+        // Nobody is ever given this port, so nobody answers there.
+        let endpoint = Endpoint::parse("http://127.0.0.1:9/v1").expect("an endpoint");
         let (kind, why) = models(&HttpStream::new(endpoint)).expect_err("no server");
         assert_eq!(kind, NoList::Unreachable, "{why}");
         assert!(why.contains("did not answer"), "{why}");

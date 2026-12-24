@@ -45,6 +45,7 @@ describe('the command a box names', () => {
     expect(named('/review src/a.rs  "error handling"\n')).toEqual(['review', 'src/a.rs  "error handling"']);
     expect(named('/team/review\nthe last commit')).toEqual(['team/review', 'the last commit']);
     expect(named('/refill')).toEqual(['refill', '']);
+    expect(named('/pin Use pnpm.\nNever npm.')).toEqual(['pin', 'Use pnpm.\nNever npm.']);
   });
 
   it('is the longest name that the text begins with, as a file’s name may hold a space', () => {
@@ -62,9 +63,9 @@ describe('the command a box names', () => {
 describe('the list of commands', () => {
   const names = (typed: string, commands: readonly SlashCommand[]) => foundCommands({ commands, left_out: [] }, typed).choices.map(({ name }) => name);
 
-  it('holds the person’s own and the one that is built in, those that begin as typed first', () => {
+  it('holds the person’s own and those that are built in, the ones that begin as typed first', () => {
     const commands = [own('changelog'), own('commit'), own('team/commit')];
-    expect(names('', commands)).toEqual(['/changelog', '/commit', '/team/commit', '/refill']);
+    expect(names('', commands)).toEqual(['/changelog', '/commit', '/team/commit', '/pin', '/undo', '/refill']);
     expect(names('co', commands)).toEqual(['/commit', '/team/commit', '/changelog']);
     expect(names('re', [own('review')])).toEqual(['/review', '/refill']);
     // One that is typed in full comes first, whatever begins with it.
@@ -76,13 +77,13 @@ describe('the list of commands', () => {
 
   it('says what each is for, and which are the project’s', () => {
     const { choices } = foundCommands({ commands: [own('review', { description: 'Review the diff', from: 'project' }), own('ship', { from: 'project' }), own('note')], left_out: [] }, '');
-    expect(choices.slice(0, -1)).toEqual([{ name: '/review', about: 'from the project · Review the diff' }, { name: '/ship', about: 'from the project' }, { name: '/note' }]);
+    expect(choices.slice(0, -3)).toEqual([{ name: '/review', about: 'from the project · Review the diff' }, { name: '/ship', about: 'from the project' }, { name: '/note' }]);
   });
 
   it('says which files are left out: one that did not read, and one under a name that is built in', () => {
-    const found = foundCommands({ commands: [own('refill', { from: 'project' })], left_out: [{ file: '.opencode/commands/x.md', reason: 'it is longer than 64 KB' }] }, '');
-    expect(found.choices).toHaveLength(1);
-    expect(found.beside).toEqual(['.opencode/commands/x.md is left out: it is longer than 64 KB', 'a file for /refill is left out: that command is built in']);
+    const found = foundCommands({ commands: [own('refill', { from: 'project' }), own('pin')], left_out: [{ file: '.opencode/commands/x.md', reason: 'it is longer than 64 KB' }] }, '');
+    expect(found.choices).toHaveLength(3);
+    expect(found.beside).toEqual(['.opencode/commands/x.md is left out: it is longer than 64 KB', 'a file for /refill is left out: that command is built in', 'a file for /pin is left out: that command is built in']);
     const many = Array.from({ length: 9 }, (_, n) => ({ file: `${n}.md`, reason: 'it is not text' }));
     expect(foundCommands({ commands: [], left_out: many }, '').beside).toEqual([...many.slice(0, 5).map(({ file }) => `${file} is left out: it is not text`), 'and 4 more are left out']);
   });

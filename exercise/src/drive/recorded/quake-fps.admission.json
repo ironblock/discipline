@@ -1,0 +1,79 @@
+{
+  "recording": "exercise/src/drive/recorded/quake-fps.json",
+  "recording_sha256": "a9098210a55b1490119436b43264ca877902313899ee6561bb387300e45fdcf2",
+  "table": {
+    "id": "620d3f1ad0b5",
+    "patterns": {
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-patterns.tsv",
+      "sha256": "938e6be7675e09e848d780415303face2dd31a8ef8564d3cacc39536fbe13179"
+    },
+    "exceptions": {
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-exceptions.tsv",
+      "sha256": "eb2b4db286f89fc8552151b74a9ff9122d196ee968ab326f5a17831a9c9f08fa"
+    },
+    "hashes": {
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-hashes.txt",
+      "sha256": "3d0d8da5e532e11723bf71a5c218812fce29fd6322c126f11386683a5b58bdb3"
+    }
+  },
+  "taken_from": {
+    "patterns": {
+      "path": "scripts/hygiene-patterns.tsv",
+      "sha256": "938e6be7675e09e848d780415303face2dd31a8ef8564d3cacc39536fbe13179"
+    },
+    "exceptions": {
+      "path": "scripts/hygiene-exceptions.tsv",
+      "sha256": "eb2b4db286f89fc8552151b74a9ff9122d196ee968ab326f5a17831a9c9f08fa"
+    },
+    "hashes": {
+      "path": "scripts/hygiene-hashes.txt",
+      "sha256": "3d0d8da5e532e11723bf71a5c218812fce29fd6322c126f11386683a5b58bdb3"
+    }
+  },
+  "cites": "the snapshot (table): the rule this recording was admitted under. At admission it was the live genesis table (taken_from), byte for byte; the live table may move on, and this recording stays under its snapshot until it is admitted again.",
+  "scrub": "Scrubbed: the folders of the run (now /work and /tmp/session), and the ids of its programs, its browser and its background jobs (now counted from 1).",
+  "files": [
+    {
+      "sha256": "0a37282f24999b2766d0b765fef38dd3e91a1c1aea1bf0fde8be358178e9e230",
+      "path": "files/0a37282f24999b2766d0b765fef38dd3e91a1c1aea1bf0fde8be358178e9e230",
+      "media_type": "image/webp",
+      "bytes": 52410,
+      "scrub": "undeclared"
+    },
+    {
+      "sha256": "14067060907ac8d111f4e31bb3eee3421fb098b991176aac703d9a596be99d51",
+      "path": "files/14067060907ac8d111f4e31bb3eee3421fb098b991176aac703d9a596be99d51",
+      "media_type": "text/plain",
+      "bytes": 56243,
+      "scrub": "unpublished"
+    },
+    {
+      "sha256": "21a1a7b4f60e8f95f9d5ef026f38d39c09b9b86823d3f1d47eb559e0975a3664",
+      "path": "files/21a1a7b4f60e8f95f9d5ef026f38d39c09b9b86823d3f1d47eb559e0975a3664",
+      "media_type": "image/webp",
+      "bytes": 90240,
+      "scrub": "undeclared"
+    },
+    {
+      "sha256": "8cdf2b21c0e1b8f7bcc1fac521e4d145bb022f02d21ea14f873325c3ab57f9f2",
+      "path": "files/8cdf2b21c0e1b8f7bcc1fac521e4d145bb022f02d21ea14f873325c3ab57f9f2",
+      "media_type": "image/webp",
+      "bytes": 19198,
+      "scrub": "undeclared"
+    },
+    {
+      "sha256": "b827a0af8544f75e33e04d203aeb58a4f47e787ab08154fb794bf6229caca6b1",
+      "path": "files/b827a0af8544f75e33e04d203aeb58a4f47e787ab08154fb794bf6229caca6b1",
+      "media_type": "image/webp",
+      "bytes": 15766,
+      "scrub": "undeclared"
+    },
+    {
+      "sha256": "ed41e7a290cfd667277d36bd5e24fc1eae858728d26fba3626f53d579447d644",
+      "path": "files/ed41e7a290cfd667277d36bd5e24fc1eae858728d26fba3626f53d579447d644",
+      "media_type": "image/webp",
+      "bytes": 12186,
+      "scrub": "undeclared"
+    }
+  ]
+}

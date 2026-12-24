@@ -4,14 +4,14 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import { driveBase } from './drive/base.ts';
 import { credentialedWeb, shellCredential } from './drive/credential.ts';
-import { nativeShell } from './drive/shell.ts';
+import type { Recording } from './drive/recorded.ts';
+import type { SessionName } from './drive/sessions.ts';
+import { nativeShell, toSessions } from './drive/shell.ts';
 import { shellPage } from './drive/shellPage.ts';
 import type { ShellPage } from './drive/shellPage.ts';
-import { SESSIONS } from './drive/sessions.ts';
-import type { SessionName } from './drive/sessions.ts';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
-import { PREFS } from './ui/prefs.ts';
+import { visitOf } from './ui/prefs.ts';
 import { Preferred } from './ui/Prefs.tsx';
 import { ShellPages } from './ui/ShellPages.tsx';
 import { Titlebar, titlebarInset } from './ui/titlebar.ts';
@@ -28,8 +28,7 @@ const session = params.get('session');
 // built by `build:drive`), or by Vite's dev server through its proxy (`DIET_DRIVE`). `<meta name="diet-drive">`
 // (Tauri's, or anyone serving the page apart from serve) or `?drive=<url>` names another drive (#716).
 const { drive, base } = driveBase(document, window.location.search);
-const recording = session !== null && Object.hasOwn(SESSIONS, session) ? (session as SessionName) : undefined;
-const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, params.get(name)]));
+const overrides = visitOf(params);
 
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
@@ -48,6 +47,12 @@ function mountShellPage(page: ShellPage): void {
   );
 }
 
+/** The session to replay by NAME, if there is one. The recordings are three quarters of the app, and are loaded only here. */
+async function recordingOf(name: string): Promise<Recording | undefined> {
+  const { SESSIONS } = await import('./drive/sessions.ts');
+  return Object.hasOwn(SESSIONS, name) ? SESSIONS[name as SessionName] : undefined;
+}
+
 const shell = shellPage(window.location.search);
 if (shell) mountShellPage(shell);
 else await mount();
@@ -57,15 +62,25 @@ async function mount(): Promise<void> {
   // The native shell holds the drive's credential and hands it over here, never in a URL (#719, `drive/credential.ts`);
   // in a browser there is none, and Vite's proxy presents it. A shell that will not hand it over is said so (the app audit).
   const credential = drive ? await shellCredential() : {};
-  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false });
+  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false, earlier: false });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
+  let recording: Recording | undefined;
+  try {
+    recording = session === null ? undefined : await recordingOf(session);
+  } catch (err) {
+    root!.setAttribute('data-failed', '');
+    root!.textContent = `could not load the recording ${session}: ${(err as Error).message}`;
+    return;
+  }
 
+  const onSessions = toSessions(window.location.search);
   createRoot(root!).render(
     <StrictMode>
       <Preferred overrides={overrides}>
         {/* The macOS shell's overlay title bar: the traffic lights' edge it measured (`?titlebar=`); none in a browser. */}
         <Titlebar.Provider value={titlebarInset(window.location.search)}>
-          <App speed={speed} drive={drive} base={base} {...(web ? { web } : {})} {...(recording ? { recording } : {})} />
+          {/* A shell that holds the credential keeps the session, and the one that it goes on from. */}
+          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(onSessions ? { onSessions } : {})} {...(recording ? { recording } : {})} />
         </Titlebar.Provider>
       </Preferred>
     </StrictMode>,

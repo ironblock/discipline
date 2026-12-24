@@ -19,6 +19,8 @@
 //!   (`truncation.ts` 198-204), its third line naming the session's read
 //!   tool, or -- with `bash` alone -- reading the file through it. A notice
 //!   longer than the output it replaces is not used (`truncation.ts` 209-211).
+//!   Where the file holds the beginning alone, it says so, and how much was
+//!   printed: the others' files have no limit.
 
 /// Whether and how a tool output is capped on arrival.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,15 +64,73 @@ pub enum Kept<'a> {
         /// The session's read tool, by name, when it offers one.
         read_tool: Option<&'a str>,
     },
-    /// Saved nowhere: the session keeps no recording.
+    /// Its beginning alone saved at this absolute path: it was too long for a
+    /// file ([`crate::formats::log::OUTPUT_FILE_MOST`]).
+    Beginning {
+        /// The file's absolute path.
+        path: &'a str,
+        /// How many bytes of the output the file holds.
+        holds: u64,
+        /// How many bytes were printed.
+        printed: u64,
+    },
+    /// Saved nowhere: the session keeps no recording, or the call was stopped,
+    /// or it does not have all of its output.
     Nowhere,
+    /// Saved nowhere either, and the call may have done more than show it: a
+    /// tool of an MCP server gave it, which may have written something.
+    NotToBeMadeAgain,
+}
+
+/// `bytes` in the unit in which a person reads them: `256 MB`, `3.1 GB`.
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];
+    let Some((of, unit)) = UNITS.into_iter().find(|(of, _)| bytes >= *of) else {
+        return format!("{bytes} bytes");
+    };
+    let tenths = bytes.saturating_mul(10) / of;
+    match tenths % 10 {
+        0 => format!("{} {unit}", tenths / 10),
+        tenth => format!("{}.{tenth} {unit}", tenths / 10),
+    }
+}
+
+/// The line that stands in a saved output where the rest of a stream is
+/// missing: it has `printed` bytes, and the first `holds` of them are there.
+#[must_use]
+pub fn missing(printed: u64, holds: u64) -> String {
+    format!(
+        "\n... [The rest is missing: {} were printed here, and only the first {} are kept.] ...\n",
+        size(printed),
+        size(holds)
+    )
+}
+
+/// The line that stands in a file in the place of `bytes` of a stream that
+/// could not be kept.
+#[must_use]
+pub fn left_out(bytes: u64) -> String {
+    let missing = size(bytes);
+    format!("\n... [{missing} are missing here, because there was no room to keep them.] ...\n")
 }
 
 /// How the cap's notice opens.
 const NOTICE_OPENS: &str = "Tool output was too large and has been truncated.\n";
 
+/// What stands before the path of the file that holds the whole output.
+const NOTICE_SAVED: &str = "The full output has been saved to: ";
+
 /// How the cap's notice ends: the head follows it.
 const NOTICE_ENDS: &str = "Truncated part of the output:\n";
+
+/// Where the whole of a capped output is, by the notice before what is `shown`
+/// of it; `None` for one that is whole itself, or was saved nowhere.
+#[must_use]
+pub fn saved_at(shown: &str) -> Option<&str> {
+    let saved = shown.strip_prefix(NOTICE_OPENS)?.lines().next()?;
+    saved.strip_prefix(NOTICE_SAVED)
+}
 
 /// `shown` from the head of the output [`capped`] cut on (#1149): the
 /// notice taken off a capped output, any other as it is.
@@ -91,7 +151,7 @@ fn notice(kept: Kept<'_>) -> String {
             path,
             read_tool: Some(tool),
         } => (
-            format!("The full output has been saved to: {path}"),
+            format!("{NOTICE_SAVED}{path}"),
             format!(
                 "To read the complete output, use the {tool} tool with the absolute file path above."
             ),
@@ -100,9 +160,23 @@ fn notice(kept: Kept<'_>) -> String {
             path,
             read_tool: None,
         } => (
-            format!("The full output has been saved to: {path}"),
+            format!("{NOTICE_SAVED}{path}"),
             "To read the complete output, read the file at the absolute path above with the bash \
              tool (for example sed -n, grep or tail)."
+                .to_owned(),
+        ),
+        Kept::Beginning {
+            path,
+            holds,
+            printed,
+        } => (
+            format!(
+                "The command printed {}. Only the beginning of that, {}, has been saved to: {path}",
+                size(printed),
+                size(holds)
+            ),
+            "To read a part of the file, use the bash tool with the absolute path above (for \
+             example sed -n, grep or head)."
                 .to_owned(),
         ),
         Kept::Nowhere => (
@@ -110,6 +184,10 @@ fn notice(kept: Kept<'_>) -> String {
             "To see more of it, run the command again with a narrower output (for example \
              sed -n, grep, head or tail)."
                 .to_owned(),
+        ),
+        Kept::NotToBeMadeAgain => (
+            "The full output was not saved.".to_owned(),
+            "The call was made, and making it again may do again what it did.".to_owned(),
         ),
     };
     format!(
@@ -247,6 +325,56 @@ mod tests {
                 .split_inclusive('\n')
                 .skip(92)
                 .collect::<String>()
+        );
+    }
+
+    /// Where the file holds the beginning alone, the notice says so, and how
+    /// much was printed. It does not call the file the full output.
+    #[test]
+    fn a_file_that_holds_the_beginning_alone_is_not_called_the_full_output() {
+        let kept = Kept::Beginning {
+            path: "/r/files/abc",
+            holds: 256 << 20,
+            printed: (3 << 30) + (100 << 20),
+        };
+        let shown = capped(&numbered(5000), OutputCap::DEFAULT, kept);
+        assert!(
+            shown.contains(
+                "The command printed 3 GB. Only the beginning of that, 256 MB, has been saved to: \
+                 /r/files/abc\n"
+            ),
+            "{}",
+            &shown[..400]
+        );
+        assert!(!shown.contains("full output") && !shown.contains("complete output"));
+        assert!(shown.contains("bash tool"));
+        assert!(from_the_head(&shown).starts_with("line 1\n"));
+    }
+
+    #[test]
+    fn a_size_is_in_the_unit_that_a_person_reads() {
+        let sizes = [
+            0,
+            1023,
+            1024,
+            1536,
+            (1 << 20) - 1,
+            256 << 20,
+            1 << 30,
+            3_400_000_000,
+        ];
+        assert_eq!(
+            sizes.map(size),
+            [
+                "0 bytes",
+                "1023 bytes",
+                "1 KB",
+                "1.5 KB",
+                "1023.9 KB",
+                "256 MB",
+                "1 GB",
+                "3.1 GB"
+            ]
         );
     }
 

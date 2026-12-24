@@ -33,12 +33,14 @@ const EARLY_MS = 400;
  * reads. FIND answers what is like the word until its signal says that nobody waits, or nothing where there is no list to
  * offer; without FIND there is none.
  */
-export function useCompletion({ input, find, take, send }: {
+export function useCompletion({ input, find, take, send, enterTakes }: {
   readonly input: RefObject<HTMLTextAreaElement | null>;
   readonly find: ((word: Word, signal: AbortSignal) => Promise<Found | undefined>) | undefined;
   readonly take: (choice: Choice, word: Word) => void;
   /** What Enter does with no list open. */
   readonly send: () => void;
+  /** Whether Enter takes the marked choice, as Tab does. If not, it closes the list and does what it does without one. */
+  readonly enterTakes: boolean;
 }) {
   const [listing, setListing] = useState<Listing | undefined>();
   const choices = listing?.found?.choices ?? NONE;
@@ -119,7 +121,7 @@ export function useCompletion({ input, find, take, send }: {
     /** Whether the key E was the list's. */
     key: (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
       if (!listing || composes(e.nativeEvent)) return false;
-      const takes = sends(e) || (e.key === 'Tab' && !e.shiftKey);
+      const takes = (enterTakes && sends(e)) || (e.key === 'Tab' && !e.shiftKey);
       const moves = (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
       if (e.key === 'Escape') shut();
       else if (takes && listing.found?.like !== listing.typed) {
@@ -136,7 +138,7 @@ export function useCompletion({ input, find, take, send }: {
           return now && { ...now, active: count === 0 ? 0 : (now.active + by + count) % count };
         });
       } else {
-        if (takes) shut();
+        if (takes || sends(e)) shut();
         return false;
       }
       e.preventDefault();

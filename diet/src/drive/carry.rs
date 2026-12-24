@@ -8,7 +8,12 @@
 //! native refill's restored files, a phase's rules and a background list
 //! cross as they were sent, and no archive and no other recording file
 //! crosses at all.
+//!
+//! What stood beside that trunk is read off the lines before the meditation,
+//! as it is for a session that goes on from another's end ([`super::resume`],
+//! #1209).
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::formats::log::{self, CarriedFrom, Event};
@@ -41,6 +46,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
     let text =
         String::from_utf8(bytes.clone()).map_err(|_| format!("{} is not UTF-8", log.display()))?;
     let lines = lines_for(&text, at).map_err(|why| format!("{}: {why}", log.display()))?;
+    let lines = log::holding(&lines).into_owned();
     let kept_trunk = |line: &log::Line| match &line.event {
         Event::Meditation {
             trunk_sha256: Some(trunk),
@@ -87,7 +93,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         }
         String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))
     };
-    let trunk = crate::client::shape::messages_of_json(&kept(&trunk_sha256)?)
+    let mut trunk = crate::client::shape::messages_of_json(&kept(&trunk_sha256)?)
         .map_err(|why| format!("the carried trunk: {why}"))?;
     let object = object_sha256.as_deref().map(kept).transpose()?;
     let source: Vec<String> = restored
@@ -108,10 +114,23 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
             .map_err(|why| format!("{}: {why}", log.display()))?,
         None => None,
     };
-    let (riding, riding_files, riding_prompt, riding_steps) = ride.map_or_else(
+    let followed = ride
+        .as_ref()
+        .map(|ride| (ride.joined.clone(), ride.answered));
+    let (mut riding, riding_files, riding_prompt, riding_steps) = ride.map_or_else(
         || (Vec::new(), Vec::new(), None, 0),
         |ride| (ride.messages, ride.files, ride.prompt, ride.steps),
     );
+    // The tools of the recording's own MCP servers were in it (#1184), and
+    // the session that resumes the turn has others, or none.
+    let their_tools = match lines.first().map(|line| &line.event) {
+        Some(Event::SessionStart {
+            mcp_servers: Some(servers),
+            ..
+        }) => super::mcp_servers::tokens_of(servers),
+        _ => 0,
+    };
+    let riding_prompt = riding_prompt.map(|prompt| prompt.saturating_sub(their_tools));
     // Where the carried log's commands ran (#1151's re-review): its last
     // `tool_call` up to the meditation, as that line names it.
     let recorded_cwd = lines
@@ -122,7 +141,32 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
             _ => None,
         })
         .last();
-    let calls = carried_calls(&lines, seq, (&trunk, &riding));
+    // What stood beside the trunk (#1209). What comes back leaves the trunk, and
+    // what the operator had cleared does too.
+    let before = &lines[..lines.partition_point(|line| line.seq < seq)];
+    let as_kept = trunk.clone();
+    let ride = followed.map(|(joined, followed)| (&mut riding, joined, followed));
+    let (beside, returned) = super::resume::carried(before, recording, &mut trunk, ride);
+    let variant_sha256 = (trunk != as_kept).then(|| {
+        let sent = crate::client::shape::messages_json(&trunk);
+        crate::digest::sha256_hex(sent.as_bytes())
+    });
+    // A refill from working memory alone lists nothing that was said before it.
+    let alone = lines.iter().any(|line| {
+        let left_out = matches!(
+            line.event,
+            Event::Meditation {
+                earlier_left_out: Some(true),
+                ..
+            }
+        );
+        line.seq == seq && left_out
+    });
+    let beside = super::resume::Beside {
+        said: if alone { Vec::new() } else { beside.said },
+        calls: carried_calls(&lines, seq, (&trunk, &riding)),
+        ..beside
+    };
     Ok(Carry {
         trunk,
         object,
@@ -132,8 +176,9 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
             trunk_sha256,
             object_sha256,
             worktree: worktree_sha256.map(|sha256| (sha256, log::WorktreeFrom::Meditation)),
-            variant_sha256: None,
+            variant_sha256,
             rerooted: None,
+            beside_sha256: None,
         },
         source: (!source.is_empty()).then_some(source),
         phase: carried_phase(&lines, seq),
@@ -142,7 +187,9 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         riding_prompt,
         riding_steps,
         recorded_cwd,
-        calls,
+        beside,
+        returned,
+        worktree_at_start: super::resume::worktree_at_start(&lines, recording),
     })
 }
 
@@ -153,7 +200,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
 /// showed its model, with the user's wrap of it, kept
 /// when a message of `sent` -- the trunk, and what rides after it -- shows
 /// it. What the carried session's shown rule pairs those messages with.
-fn carried_calls(
+pub(super) fn carried_calls(
     lines: &[log::Line],
     seq: u64,
     (trunk, riding): (
@@ -250,7 +297,22 @@ pub fn lines_for(text: &str, at: Option<u64>) -> Result<Vec<log::Line>, String> 
                 .map(|line| (i, line))
         })
         .collect();
-    let lines: Vec<log::Line> = read.iter().map(|(_, line)| line.clone()).collect();
+    let mut lines: Vec<log::Line> = read.iter().map(|(_, line)| line.clone()).collect();
+    let mut places: Vec<usize> = read.iter().map(|(place, _)| *place).collect();
+    // The last refill is of no turn that was taken back since (#1180). One that
+    // is named is taken from the log as it was then.
+    let held = match log::holding(&lines) {
+        Cow::Owned(held) if at.is_none() => Some(held),
+        _ => None,
+    };
+    if let Some(held) = held {
+        let holds = |seq: u64| held.binary_search_by_key(&seq, |line| line.seq).is_ok();
+        places = (0..lines.len())
+            .filter(|at| holds(lines[*at].seq))
+            .map(|at| places[at])
+            .collect();
+        lines = held;
+    }
     let seam = match at {
         Some(at) => lines.iter().position(|line| line.seq == at),
         None => lines.iter().rposition(|line| {
@@ -272,7 +334,7 @@ pub fn lines_for(text: &str, at: Option<u64>) -> Result<Vec<log::Line>, String> 
         .flatten()
         .max()
         .map_or(seam, |end| end);
-    log::parse(&raw[..=read[end].0].concat()).map_err(|why| why.to_string())
+    log::parse(&raw[..=places[end]].concat()).map_err(|why| why.to_string())
 }
 
 /// The phase a carried session is in after the meditation at `seq` (#1071):
@@ -310,7 +372,8 @@ pub fn carried_phase(lines: &[log::Line], seq: u64) -> Option<String> {
 /// message's content, reasoning, notes and call arguments, and so of what
 /// rode after it (#1151) -- and the working
 /// object's dump, so the native summary and the interview notes alike name
-/// the worktree the session runs in. No other byte changes. A root followed
+/// the worktree the session runs in, and what its first message tells of the
+/// operator's own commands. No other byte changes. A root followed
 /// by a character a name goes on with (a letter, a digit, `_`, `-`) is another
 /// path and is left. Reasoning a server signed is left too: it goes back
 /// byte for byte or not at all. Given any root, `carried_from` names how many
@@ -361,15 +424,19 @@ pub fn reroot(carry: &mut Carry, roots: &[(String, String)]) -> u64 {
     if let Some(object) = carry.object.as_mut() {
         swap(object);
     }
-    // Not text the model is sent: rerooted alike, counted apart.
-    if let Some(cwd) = carry.recorded_cwd.as_mut() {
+    carry.beside.notices.iter_mut().for_each(&mut swap);
+    // Not text the model is sent, or a second copy of what the trunk holds:
+    // rerooted alike, counted apart.
+    let said = carry.beside.said.iter_mut().map(|(_, text)| text);
+    let returned = carry.returned.iter_mut().map(|back| &mut back.text);
+    for text in said.chain(returned).chain(carry.recorded_cwd.as_mut()) {
         for (from, to) in &roots {
-            *cwd = rooted_at(cwd, from, to).0;
+            *text = rooted_at(text, from, to).0;
         }
     }
     // The carried calls' texts as the messages they pair with now read
     // (#1149), not counted: no message carries them.
-    for call in &mut carry.calls {
+    for call in &mut carry.beside.calls {
         for text in [&mut call.shown, &mut call.arguments, &mut call.file]
             .into_iter()
             .chain(call.span.as_mut())
@@ -520,24 +587,35 @@ pub fn digests(worktree: &Path) -> Result<std::collections::BTreeMap<String, Str
     Ok(files)
 }
 
-/// A refill's changed-files line (N5) for `worktree`, counted from `before`,
-/// its [`digests`] when the session started; `None` when nothing changed or
-/// the worktree cannot be read. A file that left the listing and is still on
-/// disk became ignored, and is not named as deleted.
+/// A refill's changed-files lines (N5) for `worktree`: what changed since
+/// `started`, its [`digests`] when the session started, and what had changed by
+/// then since `earlier`, the same of when the conversation began, for a session
+/// that goes on from another's end. Each is `None` when nothing changed, and
+/// both when the worktree cannot be read. A file that left the listing and is
+/// still on disk became ignored, and is not named as deleted.
 #[must_use]
-pub fn changed_line(
+pub fn changed_lines(
     worktree: &Path,
-    before: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    let after = digests(worktree).ok()?;
-    let before = before
-        .iter()
-        .filter(|(path, _)| {
-            after.contains_key(*path) || worktree.join(path).symlink_metadata().is_err()
-        })
-        .map(|(path, stands)| (path.clone(), stands.clone()))
-        .collect();
-    crate::meditation::changed::line(&before, &after)
+    started: &std::collections::BTreeMap<String, String>,
+    earlier: Option<&std::collections::BTreeMap<String, String>>,
+) -> (Option<String>, Option<String>) {
+    use crate::meditation::changed::{EARLIER, SENTENCE, line};
+    let Ok(now) = digests(worktree) else {
+        return (None, None);
+    };
+    let still = |files: &std::collections::BTreeMap<String, String>| {
+        let named = files.iter().filter(|(path, _)| {
+            now.contains_key(*path) || worktree.join(path).symlink_metadata().is_err()
+        });
+        named
+            .map(|(path, stands)| (path.clone(), stands.clone()))
+            .collect()
+    };
+    let started = still(started);
+    (
+        line(SENTENCE, &started, &now),
+        earlier.and_then(|earlier| line(EARLIER, &still(earlier), &started)),
+    )
 }
 
 /// The worktree snapshot `manifest_sha256` names, restored into `into` from
@@ -590,6 +668,7 @@ pub fn restore(manifest_sha256: &str, recording: &Path, into: &Path) -> Result<u
 mod tests {
     use super::*;
     use crate::client::shape::{Message, Role};
+    use crate::drive::resume::Beside;
 
     /// A log whose meditation kept `trunk` and named `restored`, its kept
     /// files beside it, in a directory of its own.
@@ -678,12 +757,12 @@ mod tests {
         write("dist/out.js", "built again\n");
         write("npm-debug.log", "noise\n");
         assert_eq!(
-            changed_line(&tree, &before).as_deref(),
+            changed_lines(&tree, &before, None).0.as_deref(),
             Some("You changed these files since the session started: app.py.")
         );
         write(".gitignore", "dist/\n*.log\nnotes.md\n");
         assert_eq!(
-            changed_line(&tree, &before).as_deref(),
+            changed_lines(&tree, &before, None).0.as_deref(),
             Some("You changed these files since the session started: .gitignore, app.py.")
         );
         let _ = std::fs::remove_dir_all(&tree);
@@ -714,25 +793,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #1149: a rerooted carry's calls read as the messages they pair with
-    /// now read, and no replacement is counted for them, since no message
-    /// carries them.
-    #[test]
-    fn a_rerooted_carry_rewrites_the_calls_it_carried() {
-        let old = "/tmp/diet-scenario-worktree-1";
-        let new = "/tmp/diet-scenario-worktree-2";
-        let mut carry = Carry {
-            trunk: vec![Message::new(Role::System, "the head")],
-            object: None,
+    /// A carry of `after`, behind a head, and of `object`, made by hand.
+    fn carrying(after: Vec<Message>, object: Option<String>) -> Carry {
+        Carry {
+            trunk: [vec![Message::new(Role::System, "the head")], after].concat(),
             from: log::CarriedFrom {
                 log_sha256: "a".repeat(64),
                 meditation_seq: 1,
                 trunk_sha256: "b".repeat(64),
-                object_sha256: None,
+                object_sha256: object.as_ref().map(|_| "c".repeat(64)),
                 worktree: None,
                 variant_sha256: None,
                 rerooted: None,
+                beside_sha256: None,
             },
+            object,
             source: None,
             phase: None,
             riding: Vec::new(),
@@ -740,20 +815,46 @@ mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: vec![
-                Showing::of(
-                    "c2",
-                    1,
-                    ("read", &format!("{{\"path\":\"{old}/h1/main.ts\"}}")),
-                    &format!("// {old}/h1/main.ts\n"),
-                    &str::to_owned,
-                )
-                .expect("a read"),
-            ],
+            beside: Beside::default(),
+            returned: Vec::new(),
+            worktree_at_start: None,
+        }
+    }
+
+    /// #1149: a rerooted carry's calls read as the messages they pair with
+    /// now read, and no replacement is counted for them, since no message
+    /// carries them. Nor is one for what the operator had said (#1209), which
+    /// the trunk holds already.
+    #[test]
+    fn a_rerooted_carry_rewrites_the_calls_it_carried() {
+        let old = "/tmp/diet-scenario-worktree-1";
+        let new = "/tmp/diet-scenario-worktree-2";
+        let mut carry = Carry {
+            beside: Beside {
+                calls: vec![
+                    Showing::of(
+                        "c2",
+                        1,
+                        ("read", &format!("{{\"path\":\"{old}/h1/main.ts\"}}")),
+                        &format!("// {old}/h1/main.ts\n"),
+                        &str::to_owned,
+                    )
+                    .expect("a read"),
+                ],
+                said: vec![(0, format!("look in {old}"))],
+                ..Beside::default()
+            },
+            returned: vec![crate::drive::resume::Returned {
+                text: format!("and in {old}/h2"),
+                files: Vec::new(),
+            }],
+            ..carrying(Vec::new(), None)
         };
         let replaced = reroot(&mut carry, &[(old.to_owned(), new.to_owned())]);
         assert_eq!(replaced, 0, "no message carries a call");
-        let call = &carry.calls[0];
+        assert_eq!(carry.beside.said[0].1, format!("look in {new}"));
+        assert_eq!(carry.returned[0].text, format!("and in {new}/h2"));
+        let call = &carry.beside.calls[0];
         assert!(
             [&call.file, &call.arguments, &call.shown]
                 .iter()
@@ -791,30 +892,11 @@ mod tests {
         signed.reasoning_signature = Some("sig".to_owned());
         let dump = format!("{{\"facts\":[\"the stub is {old}/t1/main.ts\"]}}");
         let mut carry = Carry {
-            trunk: vec![
-                Message::new(Role::System, "the head"),
-                summary,
-                answer,
-                signed,
-            ],
-            object: Some(dump),
-            from: log::CarriedFrom {
-                log_sha256: "a".repeat(64),
-                meditation_seq: 1,
-                trunk_sha256: "b".repeat(64),
-                object_sha256: Some("c".repeat(64)),
-                worktree: None,
-                variant_sha256: None,
-                rerooted: None,
+            beside: Beside {
+                notices: vec![format!("It printed {old}/t3.")],
+                ..Beside::default()
             },
-            source: None,
-            phase: None,
-            riding: Vec::new(),
-            riding_files: Vec::new(),
-            riding_prompt: None,
-            riding_steps: 0,
-            recorded_cwd: None,
-            calls: Vec::new(),
+            ..carrying(vec![summary, answer, signed], Some(dump))
         };
         let roots = [
             (format!("/private{old}"), format!("/private{new}")),
@@ -823,7 +905,8 @@ mod tests {
         let replaced = reroot(&mut carry, &roots);
         let sent = crate::client::shape::messages_json(&carry.trunk);
         let object = carry.object.clone().expect("the object");
-        assert_eq!(replaced, 6, "{sent}\n{object}");
+        assert_eq!(replaced, 7, "{sent}\n{object}");
+        assert_eq!(carry.beside.notices, [format!("It printed {new}/t3.")]);
         assert!(
             sent.contains(&format!("/private{new}/t2")),
             "the resolved form, rerooted to its own: {sent}"
@@ -849,7 +932,7 @@ mod tests {
         assert_eq!(
             carry.from.rerooted,
             Some(Box::new(log::Rerooted {
-                replaced: 6,
+                replaced: 7,
                 trunk_sha256: crate::digest::sha256_hex(sent.as_bytes()),
                 object_sha256: Some(crate::digest::sha256_hex(object.as_bytes())),
             }))

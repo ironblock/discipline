@@ -66,6 +66,12 @@ export interface Call {
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 const whole = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 
+/** Where a search looks, unless that is the whole project folder: its PATH as the call gives it. */
+function inside(path: unknown): string {
+  const where = text(path) ?? '.';
+  return where === '.' ? '' : ` in ${where}`;
+}
+
 /** Which lines of a file a `read` asked for: `offset` is the first, 1-based, and `limit` how many. */
 function span(args: Readonly<Record<string, unknown>>): string {
   const from = whole(args['offset']);
@@ -98,11 +104,11 @@ const TOOLS: Readonly<Record<string, (args: Readonly<Record<string, unknown>>) =
     const pattern = text(args['pattern']);
     if (pattern === undefined) return undefined;
     const glob = text(args['glob']);
-    return { label: 'grep', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+    return { label: 'grep', prompt: '', text: `${pattern}${inside(args['path'])}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
   },
   glob: (args) => {
     const pattern = text(args['pattern']);
-    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern}${inside(args['path'])}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
   },
 };
 
@@ -120,6 +126,8 @@ export const callOutcomeOf = registry<ToolOutcome>({
   cancelled: { label: 'cancelled', level: 'quiet' },
   // An old session's log says nothing of its end: the program stopped first.
   cut: { label: 'the session stopped', level: 'quiet' },
+  // The answer that made it hit its output cap, and the drive runs no call of such an answer (#431).
+  capped: { label: 'cut off at max tokens', level: 'warn' },
   // A result over the cap (#94): a file too large to carry is this outcome too, its sibling (#372 5983588781).
   output_too_large: { label: 'output too large', level: 'warn' },
 });
@@ -128,6 +136,7 @@ export const callOutcomeOf = registry<ToolOutcome>({
 export const callRefusalOf = registry<ToolRefusal>({
   not_allowed: { label: 'not on the allowlist', level: 'warn' },
   max_steps: { label: 'past the step limit', level: 'warn' },
+  server_gone: { label: 'its MCP server is gone', level: 'warn' },
   unparsable: { label: 'arguments unparsable', level: 'warn' },
   unknown_tool: { label: 'no such tool', level: 'warn' },
   denylist: { label: 'on the denylist', level: 'warn' },
@@ -258,7 +267,7 @@ export const failOf = registry<FailReason>({
 export const refusalOf = registry<Refusal>({
   busy: { label: 'not taken: something is still running', level: 'warn' },
   ended: { label: 'not taken: the session has ended', level: 'quiet' },
-  'nothing-to-meditate': { label: 'nothing to refill yet: no turn has settled, or working memory holds nothing', level: 'quiet' },
+  'nothing-to-meditate': { label: 'nothing to refill yet: no turn has settled, or working memory holds nothing. When the server refuses every message, start a new session', level: 'quiet' },
   'nothing-to-cancel': { label: 'nothing is running', level: 'quiet' },
   'off-script': { label: 'the canned script expects something else next', level: 'quiet' },
   recording: { label: 'a recording: it plays, and takes no commands', level: 'quiet' },
@@ -268,10 +277,20 @@ export const refusalOf = registry<Refusal>({
   'meditation-not-built': { label: 'not taken: the drive cannot refill yet', level: 'quiet' },
   stale: { label: 'not taken: that turn or prompt is over', level: 'quiet' },
   unreachable: { label: 'not taken: the drive cannot be reached', level: 'bad' },
-  // An attachment's (`POST /files`), and an ask naming one the drive was never sent.
+  // An attachment's (`POST /files`), and an ask naming one that the drive does not have.
   'not-a-png': { label: 'not attached: the file is not a PNG', level: 'warn' },
   'too-large': { label: 'not attached: the file is over the drive\'s size cap', level: 'warn' },
   'not-uploaded': { label: 'not taken: an attachment never reached the drive', level: 'bad' },
+  'upload-late': { label: 'not attached: the drive did not answer within a minute. Attach the picture again', level: 'warn' },
+  // A file that a message names by its path, which ends in `.png`.
+  'not-png': { label: 'not taken: a file that the message names is no PNG picture. Save it as one, or write its name without .png', level: 'warn' },
+  unreadable: { label: 'not taken: a picture that the message names cannot be read. Attach the picture itself, or write its name without .png', level: 'warn' },
+  secret: { label: 'not taken: a picture that the message names is where this session must not read. Attach the picture itself if the model may see it', level: 'warn' },
+  'outside-read-scope': { label: 'not taken: a picture that the message names is outside the folders that this session may read. Attach the picture itself', level: 'warn' },
+  'no-read-scope': { label: 'not taken: this session may read no picture by its path. Attach the picture itself', level: 'warn' },
+  // The drive keeps each picture beside the log.
+  'copy-conflict': { label: 'not taken: another file stands in the place of this picture in the session’s record. Start a new session, or go on without the picture', level: 'bad' },
+  'copy-failed': { label: 'not taken: the picture could not be saved in the session’s record. Look whether the disk is full, and try again', level: 'bad' },
   // A tangent's (#608).
   'tangent-open': { label: 'not taken: a tangent is open -- end it first', level: 'warn' },
   'no-tangent': { label: 'not taken: no tangent is open', level: 'quiet' },
@@ -281,7 +300,9 @@ export const refusalOf = registry<Refusal>({
   'unknown-entry': { label: 'not taken: working memory has no such entry', level: 'warn' },
   'not-live': { label: 'not taken: that entry is no longer live', level: 'quiet' },
   'no-proposal': { label: 'not taken: no phase proposal waits on a ruling', level: 'quiet' },
-  'nothing-running': { label: 'not taken: no command is running to move', level: 'quiet' },
+  'nothing-running': { label: 'not taken: no such command is running', level: 'quiet' },
+  // A command of the person's own.
+  'no-commands': { label: 'not taken: this session has no project folder, so it runs no commands', level: 'quiet' },
   // The reconcile gate's (#150, #698).
   'meditation-held': { label: 'not taken: the meditation is held until your changes are addressed -- edit, flag, refill again, or refill anyway', level: 'warn' },
   'nothing-held': { label: 'not taken: no meditation is held', level: 'quiet' },
@@ -313,6 +334,12 @@ export const refusalOf = registry<Refusal>({
   'model-fixed': { label: 'not taken: this session keeps the model it started with', level: 'quiet' },
   'no-such-model': { label: 'not taken: the server no longer lists that model', level: 'warn' },
   'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
+  // A change of effort (#1182).
+  'effort-fixed': { label: 'not taken: this session keeps the effort it started with', level: 'quiet' },
+  // An undo (#1180).
+  'nothing-to-undo': { label: 'not taken: there is no turn of this session to take back', level: 'quiet' },
+  'asks-first': { label: 'not taken yet: the drive asks first what is to become of the files', level: 'quiet' },
+  'not-rebuilt': { label: 'not taken: the session’s log does not say how the conversation stood before that turn', level: 'warn' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
   'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },

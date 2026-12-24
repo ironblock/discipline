@@ -26,6 +26,17 @@
   outline: none;
 }
 
+/* A command for the shell, and not a message: in the shell's own letters, and the box in the tool's colour. */
+.ex-composer[data-shell] {
+  --light-colour: var(--ink-tool);
+  --light: var(--light-panel-live);
+}
+
+.ex-composer[data-shell] .ex-composer__input {
+  font: var(--size-tool) / 1.5 var(--font-tool);
+  color: var(--ink-tool);
+}
+
 .ex-composer__input::placeholder {
   color: var(--ink-faint);
 }
@@ -172,6 +183,16 @@
 
 .ex-composer__file {
   position: relative;
+}
+
+/* A picture that came back by name alone, since its file is gone. */
+.ex-composer__unshown {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--warn);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  overflow-wrap: anywhere;
 }
 
 .ex-composer__file img {

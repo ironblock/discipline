@@ -43,7 +43,9 @@ vocabulary! {
 
 /// A call the model made, as an assistant message carries it back to the
 /// server: `OpenAI`'s `tool_calls` entry (#29 Q9), its id, its function's
-/// name and the arguments text exactly as they streamed.
+/// name and the arguments text exactly as they streamed. Where that text is
+/// no JSON object, a request carries what can be read of it
+/// ([`super::arguments`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     /// The call's id, as the server streamed it.
@@ -105,7 +107,7 @@ pub struct Message {
 /// One image a message carries, as the wire sends it: its media type and
 /// its bytes in standard base64, padded (RFC 4648 section 4). Built only by
 /// [`attach`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Image {
     media_type: String,
     base64: String,
@@ -154,6 +156,15 @@ impl Image {
         }
     }
 
+    /// What tells it from another image while this program runs.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// The `data:` URI the wire carries it as:
     /// `data:<media_type>;base64,<bytes>`.
     #[must_use]
@@ -171,6 +182,12 @@ impl Image {
     #[must_use]
     pub fn base64(&self) -> &str {
         &self.base64
+    }
+
+    /// Its bytes: the ones that were attached, or that these were scaled down to.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        crate::drive::serve::unbase64(&self.base64)
     }
 
     /// Its width and height in pixels, when its header was read.
@@ -596,8 +613,10 @@ pub struct Dialect {
     pub cached_tokens: Option<String>,
     /// Where the server reports why it stopped.
     pub finish_reason: Option<String>,
-    /// Where the server puts the reasoning it did, separately from the
-    /// answer.
+    /// The fields in which the server puts the reasoning it did, separately
+    /// from the answer: of the `message` of a whole reply, and of the `delta`
+    /// of each streamed piece. The first that says anything is read
+    /// ([`Self::reasoning_in`]). Empty where nobody declared one.
     ///
     /// DECLARED like every other path here, and it earns the declaration
     /// twice over. A client that guessed and found nothing cannot tell "the
@@ -606,14 +625,24 @@ pub struct Dialect {
     /// whether template kwargs are reaching the template. Guessing the path
     /// would make the control pass by construction on any server whose field
     /// this client cannot find.
-    pub reasoning: Option<String>,
+    pub reasoning: &'static [&'static str],
     /// Where the server reports what it measured of the request: llama.cpp's
     /// `timings` object (#117 R3, D1), read with its own keys and digits.
     pub timings: Option<String>,
 }
 
+/// The field that most servers of this surface put reasoning in. An earlier
+/// answer's goes back in it to every registered server: vLLM takes it there,
+/// and sends its own in [`REASONING`] (#510).
+pub const REASONING_CONTENT: &str = "reasoning_content";
+
+/// vLLM's.
+const REASONING: &str = "reasoning";
+
 impl Dialect {
-    /// The OpenAI-compatible surface as vLLM and `SGLang` serve it.
+    /// The OpenAI-compatible surface as a server that nobody registered
+    /// serves it: which of the two fields it puts reasoning in is not known,
+    /// so both are looked in. One that sends both says the same in each.
     ///
     /// **Unverified against a live server.** These paths are read from the
     /// published shape of the surface, not measured; the data seat owns
@@ -629,7 +658,7 @@ impl Dialect {
             prompt_tokens: Some("usage.prompt_tokens".to_owned()),
             cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning_content".to_owned()),
+            reasoning: &[REASONING_CONTENT, REASONING],
             // Not a key the published surface sends.
             timings: None,
         }
@@ -655,7 +684,7 @@ impl Dialect {
             // reused from the slot, in every capture and in the Q10 rows.
             cached_tokens: Some("timings.cache_n".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning_content".to_owned()),
+            reasoning: &[REASONING_CONTENT],
             // C5 carries it, as the stream's last chunk does.
             timings: Some("timings".to_owned()),
         }
@@ -693,20 +722,54 @@ impl Dialect {
             prompt_tokens: Some("usage.prompt_tokens".to_owned()),
             cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning".to_owned()),
+            reasoning: &[REASONING],
             timings: None,
         }
     }
 
+    /// `SGLang`'s OpenAI-compatible chat endpoint (#510).
+    ///
+    /// **Read from `SGLang`'s source at `5169df70f`, not from a reply:** the
+    /// reasoning in `reasoning_content`, whole (`ChatMessage`,
+    /// `python/sglang/srt/entrypoints/openai/protocol.py`) and streamed
+    /// (`StreamDelta`, `sse_utils.py` beside it), no `timings`, and
+    /// `usage`'s `prompt_tokens_details.cached_tokens` only from a server
+    /// started with `--enable-cache-report`.
+    #[must_use]
+    pub fn sglang() -> Self {
+        Self {
+            name: "sglang".to_owned(),
+            reasoning: &[REASONING_CONTENT],
+            ..Self::openai_compatible()
+        }
+    }
+
+    /// The reasoning in `message`, a whole reply's or a streamed piece's
+    /// `delta`, and which of `fields` holds it: the first that says anything,
+    /// else one that is there and says nothing.
+    #[must_use]
+    pub fn reasoning_in<'a>(
+        fields: &[&'static str],
+        message: &'a serde_json::Value,
+    ) -> Option<(&'static str, &'a str)> {
+        let mut held = fields
+            .iter()
+            .filter_map(|field| Some((*field, message.get(field)?.as_str()?)))
+            .peekable();
+        let first = held.peek().copied();
+        held.find(|(_, said)| !said.is_empty()).or(first)
+    }
+
     /// The dialect a registry entry names by `dialect`: `llama.cpp`,
-    /// `tabbyapi`, `vllm`, `openai-compatible` or `anthropic-messages`.
-    /// `None` for any other name.
+    /// `tabbyapi`, `vllm`, `sglang`, `openai-compatible` or
+    /// `anthropic-messages`. `None` for any other name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::llama_cpp(),
             Self::tabbyapi(),
             Self::vllm(),
+            Self::sglang(),
             Self::openai_compatible(),
             Self::anthropic_messages(),
         ]
@@ -725,7 +788,7 @@ impl Dialect {
             prompt_tokens: None,
             cached_tokens: None,
             finish_reason: None,
-            reasoning: None,
+            reasoning: &[],
             timings: None,
         }
     }
@@ -827,6 +890,34 @@ pub struct RequestShape {
     /// to say to the template is a request this program changed for no
     /// reason, and every drive in this crate makes one.
     pub template_kwargs: BTreeMap<String, crate::formats::record::json::Value>,
+}
+
+/// The template variable that holds how much the model is asked to think.
+pub const EFFORT: &str = "reasoning_effort";
+
+impl RequestShape {
+    /// The level of effort that the request asks for: none leaves it to the
+    /// server.
+    #[must_use]
+    pub fn effort(&self) -> Option<&str> {
+        match self.template_kwargs.get(EFFORT) {
+            Some(crate::formats::record::json::Value::String(level)) => Some(level),
+            _ => None,
+        }
+    }
+
+    /// The same request at `level`.
+    pub fn at_effort(&mut self, level: Option<&str>) {
+        match level {
+            Some(level) => {
+                let level = crate::formats::record::json::Value::String(level.to_owned());
+                self.template_kwargs.insert(EFFORT.to_owned(), level);
+            }
+            None => {
+                self.template_kwargs.remove(EFFORT);
+            }
+        }
+    }
 }
 
 // `RequestShape::prefix()` USED TO BE HERE, and #79 removed it. It rendered

@@ -6,9 +6,10 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
-import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
+import { diffLines, linesSaid, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
+import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
 import { usePromptOf } from './Approval.tsx';
 import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
@@ -47,6 +48,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
   const outcome = node.outcome !== undefined ? callOutcomeOf(node.outcome) : undefined;
   const refused = node.outcome === 'refused';
   const policyFailed = node.outcome === 'command_failed';
+  const capped = node.outcome === 'capped';
   const script = call.text.split('\n');
   const output = node.output ?? '';
   // An `edit` is drawn as the lines it changed and a `write` as the file it made (FileWork.tsx); both read their arguments, not their result.
@@ -81,7 +83,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           <span aria-hidden="true">
             <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
           </span>
-          <span className="ex-diff__said">{`${changed.added} lines added, ${changed.removed} lines taken out`}</span>
+          <span className="ex-diff__said">{linesSaid(changed.added, changed.removed)}</span>
           {edit?.replaceAll ? ' · every occurrence' : ''}
         </span>
       ) : null}
@@ -93,6 +95,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       ) : null}
     </span>
   ) : undefined;
+  const begun = hadBegun(node);
   const exit = node.exit !== undefined && {
     value: <span className={node.exit === 0 && !policyFailed ? 'ex-exit ex-exit--ok' : 'ex-exit ex-exit--bad'}>exit {node.exit}</span>,
     title: 'the exit status',
@@ -106,7 +109,13 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           {refused && node.refusal !== undefined ? ` · ${callRefusalOf(node.refusal).label}` : ''}
         </span>
       ),
-      title: refused ? 'the drive refused the call: it did not run' : policyFailed ? `it ran, and failed under its policy: ${node.policy ?? 'the log names none'}` : 'what became of the call',
+      title: refused
+        ? 'the drive refused the call: it did not run'
+        : policyFailed
+          ? `it ran, and failed under its policy: ${node.policy ?? 'the log names none'}`
+          : capped
+            ? 'the answer reached the most tokens that it may write, so the drive ran no call of it'
+            : 'what became of the call',
     };
   // An `edit` or `write` whose result is an error: the tool changed nothing, and its error is under the call.
   const failedChip = landed === 'failed' && {
@@ -116,6 +125,16 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       </span>
     ),
     title: `the tool changed nothing: ${edit ? 'the file is as it was' : 'the file was not written'}; its error is under the call`,
+  };
+  // A tool of an MCP server that failed: only what it gave says so (#1184).
+  const wrong = servedBadly(node);
+  const wrongChip = wrong !== undefined && {
+    value: (
+      <span className="ex-call-outcome" data-outcome="failed" data-level="bad">
+        {wrong}
+      </span>
+    ),
+    title: 'the tool of an MCP server; what it said is under the call',
   };
   // What it ran under: the operator's decision and why the gate held it, or the pre-seeded set.
   const approval = node.approval && approvalOf(node.approval.scope);
@@ -157,7 +176,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           }
         : {})}
       live={node.running}
-      alarm={prompt ? 'warn' : refused || policyFailed ? alarmOf(outcome!.level) : landed === 'failed' || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
+      alarm={prompt ? 'warn' : refused || policyFailed || capped ? alarmOf(outcome!.level) : landed === 'failed' || wrong !== undefined || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
       output={
         prompt ? (
           <span className="ex-elapsed" data-level="slow">
@@ -171,10 +190,13 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           'being written'
         ) : node.waiting ? (
           'waiting for the call before it'
-        ) : refused ? (
+        ) : capped && (node.tool === 'write' || node.tool === 'edit') ? (
+          'nothing was written'
+        ) : refused || capped ? (
           'did not run'
         ) : node.outcome === 'cancelled' || node.outcome === 'cut' ? (
-          'cut off before it finished'
+          // In the words of the plain page: what had not begun was not cut off, and the log may leave it open.
+          begun ? 'cut off before it finished' : begun === false ? 'did not run' : 'did not finish'
         ) : landed === 'failed' ? (
           `no change made in ${took(node.ms ?? 0)}`
         ) : landed === 'landed' && write ? (
@@ -185,7 +207,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           `${said} in ${took(node.ms ?? 0)}`
         )
       }
-      stats={[became, failedChip, approved, confined, exit]}
+      stats={[became, failedChip, wrongChip, approved, confined, exit]}
       provenance={node}
       id={node.id}
       actions={
@@ -219,7 +241,8 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}
-      {node.files ? <FileResults files={node.files} /> : null}
+      {node.files ? <FileResults files={node.files} unseen={node.leftOut ? undefined : node.unseen} /> : null}
+      {node.keptInPart ? <p className="ex-pruned">{`it printed ${size(node.keptInPart.printed)} · the file holds the beginning of that, ${size(node.keptInPart.kept)}`}</p> : null}
       {/* What a self-capture call did to working memory (#619): its outcome, and the entries it wrote or why not. */}
       {/* A phase proposal the operator ruled on (#651): how. */}
       {node.ruled ? <p className="ex-ruled">{`ruled · ${node.ruled.choice} → ${node.ruled.to}`}</p> : null}
@@ -236,10 +259,11 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         </p>
       ) : null}
       {node.wrapWaiting ? <p className="ex-pruned">wrapped by you · in its place from the next request</p> : null}
+      {node.leftOut ? <p className="ex-pruned">not in the model's context · the server refused the request that held this output</p> : null}
       {/* A call run in the background (#614): its job, and how the job ended once it has. */}
       {node.background ? (
         <p className="ex-background" data-status={node.background.status} title="run in the background: the turn went on while it ran">
-          {[`background ${node.background.job}`, node.background.status !== undefined ? callOutcomeOf(node.background.status).label : 'running', ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : [])].join(' · ')}
+          {[`background ${node.background.job}`, node.background.status !== undefined ? callOutcomeOf(node.background.status).label : 'running', ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : []), ...(node.background.outgrown ? [`stopped, since it had printed more than ${OUTPUT_LIMIT}`] : [])].join(' · ')}
         </p>
       ) : null}
       {node.capture ? (

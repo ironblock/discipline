@@ -15,6 +15,10 @@ self_capture = "on"
 # Serve keeps working memory for an interview; no ask here is marked
 # scoping, so no fork fires and self-capture alone fills it.
 interview_warrant = ["scoping"]
+# The meditation asks nothing first, and keeps the turn's last step alone.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 max_output_tokens = 512
 
 [sampler]

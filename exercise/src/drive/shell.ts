@@ -4,7 +4,8 @@ import type { Scope } from './ipc.ts';
 /**
  * What the native shell's own pages ask of it (`src-tauri/src/main.rs`), each a command granted to the `main` window
  * alone. A page names no path: the shell opens the system's folder panel, holds the folder that was picked, and decides
- * where it writes. The model server's key goes to the shell and never comes back.
+ * where it writes. The model server's key goes to the shell and never comes back, and nor does the block of the MCP
+ * servers, which may hold keys too.
  */
 
 /** What the setup page opens with. */
@@ -13,8 +14,12 @@ export interface Kept {
   readonly endpoint: string | null;
   readonly model: string | null;
   readonly contextWindow: number | null;
+  /** How much the model is asked to think, in the server's own words; null leaves it to the server. */
+  readonly effort: string | null;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
+  /** The names of the MCP servers that are kept, in the place of their block. */
+  readonly servers: readonly string[];
   /** There is a session, or what its start came to, for Cancel to go back to. */
   readonly back: boolean;
   /** What runs now by settings written by hand, which a start from the page takes the place of. */
@@ -35,6 +40,25 @@ export interface Offered extends Model {
 /** What `diet-drive models` printed: a list, or one sentence that says why there is none. */
 export type Models = { readonly ok: true; readonly models: readonly Offered[] } | { readonly ok: false; readonly error: string; readonly kind: string };
 
+/**
+ * An MCP server as a try of it left it: the tools that it offers, by the names that it gives them for a person, with about
+ * how many tokens they add to every request, or why it did not start, with the last lines that it wrote to its standard error.
+ */
+export type TriedServer = ({ readonly name: string; readonly titles: readonly string[]; readonly tools_tokens: number } | { readonly name: string; readonly failed: string; readonly said?: string }) & {
+  /** Where its block still has a placeholder, which nothing fills in: `env.NAME` for a value of its environment, `args`, `command` or `cwd`. */
+  readonly unfilled?: readonly string[];
+};
+
+/**
+ * What `diet-drive mcp-tools` printed: each server of the block, or one sentence that says why there is none, with
+ * where the text stops being JSON, in UTF-16 units. `late` names the servers that had said nothing when their time was
+ * over. With a context window it says how many tokens of tools that has room for, and a sentence when these are more,
+ * with which no session starts.
+ */
+export type Tried =
+  | { readonly ok: true; readonly servers: readonly TriedServer[]; readonly late?: readonly string[]; readonly room?: number; readonly crowded?: string }
+  | { readonly ok: false; readonly error: string; readonly at?: number };
+
 /** What the setup page's fields hold. */
 export interface Entered {
   readonly endpoint: string;
@@ -43,6 +67,14 @@ export interface Entered {
   readonly model: string;
   /** In tokens, as it was typed; '' leaves it to the session, which then says itself who gave the number. */
   readonly contextWindow: string;
+  /** '' leaves it to the server. */
+  readonly effort: string;
+  /** A block of MCP servers as it was pasted, to be kept beside the others; '' when none was. */
+  readonly servers: string;
+  /** The kept servers that go, by their names. */
+  readonly removed: readonly string[];
+  /** The servers of that block which this session is started without: it would wait for each of them again. */
+  readonly without?: readonly string[];
 }
 
 /** A kept session, as the list shows it. */
@@ -57,6 +89,10 @@ export interface KeptSession {
   readonly turns: number;
   /** The first words of its first ask; null when nothing was asked. */
   readonly ask: string | null;
+  /** When the session began that this one goes on from; null when it goes on from none. */
+  readonly from: number | null;
+  /** Why no session can go on from it, as a sentence; null when one can. */
+  readonly whyNot: string | null;
   /** It is the session that runs now. */
   readonly running: boolean;
 }
@@ -66,18 +102,29 @@ export interface Shell {
   /** The folder picked in the system's panel; null when it was closed. */
   readonly chooseFolder: () => Promise<string | null>;
   readonly listModels: (endpoint: string, key: string | null) => Promise<Models>;
+  /** Start once, for the chosen folder, each server that a start with these would have, and end it: what each offers, beside a window as it was typed. */
+  readonly tryServers: (servers: string, removed: readonly string[], contextWindow: string) => Promise<Tried>;
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
   readonly start: (entered: Entered) => Promise<boolean>;
   readonly openSettings: () => Promise<void>;
   readonly tryAgain: () => Promise<void>;
   /** One page back: from an old session to the list, and else to the session. */
   readonly goBack: () => Promise<void>;
+  /** Show the list of the kept sessions, as the menu does. The page that asks is told nothing of them. */
+  readonly openSessions: () => Promise<void>;
   /** The kept sessions, newest first. */
   readonly sessions: () => Promise<readonly KeptSession[]>;
   /** Open one of them to read, by its `id`. */
   readonly read: (id: string) => Promise<void>;
   /** Open its folder in the Finder. */
   readonly showFolder: (id: string) => Promise<void>;
+  /**
+   * Start a session that goes on from one of them, by its `id`, or, with null, from the old session that the window
+   * shows. False when the person would rather not lose the turn that runs.
+   */
+  readonly goOn: (id: string | null) => Promise<boolean>;
+  /** Open the session that the one on this page goes on from, to read. The page names none. */
+  readonly readEarlier: () => Promise<void>;
   /** The log of the old session that the window shows, and a picture of it by its digest. The page names no session. */
   readonly oldLog: () => Promise<ArrayBuffer>;
   readonly oldFile: (sha256: string) => Promise<ArrayBuffer>;
@@ -94,16 +141,29 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     kept: () => ask('kept_setup'),
     chooseFolder: () => ask('choose_folder'),
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
+    tryServers: (servers, removed, contextWindow) => ask('try_servers', { servers, removed, contextWindow }),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),
     tryAgain: () => ask('try_again'),
     goBack: () => ask('go_back'),
+    openSessions: () => ask('open_sessions'),
     sessions: () => ask('list_sessions'),
     read: (id) => ask('read_session', { id }),
     showFolder: (id) => ask('show_session', { id }),
+    goOn: (id) => ask('go_on', { id }),
+    readEarlier: () => ask('read_earlier'),
     oldLog: () => ask('old_log'),
     oldFile: (sha256) => ask('old_file', { sha256 }),
   };
+}
+
+/**
+ * What opens the list of the kept sessions, for a session's page: the shell says in the page's query that something is
+ * kept (`sessions=yes`). None in a browser, whatever its address says.
+ */
+export function toSessions(search: string, scope: Scope = globalThis as Scope): (() => Promise<void>) | undefined {
+  const kept = new URLSearchParams(search).get('sessions') === 'yes';
+  return kept && asking(scope) ? () => nativeShell(scope).openSessions() : undefined;
 }
 
 /** A failed command's sentence: the shell's own is a string. */

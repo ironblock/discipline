@@ -172,7 +172,7 @@ check_scenarios() {
     name="$(basename "$file" .jsonl)"
     out="${scratch}/${name}"
     code=0
-    "$drive" scenario "$file" --out "$out" > "${scratch}/${name}.json" || code=$?
+    scripts/in-own-temp.sh "$drive" scenario "$file" --out "$out" > "${scratch}/${name}.json" || code=$?
     if [[ "$code" -eq 0 ]]; then
       echo "  scenario ${name}: passed"
     else
@@ -206,7 +206,7 @@ check_scenarios() {
   for tut in "gen.py --selftest" "check.py --selftest" "docs_reads.py --selftest" "command.py --selftest" "make_scenario.py --check" "pass.py --selftest" "run_pass.py --selftest" "falsify.py --selftest" "analyze.py --selftest" "probe_key.py --selftest"; do
     code=0
     # shellcheck disable=SC2086 # the script and its one flag
-    python3 -I diet/scenarios/ast-grep/${tut} || code=$?
+    scripts/in-own-temp.sh python3 -I diet/scenarios/ast-grep/${tut} || code=$?
     if [[ "$code" -ne 0 ]]; then
       echo "verify: diet/scenarios/ast-grep/${tut} failed (exit ${code})" >&2
       rc=1

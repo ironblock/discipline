@@ -27,6 +27,7 @@ import { ToolBlock } from '../ui/ToolCall.tsx';
 import { ClockContext } from '../ui/surface.tsx';
 import { PHASES } from '../App.tsx';
 import { apart, contrast } from './contrast.ts';
+import { Day, muchPrinted } from './day.ts';
 import { UNCLOSED_FENCE, WHAT_MODELS_WRITE } from './markdown.ts';
 import type { Cursor } from '../drive/canned.ts';
 import { MOMENTS, branchAt, sessionAt, trunkNodeAt, variantAt } from './moments.ts';
@@ -92,18 +93,18 @@ export const BlockTones: Story = {
 };
 
 /**
- * The header and footer are quiet, not illegible: on every trunk fill, what
- * went in and came out, and a number, read at WCAG AA for small text
- * (4.5:1), and a unit and the role chip at 3:1.
+ * The header and footer are quiet, not illegible: on every fill, the trunk's
+ * and the lanes', what went in and came out, and a number, read at WCAG AA for
+ * small text (4.5:1), and a unit and the role chip at 3:1.
  * Checked here in the default look, and in bloom in daylight below.
  */
 export const BlockFooterContrast: Story = {
   name: 'Block · footer contrast',
   render: () => (
     <div style={{ display: 'grid', gap: '0.9rem' }}>
-      {TRUNK_TONES.map((tone) => (
-        <Block key={tone} tone={tone} label={tone} input="+1,507 tok in 1.2 s (1,256 t/s pp)" output="+64 tok in 2.6 s (24.2 t/s tg)" stats={[{ value: 'exit 0' }, { value: '64', unit: 'tok' }]} provenance={{ from: [0], needs: [] }}>
-          <p style={{ margin: 0 }}>The {tone} fill.</p>
+      {[...TRUNK_TONES.map((tone) => ({ tone, label: tone })), ...LANES.map((lane) => ({ tone: 'lane' as const, lane, label: lane }))].map((fill) => (
+        <Block key={fill.label} {...fill} input="+1,507 tok in 1.2 s (1,256 t/s pp)" output="+64 tok in 2.6 s (24.2 t/s tg)" stats={[{ value: 'exit 0' }, { value: '64', unit: 'tok' }]} provenance={{ from: [0], needs: [] }}>
+          <p style={{ margin: 0 }}>The {fill.label} fill.</p>
         </Block>
       ))}
     </div>
@@ -115,7 +116,7 @@ export const BlockFooterContrast: Story = {
       [...canvasElement.querySelectorAll(selector)]
         .map((el) => ({ el, ratio: contrast(el) }))
         .filter(({ ratio }) => ratio < floor)
-        .map(({ el, ratio }) => `${el.closest('[data-tone]')?.getAttribute('data-tone') ?? '?'} ${selector} ${ratio.toFixed(2)} < ${floor}`),
+        .map(({ el, ratio }) => `${el.closest('[data-tone]')?.querySelector('.ex-block__label')?.textContent ?? '?'} ${selector} ${ratio.toFixed(2)} < ${floor}`),
     );
     await expect([...new Set(failing)]).toEqual([]);
   },
@@ -636,6 +637,21 @@ export const ToolRunning: Story = {
   },
 };
 
+export const ToolKeptInPart: Story = {
+  name: 'Tool · it printed more than is kept, and one was stopped for it',
+  render: () => (
+    <>
+      {muchPrinted()
+        .session()
+        .eras[0]!.nodes.flatMap((node) => (node.kind === 'tool' ? [<ToolBlock key={node.id} node={node} />] : []))}
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-pruned')?.textContent).toBe('it printed 3.1 GB · the file holds the beginning of that, 256.0 MB');
+    await expect(canvasElement.querySelector('.ex-background')?.textContent).toBe('background bg_0123abcd · cancelled · stopped, since it had printed more than 1 GB');
+  },
+};
+
 /**
  * A message, and the call it ended in: one block, set as a message is --
  * its header what went in, what writing the call took; its body like a
@@ -710,6 +726,41 @@ export const ToolScriptNoOutput: Story = {
     await expect(script()).toMatch(/^\$ cat > \/tmp\/json\.diff <<'EOF'\n[^]*\n…$/);
     await userEvent.click(call.querySelector('.ex-more') as HTMLElement);
     await expect(script().split('\n')).toHaveLength(27);
+  },
+};
+
+/** The turn was stopped in the first of these calls, and the last one's session ended over it. Only what had begun was cut off. */
+export const ToolStopped: Story = {
+  name: 'Tool · stopped as it ran, before it began, and where the log does not say which',
+  render: () => {
+    const cancelled = { outcome: 'cancelled' };
+    const stopped = new Day().asks('Clean up, and build it again.').step({
+      calls: [
+        { name: 'bash', args: { command: 'npm run build' }, gave: { ...cancelled, confined: ['bash', '-c', 'npm run build'] } },
+        { name: 'bash', args: { command: 'rm -rf build' }, gave: cancelled },
+        { name: 'edit', args: { file_path: 'src/cli.rs', old_string: 'x', new_string: 'y' }, gave: cancelled },
+        { name: 'web_search', args: { query: 'jq' }, gave: cancelled },
+      ],
+    });
+    const cut = new Day().asks('Build it.').step({ calls: [{ name: 'bash', args: { command: 'npm run build' } }] });
+    const calls = [stopped.ends('cancelled').session(), fold(cut.log, { over: true })].flatMap((session) => session.eras.flatMap((era) => era.nodes)).filter((node) => node.kind === 'tool');
+    return (
+      <div style={{ display: 'grid', gap: '0.5rem' }}>
+        {calls.map((node, i) => (
+          <ToolBlock key={i} node={node} />
+        ))}
+      </div>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const feet = [...canvasElement.querySelectorAll('.ex-block__foot')].map((foot) => [foot.querySelector('.ex-block__flow')?.textContent, foot.querySelector('.ex-call-outcome')?.textContent]);
+    await expect(feet).toEqual([
+      ['cut off before it finished', 'cancelled'],
+      ['did not run', 'cancelled'],
+      ['did not run', 'cancelled'],
+      ['did not finish', 'cancelled'],
+      ['did not finish', 'the session stopped'],
+    ]);
   },
 };
 

@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 
 import { sentenceOf } from '../drive/shell.ts';
-import type { Kept, Shell } from '../drive/shell.ts';
+import type { Kept, Shell, TriedServer } from '../drive/shell.ts';
 import { count } from './format.ts';
-import { byHand, EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
-import type { Asked, Fields, Happening } from './setup.ts';
+import { ADVICE, USUAL } from './levels.ts';
+import { byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isWhole, keyIsHere, keyOf, offered, unfilledSays, worthSeeing } from './setup.ts';
+import type { Asked, Fields, Happening, Trying } from './setup.ts';
+import { Words } from './Words.tsx';
 
 /**
  * The setup page: what a session needs before it can start, for a person who has no settings yet, and the same page
@@ -22,6 +24,14 @@ export function Setup({ shell }: { readonly shell: Shell }) {
   const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState<string>();
   const form = useRef<HTMLFormElement>(null);
+  /** The MCP servers are folded away until one is kept: a session needs none. */
+  const [unfolded, unfold] = useState(false);
+  /** The last start that went no further than the MCP servers. */
+  const [stopped, stop] = useState<symbol>();
+  // What came of the servers stands over the button that was pressed, and has moved it down.
+  useLayoutEffect(() => {
+    if (stopped) form.current?.querySelector('.ex-shell__actions')?.scrollIntoView({ block: 'nearest' });
+  }, [stopped]);
 
   /** Ask the server in the fields for its models, and say what the fields then hold of it. */
   const list = async (): Promise<Asked['state']> => {
@@ -32,6 +42,32 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     return now.current.asked.state;
   };
 
+  /** The last try of the MCP servers, whether it is over or not. */
+  const lastTry = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * Start the MCP servers in the fields once, and show where their text breaks when it is no JSON. There is one try at
+   * a time, since two of the same server may want the same port. A second one of the same fields is the first.
+   */
+  const tryServers = async (): Promise<Trying> => {
+    if (now.current.tried.state !== 'trying') lastTry.current = tryOnce(lastTry.current);
+    await lastTry.current;
+    return now.current.tried;
+  };
+  const tryOnce = async (before: Promise<unknown>) => {
+    const ask = Symbol('try');
+    const wanted = () => now.current.tried.state === 'trying' && now.current.tried.ask === ask;
+    happen({ kind: 'trying', ask });
+    unfold(true);
+    await before;
+    // The fields may hold something else by now.
+    if (!wanted()) return;
+    const { servers, removed, contextWindow } = now.current;
+    const said = await shell.tryServers(servers, removed, contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
+    happen({ kind: 'tried', ask, said });
+    const block = form.current?.querySelector('textarea');
+    if (block && placeIn(now.current.tried) !== undefined) pointAt(block, placeIn(now.current.tried)!);
+  };
+
   useEffect(() => {
     let gone = false;
     shell.kept().then(
@@ -39,6 +75,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         if (gone) return;
         happen({ kind: 'opened', kept: opened });
         setKept(opened);
+        unfold(opened.servers.length > 0);
         // A server that is kept is asked at once, so that another of its models is a choice away.
         if (opened.endpoint !== null) void list();
       },
@@ -68,6 +105,13 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     await list();
     if (document.activeElement === from) requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('select[name="model"]')?.focus());
   };
+  /** What was pressed goes with what it removes, so the keyboard goes on at the first that is there of PLACES, unless the person is elsewhere by then. */
+  const goOnAt = (...places: readonly string[]) =>
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const there = places.map((place) => form.current?.querySelector<HTMLElement>(place));
+      there.find((el) => el)?.focus();
+    });
   const enter = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
     e.preventDefault();
@@ -83,6 +127,16 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       // entered is asked first. One that has failed already is started on all the same: not every server lists models.
       const { state } = now.current.asked;
       if (isWhole(now.current) && state !== 'listed' && state !== 'failed' && (await list()) !== 'listed') return setStarting(false);
+      // The same for the MCP servers: a wrong command is seen here and not in the session. One that did not start stops
+      // the start once, and the session can do without it. So does a value that nothing fills in.
+      if (isWhole(now.current) && hasServers(now.current) && !canStart(now.current.tried)) {
+        const tried = await tryServers();
+        if (!canStart(tried) || worthSeeing(tried)) {
+          // Where the text breaks is in view, and has the focus.
+          if (placeIn(tried) === undefined) stop(Symbol('stopped'));
+          return setStarting(false);
+        }
+      }
       // Started, the window goes on to the session. Not started, the person kept the turn that runs.
       if (!(await shell.start(entered(now.current)))) setStarting(false);
     } catch (why) {
@@ -138,7 +192,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
           onKeyDown={enter}
         />
         {fields.keyFor !== null ? (
-          <button type="button" onClick={() => happen({ kind: 'remove-key' })}>
+          <button type="button" onClick={() => (happen({ kind: 'remove-key' }), goOnAt('#ex-setup-key'))}>
             Remove the key
           </button>
         ) : null}
@@ -155,6 +209,10 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <ModelField fields={fields} onModel={(model) => happen({ kind: 'model', model })} />
       </Field>
 
+      <Field name="effort" label="Effort" hint={`How much the model is asked to think. Not every model has levels of effort. ${ADVICE}`}>
+        <EffortField effort={fields.effort} onEffort={(effort) => happen({ kind: 'effort', effort })} />
+      </Field>
+
       <Field name="context" label="Context window" hint={windowHint(fields)}>
         <input
           id="ex-setup-context"
@@ -168,10 +226,62 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <span className="ex-setup__unit">tokens</span>
       </Field>
 
+      <details className="ex-setup__more" open={unfolded} onToggle={(e) => unfold(e.currentTarget.open)}>
+        <summary className="ex-setup__label">MCP servers</summary>
+        <div className="ex-setup__field">
+          {fields.keptServers.length > 0 ? (
+            <ul className="ex-setup__kept" aria-label="the MCP servers that are kept">
+              {fields.keptServers.map((name, at) => (
+                <li className="ex-setup__row" key={name}>
+                  <b>{name}</b>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${name}`}
+                    onClick={() => (happen({ kind: 'remove-server', name }), goOnAt(`.ex-setup__kept li:nth-child(${at + 1}) button`, '.ex-setup__kept li:last-child button', '#ex-setup-servers'))}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="ex-setup__row">
+            <textarea
+              id="ex-setup-servers"
+              aria-label="MCP servers"
+              rows={5}
+              value={fields.servers}
+              placeholder={BLOCK}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-describedby="ex-setup-servers-hint ex-setup-tried"
+              aria-invalid={fields.tried.state === 'tried' && !fields.tried.said.ok}
+              onChange={(e) => happen({ kind: 'servers', servers: e.target.value })}
+            />
+          </div>
+          <p className="ex-setup__hint" id="ex-setup-servers-hint">
+            {serversHint(fields)}
+          </p>
+          {hasServers(fields) ? (
+            <div className="ex-setup__tried">
+              <div className="ex-setup__row">
+                <button type="button" onClick={() => void tryServers()}>
+                  Try the servers
+                </button>
+              </div>
+              <TriedServers tried={fields.tried} />
+            </div>
+          ) : null}
+        </div>
+      </details>
+
       <div className="ex-shell__actions">
-        <button type="submit" className="ex-shell__go" disabled={starting}>
+        {/* It keeps the focus while it waits, for the second press that it may need. */}
+        <button type="submit" className="ex-shell__go" aria-disabled={starting}>
           {/* Over a session, the one that starts is another, and takes its place. */}
-          {starting ? 'Starting…' : isWhole(fields) && fields.asked.state === 'failed' ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
+          {starting ? 'Starting…' : isWhole(fields) && (fields.asked.state === 'failed' || (canStart(fields.tried) && worthSeeing(fields.tried))) ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
         </button>
         {kept.back ? (
           <button type="button" onClick={() => void shell.goBack()}>
@@ -240,6 +350,122 @@ function AskedLine({ asked }: { readonly asked: Asked }) {
   );
 }
 
+/** Where the text of the MCP servers stops being JSON, when that is what a try came to. */
+const placeIn = (tried: Trying): number | undefined => (tried.state === 'tried' && !tried.said.ok ? tried.said.at : undefined);
+
+/** Select what stands at AT in FIELD and bring its line into view, which the browsers do not do by themselves. */
+function pointAt(field: HTMLTextAreaElement, at: number): void {
+  field.focus();
+  field.setSelectionRange(at, at + 1);
+  // A copy that holds the text before it is as high as the place is deep.
+  const before = field.cloneNode() as HTMLTextAreaElement;
+  before.removeAttribute('id');
+  before.value = field.value.slice(0, at);
+  before.style.cssText = `position: absolute; visibility: hidden; width: ${field.offsetWidth}px; height: 0`;
+  field.after(before);
+  field.scrollTop = before.scrollHeight - field.clientHeight / 2;
+  before.remove();
+}
+
+/** How the block of a server's own page looks. */
+const BLOCK = '{"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "NAME-mcp"]}}}';
+
+/** What the field for the MCP servers is for, and what a person allows with one. */
+function serversHint({ keptServers }: Fields): string {
+  const adds = keptServers.length === 0 ? 'An MCP server gives the model more tools. Paste the block that the page of a server gives.' : 'Paste a block here to add a server. It takes the place of a kept one with the same name.';
+  return `${adds} Each server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. The model uses its tools without asking you. Add only servers that you trust.`;
+}
+
+/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. */
+function TriedServers({ tried }: { readonly tried: Trying }) {
+  const said = tried.state === 'tried' ? tried.said : undefined;
+  const servers = said?.ok ? said.servers : [];
+  const started = servers.filter((server) => !('failed' in server));
+  const tokens = servers.reduce((all, server) => all + ('failed' in server ? 0 : server.tools_tokens), 0);
+  const wrong = said?.ok === false ? said.error : said?.crowded;
+  return (
+    <div className="ex-setup__outcome" id="ex-setup-tried">
+      <span role="status">
+        {tried.state === 'trying' ? 'Starting each server once. This can take 30 seconds…' : null}
+        {said?.ok ? outcome(servers) : null}
+      </span>
+      {servers.length > 0 ? (
+        <ul className="ex-setup__servers">
+          {servers.map((server) => (
+            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} />
+          ))}
+        </ul>
+      ) : null}
+      {tokens > 0 && wrong === undefined ? (
+        <p className="ex-setup__hint">
+          {started.length === 1 ? 'Its' : 'Their'} tools add about {count(tokens)} tokens to every request.{said?.ok && said.room !== undefined ? ` The context window has room for about ${count(said.room)}.` : null}
+        </p>
+      ) : null}
+      {wrong !== undefined ? (
+        <p className="ex-shell__why" role="alert">
+          <Words text={wrong} />
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** How many of the servers started, in a sentence. */
+function outcome(servers: readonly TriedServer[]): string {
+  const all = servers.length;
+  const failed = servers.filter((server) => 'failed' in server).length;
+  if (all === 0) return 'The block names no server.';
+  if (failed === 0) return all === 1 ? 'The server starts.' : all === 2 ? 'Both servers start.' : `All ${all} servers start.`;
+  if (failed === all) return all === 1 ? 'The server does not start.' : 'No server starts.';
+  return `${failed} of ${all} servers ${failed === 1 ? 'does' : 'do'} not start.`;
+}
+
+/**
+ * One MCP server as a try left it: with its tools to open, which are what a person allows the model, or with what it wrote,
+ * where a program often says why it stopped. LATE: it was still waited for when its time was over.
+ */
+function TriedLine({ server, late }: { readonly server: TriedServer; readonly late: boolean }) {
+  return (
+    <li>
+      {'failed' in server ? (
+        <>
+          <b>{server.name}</b>:{' '}
+          <span className="ex-shell__why">
+            <Words text={server.failed} />
+          </span>
+          {late ? ' The first start may have to download the server. Try once more.' : null}
+          {server.said !== undefined ? (
+            <details open>
+              <summary>What it wrote</summary>
+              <pre>{server.said}</pre>
+            </details>
+          ) : null}
+        </>
+      ) : server.titles.length === 0 ? (
+        <>
+          <b>{server.name}</b>: no tools.
+        </>
+      ) : (
+        <details>
+          <summary>
+            <b>{server.name}</b>: {server.titles.length} {server.titles.length === 1 ? 'tool' : 'tools'}, about {count(server.tools_tokens)} tokens
+          </summary>
+          <ul className="ex-setup__tools">
+            {server.titles.map((title, at) => (
+              <li key={at}>{title}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {server.unfilled !== undefined ? (
+        <p className="ex-shell__why">
+          <Words text={unfilledSays(server.unfilled)} />
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
 /** The model: chosen from the server's list, or typed when the server gives none. */
 function ModelField({ fields, onModel }: { readonly fields: Fields; readonly onModel: (model: string) => void }) {
   const { asked, model } = fields;
@@ -271,6 +497,48 @@ function ModelField({ fields, onModel }: { readonly fields: Fields; readonly onM
       aria-describedby="ex-setup-model-hint"
       onChange={(e) => onModel(e.target.value)}
     />
+  );
+}
+
+/** The value of the choice that opens a field, which no level has. */
+const ANOTHER = '…';
+
+/** The level of effort: the server's own default, a usual one, or one that is typed, since no server lists its levels. */
+function EffortField({ effort, onEffort }: { readonly effort: string; readonly onEffort: (effort: string) => void }) {
+  const [typing, setTyping] = useState(effort !== '' && !USUAL.some((level) => level === effort));
+  return (
+    <>
+      <select
+        id="ex-setup-effort"
+        value={typing ? ANOTHER : effort}
+        aria-describedby="ex-setup-effort-hint"
+        onChange={(e) => {
+          setTyping(e.target.value === ANOTHER);
+          onEffort(e.target.value === ANOTHER ? '' : e.target.value);
+        }}
+      >
+        <option value="">The server’s default</option>
+        {USUAL.map((level) => (
+          <option key={level} value={level}>
+            {level}
+          </option>
+        ))}
+        <option value={ANOTHER}>Another level…</option>
+      </select>
+      {typing ? (
+        <input
+          type="text"
+          aria-label="Another level of effort"
+          value={effort}
+          placeholder="xhigh"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => onEffort(e.target.value)}
+        />
+      ) : null}
+    </>
   );
 }
 

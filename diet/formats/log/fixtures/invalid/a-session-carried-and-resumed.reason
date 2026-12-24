@@ -1,0 +1,1 @@
+A session starts from another's meditation (`carried_from`) or from its end (`resumed_from`), and never from both.

@@ -15,13 +15,14 @@
 //! Pointing the record's reader at a foreign format would be the eleven
 //! divergent decline-detectors again, one level down.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Write as _};
 
 use serde_json::Value;
 
-use super::shape::{Dialect, Pin, RequestShape};
+use super::arguments;
+use super::shape::{Dialect, Message, Pin, RequestShape, ToolDefinition};
 use super::stream::Timings;
 
 /// What came back, read through the dialect's declared paths.
@@ -141,6 +142,8 @@ pub fn body(shape: &RequestShape) -> String {
 }
 
 /// How each message is written, where servers differ.
+// Each flag is one thing that they differ in.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 struct Written<'a> {
     /// The field an earlier answer's thinking goes back in; none leaves it
@@ -152,16 +155,35 @@ struct Written<'a> {
     /// Whether the texts of a message go as one string, and as parts only
     /// beside an image: some servers of this surface take no parts.
     joined: bool,
-    /// Whether an image goes as one, or as the words in its place.
-    images: bool,
+    /// The images that go as the words in their place, each by its
+    /// [`super::shape::Image::id`].
+    left_out: Option<&'a BTreeSet<u64>>,
+    /// How a call goes back.
+    calls: Calls,
+    /// The chat template's arguments, where they are not the shape's own.
+    template: Option<&'a BTreeMap<String, crate::formats::record::json::Value>>,
+}
+
+/// How a call goes back to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// As every server takes it ([`arguments`]): its arguments as an object, and
+    /// its name in the characters that the name of a tool may have.
+    Mended,
+    /// Its name as the model wrote it, as a program from before #1228 sent it.
+    NamesAsWritten,
+    /// Its arguments too, as one from before #1205 did.
+    AsWritten,
 }
 
 /// How every request's head is written.
 const CANONICAL: Written<'static> = Written {
-    thinking: Some("reasoning_content"),
+    thinking: Some(super::shape::REASONING_CONTENT),
     owed: false,
     joined: false,
-    images: true,
+    left_out: None,
+    calls: Calls::Mended,
+    template: None,
 };
 
 /// [`body`], its messages as `written` and its output cap in `cap`, left out
@@ -239,23 +261,39 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 
 /// [`streaming_body`] for a server nobody registered: the fields it `takes`
 /// and no other ([`super::compatible`]), so no `return_progress`, which is
-/// llama.cpp's own.
+/// llama.cpp's own, `level`, the level of effort that it takes, and no image that
+/// is `left_out`.
 ///
 /// [`head`] stays the canonical one, and is what the log hashes: these bytes
 /// differ from it only where this server is sent an earlier answer's
-/// thinking in another field or in none, a message's texts as one string, or
-/// words in an image's place.
+/// thinking in another field or in none, a message's texts as one string,
+/// words in an image's place, no arguments for its chat template, or another
+/// level than one that it refused.
 ///
 /// # Panics
 ///
 /// Never, as [`streaming_body`].
 #[must_use]
-pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
+pub fn compatible_body(
+    shape: &RequestShape,
+    (takes, level, left_out): super::compatible::Fields<'_>,
+) -> String {
+    let mut at_level = shape.template_kwargs.clone();
+    at_level.remove(super::shape::EFFORT);
+    if let Some(level) = level {
+        let level = crate::formats::record::json::Value::String(level.name.to_owned());
+        at_level.insert(super::shape::EFFORT.to_owned(), level);
+    }
+    if !takes.template {
+        at_level.clear();
+    }
     let written = Written {
         thinking: takes.thinking_field(),
         owed: takes.thinking_with_each(),
         joined: true,
-        images: takes.images,
+        left_out: Some(left_out).filter(|images| !images.is_empty()),
+        calls: Calls::Mended,
+        template: Some(&at_level),
     };
     let whole = body_as(shape, written, takes.cap_field());
     let open = whole
@@ -266,7 +304,12 @@ pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) ->
     } else {
         ""
     };
-    format!("{open},\"stream\":true{usage}}}")
+    let mut effort = String::new();
+    if let Some(level) = level.filter(|level| level.at_the_top) {
+        effort.push_str(",\"reasoning_effort\":");
+        string(level.name, &mut effort);
+    }
+    format!("{open},\"stream\":true{usage}{effort}}}")
 }
 
 /// The FROZEN HEAD of `shape`: everything a server can reuse from its cache.
@@ -298,14 +341,45 @@ pub fn head(shape: &RequestShape) -> String {
 
 /// [`head`], its messages as `written`.
 fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
+    let frozen = shape.messages.len().saturating_sub(1);
+    let opening = (shape.model.as_str(), shape.tools.as_slice());
+    head_over(
+        opening,
+        &shape.template_kwargs,
+        &shape.messages[..frozen],
+        written,
+    )
+}
+
+/// The head that an earlier program sent over the same parts, with each call as
+/// `calls` says. Logs hold its digest, and no request is sent with it.
+#[must_use]
+pub fn head_with_calls(
+    calls: Calls,
+    opening: (&str, &[ToolDefinition]),
+    template_kwargs: &BTreeMap<String, crate::formats::record::json::Value>,
+    frozen: &[Message],
+) -> String {
+    let written = Written { calls, ..CANONICAL };
+    head_over(opening, template_kwargs, frozen, written)
+}
+
+/// The head of a request that asks `model`, with `tools` and
+/// `template_kwargs`, over the messages that are `frozen`.
+fn head_over(
+    (model, tools): (&str, &[ToolDefinition]),
+    template_kwargs: &BTreeMap<String, crate::formats::record::json::Value>,
+    frozen: &[Message],
+    written: Written<'_>,
+) -> String {
     let mut out = String::from("{\"model\":");
-    string(&shape.model, &mut out);
+    string(model, &mut out);
 
     // No key at all when nothing is declared -- the rule
     // `chat_template_kwargs` follows just below, and for the same reason.
-    if !shape.tools.is_empty() {
+    if !tools.is_empty() {
         out.push_str(",\"tools\":[");
-        for (index, tool) in shape.tools.iter().enumerate() {
+        for (index, tool) in tools.iter().enumerate() {
             if index > 0 {
                 out.push(',');
             }
@@ -332,17 +406,17 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     // No key at all when nothing is set. An empty `chat_template_kwargs` is
     // a field this program added to a request that had nothing to say with
     // it.
-    if !shape.template_kwargs.is_empty() {
+    let template = written.template.unwrap_or(template_kwargs);
+    if !template.is_empty() {
         out.push_str(",\"chat_template_kwargs\":");
         crate::formats::record::json::render(
-            &crate::formats::record::json::Value::Object(shape.template_kwargs.clone()),
+            &crate::formats::record::json::Value::Object(template.clone()),
             &mut out,
         );
     }
 
     out.push_str(",\"messages\":[");
-    let frozen = shape.messages.len().saturating_sub(1);
-    for (index, message_of_the_head) in shape.messages.iter().take(frozen).enumerate() {
+    for (index, message_of_the_head) in frozen.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -357,9 +431,11 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
 /// message that made it carries `tool_calls`, with `content: null` when it
 /// said nothing else, and the result is a `tool` message naming the call by
 /// `tool_call_id` before its `content` -- the key order I0's capture sent
-/// (`turn2-openai.request.json`), which T12 holds byte for byte. A message
-/// with images sends `content` as an array of parts, images first; one with
-/// none sends the plain string it always did, so no head moves.
+/// (`turn2-openai.request.json`), which T12 holds byte for byte. The call's
+/// arguments go as an object, and its name as every server takes it
+/// ([`arguments`]). A message with images sends
+/// `content` as an array of parts, images first; one with none sends the plain
+/// string it always did, so no head moves.
 fn message(message: &super::shape::Message, written: Written<'_>, out: &mut String) {
     out.push_str("{\"role\":");
     string(message.role.tag(), out);
@@ -368,11 +444,15 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
         string(id, out);
     }
     out.push_str(",\"content\":");
+    let left_out = |image: &super::shape::Image| {
+        let images = written.left_out;
+        images.is_some_and(|images| images.contains(&image.id()))
+    };
     if message.content.is_empty() && !message.tool_calls.is_empty() {
         out.push_str("null");
     } else if message.images.is_empty() && message.notes.is_empty() {
         string(&message.content, out);
-    } else if written.joined && (message.images.is_empty() || !written.images) {
+    } else if written.joined && message.images.iter().all(left_out) {
         // The same texts in the same order, the words in an image's place
         // among them.
         let texts: Vec<&str> = message
@@ -397,6 +477,12 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str("},");
         }
         for image in &message.images {
+            if left_out(image) {
+                out.push_str("{\"type\":\"text\",\"text\":");
+                string(super::compatible::UNSEEN, out);
+                out.push_str("},");
+                continue;
+            }
             out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
             string(&image.data_uri(), out);
             out.push_str("}},");
@@ -424,9 +510,15 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str("{\"id\":");
             string(&call.id, out);
             out.push_str(",\"type\":\"function\",\"function\":{\"name\":");
-            string(&call.name, out);
+            match written.calls {
+                Calls::Mended => string(&arguments::a_name(&call.name), out),
+                _ => string(&call.name, out),
+            }
             out.push_str(",\"arguments\":");
-            string(&call.arguments, out);
+            match written.calls {
+                Calls::AsWritten => string(&call.arguments, out),
+                _ => string(&arguments::as_an_object(&call.arguments), out),
+            }
             out.push_str("}}");
         }
         out.push(']');
@@ -479,11 +571,9 @@ pub fn read(dialect: &Dialect, text: &str) -> Result<Reply, WireError> {
             .as_deref()
             .and_then(|path| at(&root, path))
             .and_then(as_text),
-        reasoning: dialect
-            .reasoning
-            .as_deref()
-            .and_then(|path| at(&root, path))
-            .and_then(as_text),
+        reasoning: at(&root, "choices.0.message")
+            .and_then(|message| Dialect::reasoning_in(dialect.reasoning, message))
+            .map(|(_, reasoning)| reasoning.to_owned()),
         timings: dialect
             .timings
             .as_deref()
@@ -732,7 +822,7 @@ mod tests {
         );
     }
 
-    /// Reasoning is read from the path the dialect declares, and from nowhere
+    /// Reasoning is read from the field the dialect declares, and from nowhere
     /// else.
     ///
     /// The three answers are different facts: the field was there and said
@@ -741,7 +831,7 @@ mod tests {
     /// second would pass on any server whose reasoning field this client
     /// cannot find.
     #[test]
-    fn reasoning_is_read_from_the_declared_path_and_absence_is_not_silence() {
+    fn reasoning_is_read_from_the_declared_field_and_absence_is_not_silence() {
         let reply = concat!(
             "{\"choices\":[{\"message\":{\"content\":\"ok\",",
             "\"reasoning_content\":\"weighing it up\"},\"finish_reason\":\"stop\"}]}"
@@ -763,7 +853,7 @@ mod tests {
         );
 
         let undeclared = Dialect {
-            reasoning: None,
+            reasoning: &[],
             ..Dialect::llama_cpp()
         };
         assert_eq!(
@@ -788,6 +878,33 @@ mod tests {
                 .reasoning,
             None
         );
+
+        // SGLang's, as its documents show a whole reply
+        // (docs/basic_usage/deepseek_v3.md at `5169df70f`), with thinking and
+        // text where that one has `null`.
+        let sglang = concat!(
+            "{\"id\":\"6501ef8e2d874006bf555bc80cddc7c5\",\"object\":\"chat.completion\",",
+            "\"created\":1745993638,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":",
+            "{\"role\":\"assistant\",\"content\":\"391\",\"reasoning_content\":\"Compute 17*23\",",
+            "\"tool_calls\":null},\"logprobs\":null,\"finish_reason\":\"stop\",",
+            "\"matched_stop\":null}],\"usage\":{\"prompt_tokens\":116,\"total_tokens\":138,",
+            "\"completion_tokens\":22,\"prompt_tokens_details\":null}}"
+        );
+        let named = Dialect::named("sglang").expect("a dialect");
+        let read_out = read(&named, sglang).expect("a reply");
+        assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        assert_eq!(read_out.text.as_deref(), Some("391"));
+        assert_eq!(read_out.prompt_tokens, Some(116));
+        assert_eq!(
+            read(&Dialect::vllm(), sglang).expect("a reply").reasoning,
+            None
+        );
+
+        // Nobody registered the server, so it can be either.
+        for reply in [vllm, sglang] {
+            let read_out = read(&Dialect::openai_compatible(), reply).expect("a reply");
+            assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        }
     }
 
     #[test]

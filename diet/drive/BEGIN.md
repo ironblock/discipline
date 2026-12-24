@@ -39,23 +39,31 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
 
 To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
 
+**To go on with that session later,** start it again as in step 4 with `--resume ~/drives/my-app.log`, and give `--log` a new name. You can name another model. When you name no context window, the session has at least the one that the earlier session had, up to what your server holds now. When you name no level of effort, here or in a regimen of your own, the session asks for the one that the earlier session asked for last. The model then has the conversation, its own notes and what you kept, as they stood when the session stopped. It works in your project's folder as the folder is now, and it is told that files may have changed since then. If the session was killed while the model worked, what the model had already done stays in the conversation. A message that it had not begun to work on comes back to the box with its pictures. Another server may keep refusing something from the earlier session. After the second refusal the page says so, and `/refill` lets the model go on from its notes alone. The earlier log is only read. What a log's session started from and the pictures in it are in the folder `files` beside the log, so keep the two together. `target/debug/diet-drive sessions ~/drives` lists the sessions whose logs are in a folder, and says which of them can go on.
+
+When a log is damaged, `serve` can refuse to go on from where it stops, and says why. If the context of that session was rebuilt, a new session can start from the last rebuild: give `--carry ~/drives/my-app.log` in place of `--resume`. It does not know what was said after that rebuild. When the rebuild came in the middle of a turn, the message of that turn comes back to the box, with what you had said while it ran.
+
 **What you get.** The model reads, searches, edits and runs commands in your project's folder.
 
 - **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), everything in `~/.config/discipline`, and the key file, the header file and the password file wherever they are. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
 - **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
 - **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer, from what you kept and from the list of files that it changed.
 
-**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. The session takes at most 131,072 tokens of it. The conversation grows until the window is nearly full, and a very long one makes each request slow. `--context-window N` takes another number instead, smaller or larger, up to what your server holds. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt. When that happens, the page says which number to start again with, if the server names it. To go on without starting again, keep a line of the conversation first, and then press `refill`. Then send your message again, because the rebuild does not bring it back.
+**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. The session takes at most 131,072 tokens of it. The conversation grows until the window is nearly full, and a very long one makes each request slow. `--context-window N` takes another number instead, smaller or larger, up to what your server holds. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt. When that happens, the page says which number to start again with, if the server names it. To go on without starting again, press **Make room** under the message, and then **Ask again**. When the page says that the model has no notes to go on from, type `/pin` and what the model must keep, and press **Make room** again.
 
-**To change the model,** press its name at the top of the page and take another one from your server's list. You can do it whenever it is your turn. The conversation, what you kept and the project folder stay. The next message takes longer than usual, because the new model reads the whole conversation from the start. When the new model can hold less than the conversation needs, the session rebuilds the context first. When you start the server again with another window, take the same model again, and the session reads the new number. The name opens no list when your server has no other model. A server that you started again with another model has one, and the name then opens the list after your next message.
+**To change the model,** press its name in the box and take another one from your server's list. You can do it whenever it is your turn. The conversation, what you kept and the project folder stay. The next message takes longer than usual, because the new model reads the whole conversation from the start. When the new model can hold less than the conversation needs, the session rebuilds the context first. When you start the server again with another window, take the same model again, and the session reads the new number. The name opens no list when your server has no other model. A server that you started again with another model has one, and the name then opens the list after your next message.
+
+**To change how much the model thinks,** press `effort` beside the model's name and take a level. The usual ones are `low`, `medium` and `high`. You can type another, because no server lists the levels that its model has. The first choice is your server's own default, and then the session sends no level. The next message asks for the level that you took. For some models the server then reads the whole conversation again. A server can ignore the level. vLLM also turns thinking on with it, for a model that does not think by itself. When the server refuses the level, the page repeats what it said, and the session goes on at the level that it had. `--effort LEVEL` names the level at the start.
 
 **Over https,** the session trusts the certificates that your system trusts, so a server with a company's own certificate works. It goes through the proxy that `HTTPS_PROXY` names, except to the hosts that `NO_PROXY` lists. A proxy whose address holds a password is refused, because the model's commands could read it. The commands are given the same two names, so `npm` and `git` use the proxy too.
 
 **When the server refuses a request,** the page says why in a sentence and what to do next: a wrong key, a model that the server does not have, a conversation that is too long.
 
+**When the server limits how long one answer may be,** a long file may not fit into one. Then nothing is written, and the model is told to write the file in parts. When three answers in a row are cut off, or ten in one turn, the turn ends and the page says so. You can write again, or give your server a higher limit.
+
 **When the server limits how fast it is asked,** the session waits and asks again by itself, up to five times. That outlasts a limit that is counted by the minute. When it does not help, or when the server asks for a wait of more than a minute, the turn ends and the page says so. Your message and the work so far are kept.
 
-**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, `default`, or `assumed`). `default` means that your server offers more than the session takes. It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
+**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, `default`, `assumed`, or `resumed`). `default` means that your server offers more than the session takes. `resumed` means that the session goes on with the number of the earlier one. It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
 
 **To start with one word,** write these flags into a profile once ([A profile, and the first-run check](#a-profile-and-the-first-run-check)):
 
@@ -109,13 +117,14 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
 - **The endpoint:** the model server's URL. A base URL has no path, or a path that ends in `/v1`, such as `https://HOST/api/v1`. It is completed with `/chat/completions`. Any other path is used as written. The endpoint goes on the command line, never in a file.
 - **The key**, when the model server asks for one: a file holding it, named with `--key-file`. It is sent as a bearer credential, never taken as an argument, and never written to the log or the record.
 - **The headers**, when a gateway in front of the model server asks for more than a key: a file of `Name: value` lines, named with `--header-file`. Each goes with every request to the model server. They are kept as the key is: none is written to the log or the record, and no command of the model's reads the file.
+- **MCP servers**, when the model should have their tools: a file with the block that each server's page gives, `{"mcpServers": {"NAME": {"command": …, "args": […], "env": {…}}}}`, named with `--mcp`. The session starts them, and they run outside the sandbox with your own rights. The file is kept as the key is. `diet-drive mcp-tools --mcp FILE` tries them first, and prints what each one offers or why it does not start.
 - **The worktree:** an empty directory, named absolutely with `--worktree`, where the model's commands run and write. It is the code the model works on, so it lives on the harness host (**Three roles**), outside this checkout.
 - **The auth file:** a file holding `user:password`, named with `--auth-file`. A regimen that runs commands makes `serve` ask every request for it, and the surface presents it for the page. Keep it outside the checkout, where no commit can take it and the model's sandbox never reads it (it joins the session's secrets).
 - **The head:** the trunk's system message, a file you name with `--head`. [`heads/floor.md`](heads/floor.md) is a worked example: the head the 2026-10-03 rehearsal ran with. Edit it, or bring your own. The log carries the head the session ran with, and each request's `head_sha256`, so a recording cites whatever ran.
 - **The regimen:** [`floor.toml`](floor.toml) binds the session to the maintainer's floor, the 3.8 line's config r2 (#497): substrate `accel24-tabbyapi-exl3-qwen38-27b-3p00`, Qwen3.8 27B as EXL3 on TabbyAPI. Its reasoning is `xhigh` and its sampler the registry's card for the line. It turns the product on, so a first drive shows a tool call, a fork and a meditation (#721):
     - **the model's commands:** `bash`, run in your worktree under macOS's sandbox (Seatbelt), with approvals off as T1 runs them. The regimen lets commands read anywhere (`sandbox_reads = "all"`), which is built for Seatbelt alone, so on a Linux harness host serve refuses it;
-    - **interview forks:** one per gap, on a read or a scoping-marked ask, answering through the record tools in ask set `t2`;
-    - **self-capture:** the model records what it learns as it goes.
+    - **self-capture:** the model records what it learns as it goes;
+    - **the question before a meditation:** one fork asks the model what it knows that stands only in its thinking. This is the default. No fork follows a read, or an ask marked as scoping, since 2026-12-22 (#1163).
 
     Every other lever is at its default.
   - **What `serve` confirms at start** is what the substrate's registry entry declares, and what the server reports of it (#509):
@@ -182,7 +191,7 @@ If a file already holds something, naming it empties it. The first stdout line s
 
 `--model` is the served model's name, the floor's being the entry's `served_model`. Leave `--key-file` out for a server that asks for no key.
 
-**The output cap** is `--max-output-tokens`, else the regimen's `max_output_tokens`, else **64000** (the harness vote, #569). That leaves room for a reasoning model's thinking at `xhigh`. Pass the flag for another value. A turn that hits the cap is logged `capped` and settles `failed`, and it is not answered.
+**The output cap** is `--max-output-tokens`, else the regimen's `max_output_tokens`, else **64000** (the harness vote, #569). That leaves room for a reasoning model's thinking at `xhigh`. Pass the flag for another value. An answer that hits the cap, or a lower one that the server has, is logged `capped`, and its turn settles `failed`. A cap that ends an answer inside a tool call does not end the turn (#1205). No call of that answer runs, so nothing is written, and each has a `tool_call` line that says `cancelled`. The model is told so, and how to write a long file in parts, and it goes on. When three answers in a row are cut off like this, or ten in one turn, the turn settles `failed`. A turn that fails, is cancelled or is stopped leaves its cut answers out of the conversation.
 
 **A refused start** prints one JSON line on stdout instead, `{"error": <why>, "ok": false}`, and exits `1` for an input it cannot use (the endpoint, the head, a key or auth file, the regimen, the engine check), `2` for a usage it refuses (`--record` without `--regimen`, a `[sampler]` key it cannot send, a listen address it will not take) or an address it cannot listen on, or a server that could not start, or `3` when a file it was told to write cannot be opened. Flags it cannot parse print the usage on stderr and exit `2`.
 
@@ -201,6 +210,7 @@ A regimen that declares `allowed_commands` runs the model's `bash` calls (#298);
 - **`--worktree DIR`** is required with it, absolute: where the commands run. Each runs under the regimen's confinement, opened before anything binds. `isolation = "vm"` is refused, and `isolation = "none"` needs `[limits] max_steps`.
 - **A command no approval covers waits on you**, with no timeout. `GET /events` shows it as an `event: waiting` (`request`, `id`, `command`, `cwd`, `reason`, `segments`), and `event: answered` (`request`, `id`) once decided; answer with `POST /approve` and `{"call": ID, "scope": "once"|"session"|"workspace"|"decline"}` (204, or 409 with `nothing-waiting` or `stale`). The surface (`?drive`) draws and answers it. A `cancel` or an `end` while it waits settles the call `cancelled`.
 - **Workspace approvals** are kept under `$XDG_STATE_HOME`, else `~/.local/state`, in `discipline/approvals/`, never in the worktree.
+- **What Xcode has answered** is kept beside them on a Mac, in `discipline/xcrun_db`. `git`, `cc` and other tools of Apple's ask Xcode where they are, and each answer takes seconds. A session's commands begin with the answers that are there. The missing ones are looked up in the background. You can delete the file at any time.
 - **The receipt** is written when the session ends, beside the record (or the log) as `FILE.receipt.json`: the final allow set, the denylist's digest, the decisions by scope, `approval_policy`, `lifecycle_scripts`, `env_passthrough`, and `reference_modified` for each writable git checkout.
 
 ## 2. Start the surface
@@ -222,10 +232,10 @@ Open `http://localhost:5173/?drive` in the browser. From another machine, open i
 **A first drive** shows the product end to end:
 
 - **A tool call:** ask the model to list the files in its directory. Its `bash` call runs in the worktree under the sandbox, and the answer comes back.
-- **An interview fork:** mark an ask as scoping in the page, or have the model read a file. When the turn settles, one fork asks it what it decided, and the patch it records lands in working memory.
-- **A meditation:** declare one from the page, or post `{"kind":"declare-meditation"}` to `/commands`. Working memory replaces the conversation, and the next ask runs on the refill.
-  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus a fork's room while interview forks are on. With `meditation_interview` on, the reserve holds that interview's room, and on a window above 33,000 tokens it is 20,000 smaller, because no native summary is written.
-  - Under a running turn, the turn's ask and its last step ride after the refill: the pending call and its result. A regimen can keep more of the turn's steps. `meditation_tail_tokens` keeps whole ones before the last, and `meditation_collapsed_tokens` keeps older ones with their outputs collapsed ([`diet/README.md`](../README.md)).
+- **The ask box:** `@` completes the name of a file, `/` lists commands, and a text that begins with `!` runs in the worktree as a command of your own ([`exercise/README.md`](../../exercise/README.md)).
+- **A fork and a meditation:** declare a meditation from the page, or post `{"kind":"declare-meditation"}` to `/commands`. One fork asks the model first what it knows that stands only in its thinking, and its answer goes into working memory. Working memory then replaces the older part of the conversation. The newest turns stay, about 15,000 tokens of them, so a short conversation stays whole. The next ask runs on the refill.
+  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus the room of the fork that is asked first. On a window above 33,000 tokens the reserve is 20,000 smaller than that, because no native summary is written. With `meditation_interview = "off"` it is whole, and it holds a fork's room only while interview forks are on.
+  - Under a running turn, the turn's ask and its last steps ride after the refill, so that the model goes on where it was. The last ones ride whole (`meditation_tail_tokens`), and older ones before them ride with their long outputs collapsed (`meditation_collapsed_tokens`). Each key is 15,000 tokens unless the regimen says, and a small window keeps less ([`diet/README.md`](../README.md)).
 
 ## One process: `serve` serves the page
 
@@ -361,7 +371,7 @@ target/debug/diet-drive serve --endpoint http://127.0.0.1:7901/v1/chat/completio
 
 The first stdout line is JSON naming `listening`; it names no `substrate`. `--log session.log` writes the log at the repository root, where `git status` shows it untracked; name a path outside the checkout to keep it out of the way.
 
-**Drive it from the page:** start the surface as in step 2 and open `http://localhost:5173/?drive`. Ask anything; the noise answer streams into the trunk, and the receipt folds when the turn settles.
+**Drive it from the page:** start the surface as in step 2 and open `http://localhost:5173/?drive`. Ask anything; the noise answer comes in as it is written. With **Details** open, at the top, the receipt folds when the turn settles.
 
 **Or drive it with `curl` alone,** with no browser. In one terminal, watch the session's log as server-sent events:
 
@@ -391,6 +401,10 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 
 After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
 
+`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
+
+`{"kind":"undo","turn":<n>}` takes back turn n, the last one, between two turns. The conversation is as it was before that turn, and so is each file that the turn changed and nobody has changed since. The `turn.undone` line that it answers with says which files went back and which stay.
+
 **An agent driving it reads the state, not the log.** Three routes beside `/events`, under the same `Host`, `Origin` and auth rules, log nothing:
 
 - **`GET /state`** answers what the session is doing now, as one JSON object:
@@ -399,8 +413,10 @@ After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the s
   - `in_flight`: the `forks` and `audits` running, by their lines' `seq`, the forks `queued` behind them, and whether a pre-warm is `warming`;
   - `meditation`: `state` — `none`, `capturing`, or `held` with its `unaddressed`;
   - `approval`: the prompt waiting on you, in `event: waiting`'s shape;
+  - `shells`: how many commands of your own run, which end with the session;
+  - `mcp_servers`: how many of its MCP servers have not ended, which takes them up to a few seconds once the session has;
   - `refusal`: the last refused command, its `seq`, `command` and `because`;
-  - `last_seq`, and `idle`: no turn running, nothing in flight or queued, and no prompt waiting.
+  - `last_seq`, and `idle`: no turn running, nothing in flight or queued, no prompt waiting, and the files that the last turn changed named in the log.
 
   `turn`, `approval` and `refusal` are absent when there is none.
 - **`GET /wait?until=idle|<kind>&after=<seq>&timeout=<s>`** is the same object, once the session is idle, or once a line of that `kind` (`meditation.held`, `turn.settled`, any line's) is logged after `after` — the whole log when `after` is absent — with that line as `event`. At `timeout` (30 s when absent, at most 300 s) it answers the state as it is with `"timed_out": true`, so loop on it rather than holding one request open. Any other query is `400`.

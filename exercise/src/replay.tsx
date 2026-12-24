@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client';
 
 import { importedFiles } from './drive/files.ts';
 import { examplePath, load } from './drive/recorded.ts';
-import { isExample, isPublished } from './replay/published.ts';
+import { isExample, isPublished, startSpeed } from './replay/published.ts';
 import { Replay, ReplayIndex } from './replay/Replay.tsx';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
-import { PREFS } from './ui/prefs.ts';
+import { visitOf } from './ui/prefs.ts';
 import { Preferred } from './ui/Prefs.tsx';
 
 /**
@@ -21,8 +21,8 @@ import { Preferred } from './ui/Prefs.tsx';
  */
 const params = new URLSearchParams(window.location.search);
 const asked = params.get('session');
-const speed = Number(params.get('speed') ?? '1') || 1;
-const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, params.get(name)]));
+const speed = Number(params.get('speed')) || startSpeed(asked);
+const overrides = visitOf(params);
 
 /** Where a published recording's file is: beside the page, under its base. */
 export const payloadUrl = (name: string) => new URL(`${import.meta.env.BASE_URL}data/${name}.js`, document.baseURI).href;

@@ -6,14 +6,20 @@ import { afterEach, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
+import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
+import { type FileSource, sha256 } from '../drive/files.ts';
 import type { LogLine } from '../drive/log.ts';
 import { respelled } from '../drive/spelling.ts';
 import type { Command } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
+import type { Returned } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
+import { FilesContext } from './Files.tsx';
 import { ForkAction, GestureContext, KeepAction } from './Gestures.tsx';
 import { Memory } from './Memory.tsx';
+import { SessionView } from './SessionView.tsx';
 
 /**
  * The page's dialogs and keys under the browser's own keys and focus (the app audit's page walk, F4, F5, F11, F18):
@@ -33,7 +39,7 @@ async function mount(node: (act: (command: Command) => Promise<{ ok: true }>) =>
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(node(async (command) => (sent.push(command), { ok: true }))));
+  await act(async () => root!.render(detailed(node(async (command) => (sent.push(command), { ok: true })))));
   return sent;
 }
 
@@ -59,11 +65,11 @@ test('F4: a pinned ask opens to its whole text before it is sent, and sends only
     </GestureContext.Provider>
   ));
   await userEvent.click(page.getByRole('button', { name: 'Fork at step 7' }));
-  await userEvent.click(page.getByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }));
+  await userEvent.click(page.getByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }));
   await settle();
   expect(sent).toEqual([]);
-  await userEvent.click(page.getByRole('button', { name: 'Ask GOTCHAS at step 7' }));
-  await expect.poll(() => sent).toEqual([{ kind: 'fork', at: 9, ask: 'GOTCHAS' }]);
+  await userEvent.click(page.getByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }));
+  await expect.poll(() => sent).toEqual([{ kind: 'fork', at: 9, ask: 'TURN_BOUNDARY' }]);
 });
 
 test('F5: Esc while a turn runs arms a cancel, from anywhere on the page; a second Esc sends it', async () => {
@@ -166,7 +172,7 @@ async function steering(returned: readonly { readonly steer: number; readonly te
   document.body.append(host);
   root = createRoot(host);
   const show = (state: 'turn' | 'awaiting', back: readonly { readonly steer: number; readonly text: string }[]) =>
-    act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={post} tangents returned={back} />));
+    act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={post} tangents returned={back} />)));
   await show('turn', returned);
   return { sent, show, box: page.getByRole('textbox', { name: 'your ask' }) };
 }
@@ -241,6 +247,112 @@ test('what another page sent, and what an earlier page got back, stay out of thi
   const { box } = await steering([{ steer: 4, text: 'From the other window.' }]);
   await settle();
   await expect.element(box).toHaveValue('');
+});
+
+test('a session whose first ask is turn 13 is drawn whole, in the trunk and in the minimap', async () => {
+  const log = goesOn.trim().split('\n').map((line) => JSON.parse(line) as LogLine);
+  const post = async () => ({ ok: true as const });
+  await mount(() => <SessionView session={fold(log)} surface={{ curtain: false, gaps: false }} composer={{ phases: PHASES, dispatch: post, tangents: true }} />);
+  await expect.poll(() => document.querySelector('button[aria-label="Keep from ask 13"]')).not.toBeNull();
+  await expect.element(page.getByText('Done.')).toBeInTheDocument();
+  // The ask and its answer.
+  const drawn = document.querySelectorAll('.ex-trunk .ex-block, .ex-trunk .ex-turnend').length;
+  expect(drawn).toBeGreaterThan(1);
+  await expect.poll(() => document.querySelectorAll('.ex-mm__picture > *').length).toBe(drawn);
+});
+
+/** A page's composer, as often as it is shown, over what an earlier session gave back, a picture among it: what it posts. */
+async function goingOn() {
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const digest = await sha256(bytes);
+  const file = { path: `files/${digest}`, sha256: digest, media_type: 'image/png', bytes: bytes.length };
+  sessionStorage.clear();
+  const sent: Command[] = [];
+  const post = async (command: Command) => (sent.push(command), { ok: true as const });
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const holds: FileSource = async (sha256) => (sha256 === digest ? { kind: 'bytes', bytes } : { kind: 'not-found' });
+  const show = (key: string, returned: readonly Returned[]) =>
+    act(async () =>
+      root!.render(
+        detailed(
+          <FilesContext.Provider value={holds}>
+            <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
+          </FilesContext.Provider>,
+        ),
+      ),
+    );
+  return { sent, show, digest, file, box: page.getByRole('textbox', { name: 'your ask' }) };
+}
+
+test('what an earlier session gave back goes in the box once, with its picture, and the next ask names it', async () => {
+  const { sent, show, digest, file, box } = await goingOn();
+  const back = [
+    { steer: 3, text: 'Make it look like this.', given: { session: 7, files: [file] } },
+    { steer: 4, text: 'Use pnpm.', given: { session: 7, files: [] } },
+  ];
+  // The log says so a line at a time.
+  await show('a page', back.slice(0, 1));
+  await expect.element(box).toHaveValue('Make it look like this.');
+  await show('a page', back);
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+  await userEvent.click(box);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Make it look like this.\n\nUse pnpm.', files: [digest] }]);
+  // The page loaded again before anything was said: the draft is what it was, and nothing goes in twice.
+  await userEvent.fill(box, 'Something else.');
+  await show('the page again', back);
+  await expect.element(box).toHaveValue('Something else.');
+});
+
+test('a picture that came back without words is in the box on every page, and one whose file is gone is named there', async () => {
+  const { sent, show, digest, file, box } = await goingOn();
+  const gone = { ...file, path: `files/${'a'.repeat(64)}`, sha256: 'a'.repeat(64) };
+  const back = [{ steer: 3, text: '', given: { session: 7, files: [file, gone] } }];
+  const named = () => [...document.querySelectorAll('.ex-composer__unshown li')].map((line) => [line.textContent, line.getAttribute('title')]);
+  // The page is loaded again before anything is said, and the box had no words to keep.
+  for (const key of ['a page', 'the page again']) {
+    await show(key, back);
+    await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+    await expect.poll(named).toEqual([['A picture is missing here, because its file is gone. Attach it again if the model needs it.', `there was a picture here, and its file is missing: ${gone.sha256}`]]);
+    expect(document.querySelector('.ex-composer__state')?.textContent).toBe('your turn · the picture is from the earlier session, and the model does not have it');
+  }
+  await expect.element(box).toHaveValue('');
+  await userEvent.fill(box, 'Like this.');
+  await userEvent.click(box);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Like this.', files: [digest] }]);
+  await expect.poll(named).toEqual([]);
+});
+
+test('gone on with again, an earlier session does not double its message, and over a draft the page says which part it is', async () => {
+  const { show, file, box } = await goingOn();
+  const back = (session: number) => [{ steer: 3, text: 'Make it look like this.', given: { session, files: [file] } }];
+  const line = () => document.querySelector('.ex-composer__state')?.textContent;
+  await show('gone on with', back(7));
+  await expect.element(box).toHaveValue('Make it look like this.');
+  // The box keeps its draft from one session's page to the next.
+  await show('gone on with again', back(8));
+  await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+  await expect.element(box).toHaveValue('Make it look like this.');
+  expect(line()).toBe('your turn');
+  // Another draft stays, under the message.
+  await userEvent.fill(box, 'Use pnpm.');
+  await show('and again', back(9));
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  const which = ' · the first part is from the earlier session, and the model does not have it';
+  await expect.poll(line).toBe(`your turn${which}`);
+  await show('and once more', back(10));
+  await settle();
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  expect(line()).toBe(`your turn${which}`);
+  // Its words taken out, its picture is there still.
+  await userEvent.fill(box, 'Use pnpm.');
+  await expect.poll(line).toBe('your turn · the picture is from the earlier session, and the model does not have it');
+  await userEvent.click(page.getByRole('button', { name: 'remove returned image' }));
+  await expect.poll(line).toBe('your turn');
 });
 
 test('the Enter that picks a word from an input method sends nothing, as WebKit sends it too', async () => {

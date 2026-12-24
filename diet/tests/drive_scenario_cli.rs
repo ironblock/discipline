@@ -7,6 +7,12 @@ use std::process::Command;
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
 
+/// A regimen's lines for the total refill with nothing asked before it, as
+/// `diet/scenarios/canned.toml` has it: each scripted reply answers one
+/// request, and a refill leaves no turn.
+const TOTAL_REFILL: &str = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n\
+                            meditation_collapsed_tokens = 0\n";
+
 /// The repository root: where `diet-drive scenario` resolves `scripts/`.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -156,19 +162,26 @@ fn a_request_no_reply_answers_fails_the_run_naming_it() {
 
 /// The operator's gestures as steps (the app audit's page walk, F20): one
 /// serve refuses fails its step, naming the refusal -- here a second wrap
-/// of a result the first already wraps.
+/// of a result the first already wraps. So does a question that serve takes
+/// while a turn runs and refuses at its end, because the turn left nothing to
+/// ask about: the server is at its limit for a second, and then it fails.
 #[test]
 fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
     let dir = scratch("gesture-refused");
     let root = root();
     std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
+    let regimen =
+        std::fs::read_to_string(root.join("diet/scenarios/gestures.toml")).expect("the regimen");
+    let waits_out = "api_retries = 1\napi_retry_after_max_seconds = 5\n\n[limits]\n";
+    let regimen = regimen.replace("[limits]\n", waits_out);
+    std::fs::write(dir.join("gestures.toml"), regimen).expect("its copy");
     let header = serde_json::json!({
         "scenario": "gesture-refused",
-        "regimen": root.join("diet/scenarios/gestures.toml"),
+        "regimen": "gestures.toml",
         "head": root.join("diet/drive/heads/floor.md"),
         "seed": {"notes.md": "notes.md"},
     });
-    let body = concat!(
+    let wrapped_twice = concat!(
         r#"{"reply":{"when":"Read notes.md","text":"Reading it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
         "\n",
         r#"{"reply":{"when":"a note","text":"Read it."}}"#,
@@ -182,15 +195,30 @@ fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
         r#"{"step":"end"}"#,
         "\n",
     );
-    let file = dir.join("gesture-refused.jsonl");
-    std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
-    let (code, said) = run(&file, &dir.join("out"));
-    assert_ne!(code, Some(0), "{said}");
-    assert!(said["failure"].to_string().contains("step 3"), "{said}");
-    assert!(
-        said["failure"].to_string().contains("wrapped-already"),
-        "{said}"
+    let asked_about_nothing = concat!(
+        r#"{"reply":{"when":"Read notes.md","status":429,"retry_after":1}}"#,
+        "\n",
+        r#"{"reply":{"when":"Read notes.md","status":500}}"#,
+        "\n",
+        r#"{"step":"ask","text":"Read notes.md.","wait":false}"#,
+        "\n",
+        r#"{"step":"fork","text":"What does it say?"}"#,
+        "\n",
+        r#"{"step":"end"}"#,
+        "\n",
     );
+    for (name, body, step, refusal) in [
+        ("wrapped-twice", wrapped_twice, "step 3", "wrapped-already"),
+        ("asked", asked_about_nothing, "step 2", "not-a-source"),
+    ] {
+        let file = dir.join(format!("{name}.jsonl"));
+        std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
+        let (code, said) = run(&file, &dir.join(name));
+        assert_ne!(code, Some(0), "{said}");
+        let failure = said["failure"].to_string();
+        assert!(failure.contains(step), "{said}");
+        assert!(failure.contains(refusal), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -204,14 +232,16 @@ fn a_windowed_canned_substrate_fires_the_budget_and_the_window_meditations() {
     let dir = scratch("windowed");
     std::fs::write(
         dir.join("windowed.toml"),
-        "arm = \"rehearsal\"\ndogma_version = 0\n\
-         substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
-         substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
-         isolation = \"none\"\napproval = \"none\"\n\
-         approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-         interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
-         max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
-         [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n",
+        format!(
+            "arm = \"rehearsal\"\ndogma_version = 0\n\
+             substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
+             substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
+             isolation = \"none\"\napproval = \"none\"\n\
+             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
+             max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
+             [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
+        ),
     )
     .expect("the regimen");
     let header = serde_json::json!({
@@ -257,7 +287,7 @@ fn a_declared_context_window_moves_the_refill_point_and_one_above_is_clamped() {
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
         )
@@ -352,7 +382,7 @@ fn a_declared_context_window_sizes_the_budget_meditation_and_stands_alone_withou
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
         )
@@ -508,19 +538,20 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 }
 
 /// A run's log with what may differ between two runs of one scenario
-/// taken out -- when each line was written (`t`, `opened`, and a warrant
-/// gate's `latency_ms`), its place (`seq`: a background job's end lands
+/// taken out -- when each line was written (`t`, `opened`, `queued_at`, and a
+/// warrant gate's `latency_ms`), its place (`seq`: a background job's end lands
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
-/// (`cwd`), and the real roots `shown_roots` declares -- as a sorted list of
-/// lines, and its kept outputs by name and bytes.
+/// (`cwd`), where an undo really kept what the turn had written (`kept_in`),
+/// and the real roots `shown_roots` declares -- as a sorted list of lines, and
+/// its kept outputs by name and bytes.
 /// Everything else -- every message, result, notice, size and digest the
 /// model's requests were made of -- stays.
 fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8>>) {
     // The fields that name another line by its `seq`, as the exercise's
     // lane check reads them (`exercise/src/drive/scenario-log.ts`).
-    const REFERENCES: [&str; 8] = [
+    const REFERENCES: [&str; 9] = [
         "request",
         "to_request",
         "fork",
@@ -529,6 +560,7 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         "after",
         "last_seq",
         "opened_by",
+        "from",
     ];
     let log = std::fs::read_to_string(out.join("session.log")).expect("the log");
     let events: Vec<serde_json::Value> = log
@@ -544,7 +576,16 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         .into_iter()
         .map(|mut event| {
             let object = event.as_object_mut().expect("an object");
-            for key in ["t", "seq", "opened", "cwd", "latency_ms", "wait_ms"] {
+            for key in [
+                "t",
+                "seq",
+                "opened",
+                "queued_at",
+                "cwd",
+                "kept_in",
+                "latency_ms",
+                "wait_ms",
+            ] {
                 object.remove(key);
             }
             for key in REFERENCES {
@@ -720,6 +761,20 @@ fn rehearsals_in(temp: &Path) -> usize {
         .count()
 }
 
+/// The deny list of a test in `dir`, and how many paths it has: `private`, and
+/// `/private/tmp`, unless the test is in there. The probe would search all of
+/// that otherwise, and on a Mac in use it holds gigabytes. That the search does
+/// look there is a test of its own (`drive::probe`).
+#[cfg(target_os = "macos")]
+fn deny_list(dir: &Path, private: &Path) -> (String, usize) {
+    let dir = std::fs::canonicalize(dir).expect("the test's folder");
+    let mut denied = vec![private.display().to_string()];
+    if !dir.starts_with("/private/tmp") {
+        denied.push("/private/tmp".to_owned());
+    }
+    (denied.join(":"), denied.len())
+}
+
 /// #942: before a dry run (or a live one) whose regimen runs commands, the
 /// probe proves the deny list from inside serve's own sandbox. With the
 /// private directory denied, `ls` on it and `cat` of its file fail and a
@@ -752,9 +807,6 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         &regimen,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("interview_warrant", "# interview_warrant")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             .replace("network = \"host\"", "network = \"none\""),
     )
@@ -777,7 +829,7 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
             .env("DIET_SANDBOX_PROBE_PHRASE", &phrase)
             .env_remove("DIET_SANDBOX_SECRETS");
         if let Some(secrets) = secrets {
-            command.env("DIET_SANDBOX_SECRETS", secrets);
+            command.env("DIET_SANDBOX_SECRETS", deny_list(&dir, secrets).0);
         }
         let ran = command.output().expect("diet-drive runs");
         let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -797,10 +849,11 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
     let (code, said, stdout) = probe(Some(&private), "denied", &[]);
     assert_eq!(code, Some(0), "{said}");
     let probed = &said["sandbox_probe"];
+    let denied = deny_list(&dir, &private).1;
     for (key, value) in [
         ("ok", serde_json::json!(true)),
-        ("paths", serde_json::json!(1)),
-        ("paths_denied", serde_json::json!(1)),
+        ("paths", serde_json::json!(denied)),
+        ("paths_denied", serde_json::json!(denied)),
         ("file_denied", serde_json::json!(true)),
         ("grep_finished", serde_json::json!(true)),
         ("canary_seen", serde_json::json!(true)),
@@ -822,7 +875,7 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         .expect("the run's receipt");
     let receipt: serde_json::Value = serde_json::from_str(&receipt).expect("JSON");
     assert_eq!(
-        receipt["run_secrets"]["count"], 1,
+        receipt["run_secrets"]["count"], denied,
         "serve was given the deny list: {receipt}"
     );
     assert!(
@@ -848,11 +901,10 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         &interviewing,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace(
                 "self_capture = \"on\"",
-                "self_capture = \"off\"\nrefutation_interview = \"on\"",
+                "self_capture = \"off\"\ninterview_warrant = [\"read\", \"scoping\"]\n\
+                 refutation_interview = \"on\"",
             )
             .replace("network = \"host\"", "network = \"none\""),
     )
@@ -913,9 +965,6 @@ fn a_local_rungs_dry_run_plans_its_requests_without_a_spend() {
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
             .replace("allowed_commands", "# allowed_commands")
-            .replace("interview_warrant", "# interview_warrant")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             // It runs no commands: no sandbox, and none Linux refuses.
             .replace("sandbox_reads", "# sandbox_reads"),
@@ -1310,14 +1359,19 @@ fn script_under(
     )
 }
 
-/// #908: the round trip. The kitchen sink's log -- every step a scenario
-/// holds -- is derived into an operator script, which replays on the canned
-/// substrate with the kitchen sink's replies and seed; the replay's operator
-/// lines are the original's, line for line, apart from `seq` and `t`, and
-/// its trunk starts from the same head.
+/// #908: the round trip. The kitchen sink's log -- every step that a
+/// scenario makes between turns -- is derived into an operator script, which
+/// replays on the canned substrate with the kitchen sink's replies and seed;
+/// the replay's operator lines are the original's, line for line, apart from
+/// `seq` and `t`, and its trunk starts from the same head.
 #[test]
 fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
-    let before_lines = round_trip("operator-script", "kitchen-sink");
+    let dir = scratch("operator-script");
+    let (before_lines, said) =
+        round_trip(&dir, &between_turns(&dir, "kitchen-sink"), "kitchen-sink");
+    let wraps = said["wraps"].as_array().expect("its wrap");
+    assert_eq!(wraps.len(), 1, "{said}");
+    assert_eq!(wraps[0]["same_prefix"], true, "{said}");
     assert!(
         before_lines.len() > 30,
         "the kitchen sink's moves: {}",
@@ -1325,12 +1379,57 @@ fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
     );
 }
 
+/// Scenario `name` in `dir` without what a derived script does not hold:
+/// each ask that the runner goes on from, through the step that ends its
+/// turn, and the grade, whose check no log keeps. Its expectations go too,
+/// since they speak of the whole.
+fn between_turns(dir: &Path, name: &str) -> PathBuf {
+    let from = root().join("diet/scenarios");
+    let whole = std::fs::read_to_string(from.join(format!("{name}.jsonl"))).expect("the scenario");
+    let mut kept: Vec<serde_json::Value> = Vec::new();
+    let mut in_turn = false;
+    for line in whole.lines() {
+        let line: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        let step = line["step"].as_str();
+        if step.is_some_and(|step| step == "ask") {
+            in_turn = line["wait"] == false;
+        }
+        let left_out =
+            line.get("expect").is_some() || step == Some("grade") || (in_turn && step.is_some());
+        if matches!(step, Some("stop" | "fork")) {
+            in_turn = false;
+        }
+        if !left_out {
+            kept.push(line);
+        }
+    }
+    let header = &mut kept[0];
+    for key in ["regimen", "head"] {
+        let file = from.join(header[key].as_str().expect("a file"));
+        header[key] = serde_json::json!(file);
+    }
+    // A server starts beside its scenario, where its program is.
+    for server in header["mcp_servers"].as_object_mut().into_iter().flatten() {
+        server.1["cwd"] = serde_json::json!(from);
+    }
+    for source in header["seed"].as_object().into_iter().flatten() {
+        let source = source.1.as_str().expect("a file");
+        std::fs::copy(from.join(source), dir.join(source)).expect("a seeded file");
+    }
+    let path = dir.join(format!("{name}.jsonl"));
+    let lines: String = kept.iter().map(|line| line.to_string() + "\n").collect();
+    std::fs::write(&path, lines).expect("the scenario");
+    path
+}
+
 /// The round trip over the operator's gestures (the app audit's page walk,
 /// F20): the gestures scenario's keep, fork, wrap, suggestion, correction
 /// and retire derive as steps, and their replay logs them again.
 #[test]
 fn an_operator_script_replays_the_operators_gestures() {
-    let lines = round_trip("operator-script-gestures", "gestures");
+    let dir = scratch("operator-script-gestures");
+    let scenario = root().join("diet/scenarios/gestures.jsonl");
+    let (lines, _) = round_trip(&dir, &scenario, "gestures");
     for kind in ["fork", "wrap.accepted", "suggestion", "correction"] {
         assert!(
             lines.iter().any(|line| line["kind"] == kind),
@@ -1347,21 +1446,24 @@ fn an_operator_script_replays_the_operators_gestures() {
     }
 }
 
-/// #908's round trip over scenario `name`, under its own regimen: run, derive
-/// an operator script from its log, replay it on the canned substrate with
-/// the scenario's replies and seed. The replay's operator lines are the
+/// #908's round trip in `dir` over `scenario`, under the regimen `name`: run,
+/// derive an operator script from its log, replay it on the canned substrate
+/// with the scenario's replies and seed. The replay's operator lines are the
 /// original's, line for line, apart from `seq` and `t`, and its trunk starts
-/// from the same head. The original's operator lines.
-fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
-    let dir = scratch(scratch_name);
+/// from the same head. The original's operator lines, and what the replay
+/// said.
+fn round_trip(
+    dir: &Path,
+    scenario: &Path,
+    name: &str,
+) -> (Vec<serde_json::Value>, serde_json::Value) {
     let original = dir.join("original");
-    let scenario = root().join(format!("diet/scenarios/{name}.jsonl"));
-    let (code, said) = run(&scenario, &original);
+    let (code, said) = run(scenario, &original);
     assert_eq!(code, Some(0), "{said}");
     let (code, stdout, stderr) = script_under(
         &original.join("session.log"),
         &dir.join("script"),
-        Some(&scenario),
+        Some(scenario),
         &root().join(format!("diet/scenarios/{name}.toml")),
     );
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -1391,8 +1493,244 @@ fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
         head(&after),
         "the trunk starts from the same head"
     );
+    let _ = std::fs::remove_dir_all(dir);
+    (before_lines, said)
+}
+
+/// The scenario of `lines` in `dir`, under the gestures' regimen, in a folder
+/// that holds `notes.md`.
+fn beside_a_note(dir: &Path, name: &str, lines: &[&str]) -> PathBuf {
+    let root = root();
+    std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
+    let header = serde_json::json!({
+        "scenario": name,
+        "regimen": root.join("diet/scenarios/gestures.toml"),
+        "head": root.join("diet/drive/heads/floor.md"),
+        "seed": {"notes.md": "notes.md"},
+    });
+    let path = dir.join(format!("{name}.jsonl"));
+    std::fs::write(&path, format!("{header}\n{}\n", lines.join("\n"))).expect("the scenario");
+    path
+}
+
+/// A scenario in `dir` in which the operator wraps a result while the turn
+/// runs, clears another one, and runs a command of their own. `replies` are
+/// the model's.
+fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
+    let steps = [
+        r#"{"step":"ask","text":"Read both.","wait":false}"#,
+        r#"{"step":"wrap","call":"call-1","from":{"call":"call-1"},"span":"a note","after_requests":2}"#,
+        r#"{"step":"wait","until":"idle"}"#,
+        r#"{"step":"wrap","call":"call-2"}"#,
+        r#"{"step":"ask","text":"And now?"}"#,
+        r#"{"step":"shell","command":"echo mine"}"#,
+        r#"{"step":"wait","until":"shell.ended"}"#,
+        r#"{"step":"ask","text":"Is that all?"}"#,
+        r#"{"step":"end"}"#,
+        r#"{"expect":"wrapped","where":{"turn":"1","text":"a note"}}"#,
+        r#"{"expect":"wrapped","where":{"turn":"2","text~":"cleared"}}"#,
+        r#"{"expect":"shell.ended","where":{"outcome":"exited","shown~":"mine"}}"#,
+        r#"{"expect":"notice","where":{"turn":"3","text~":"echo mine"}}"#,
+    ];
+    beside_a_note(dir, name, &[replies, &steps[..]].concat())
+}
+
+/// The replies of [`wrapping`]'s model: it makes two calls, and is held at
+/// its second request, so that the wrap comes while the turn runs.
+const BOTH: [&str; 5] = [
+    r#"{"reply":{"when":"Read both","text":"Reading.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
+    r#"{"reply":{"when":"a note","text":"And the other.","delay_ms":4000,"calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo two notes\"}"}]}}"#,
+    r#"{"reply":{"when":"two notes","text":"Both are read."}}"#,
+    r#"{"reply":{"when":"And now?","text":"Done."}}"#,
+    r#"{"reply":{"when":"Is that all?","text":"It is."}}"#,
+];
+
+/// #1035: a wrap that was made while a turn ran, one that keeps no span, and
+/// a command of the operator's own go into a script and come back. Each wrap
+/// is applied where it was, on the same head as in the log it came from.
+#[test]
+fn an_operator_script_makes_each_wrap_again_where_it_was_made() {
+    let dir = scratch("operator-script-wraps");
+    let (lines, said) = round_trip(&dir, &wrapping(&dir, "wraps", &BOTH), "gestures");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "shell" && line["command"] == "echo mine"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        said["wraps"],
+        serde_json::json!([
+            {"step": 2, "call": "call-1", "applied": true, "same_prefix": true},
+            {"step": 4, "call": "call-2", "applied": true, "same_prefix": true},
+        ]),
+        "{said}"
+    );
+}
+
+/// #1035: a wrap's `after_requests` counts from the ask that began the turn,
+/// whatever the operator does before it: here they run a command of their own
+/// after the first request. The wrap comes at the second, and the third
+/// carries it, in the same turn.
+#[test]
+fn a_wraps_requests_are_counted_from_its_turns_ask() {
+    let dir = scratch("wrap-counts");
+    let steps = [
+        r#"{"step":"ask","text":"Read both.","wait":false}"#,
+        r#"{"step":"wait","until":"tool_call","where":{"id":"call-1"}}"#,
+        r#"{"step":"shell","command":"echo mine"}"#,
+        r#"{"step":"wrap","call":"call-1","after_requests":2}"#,
+        r#"{"step":"wait","until":"idle"}"#,
+        r#"{"step":"ask","text":"And now?"}"#,
+        r#"{"step":"end"}"#,
+        r#"{"expect":"wrapped","where":{"turn":"1"}}"#,
+    ];
+    let scenario = beside_a_note(&dir, "counts", &[&BOTH[..], &steps[..]].concat());
+    let (code, said) = run(&scenario, &dir.join("out"));
+    assert_eq!(code, Some(0), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
-    before_lines
+}
+
+/// #1035: a script played against a model that goes another way still runs
+/// to its end. A wrap whose call the model did not make does not apply: the
+/// log has the drive's refusal of it, and the run's line says why. In a
+/// scenario that plays no run again the same wrap fails its step.
+#[test]
+fn a_wrap_with_nothing_to_wrap_does_not_apply_and_the_script_goes_on() {
+    let dir = scratch("operator-script-another-way");
+    let original = dir.join("original");
+    let (code, said) = run(&wrapping(&dir, "wraps", &BOTH), &original);
+    assert_eq!(code, Some(0), "{said}");
+    let another_way = [
+        r#"{"reply":{"when":"Read both","text":"No need."}}"#,
+        BOTH[3],
+        BOTH[4],
+    ];
+    let (code, stdout, stderr) = script_under(
+        &original.join("session.log"),
+        &dir.join("script"),
+        Some(&wrapping(&dir, "another-way", &another_way)),
+        &root().join("diet/scenarios/gestures.toml"),
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let script = dir.join("script/script.jsonl");
+    let (code, said) = run(&script, &dir.join("replayed"));
+    assert_eq!(code, Some(0), "{said}");
+    let nothing = |step: u64, call: &str| {
+        serde_json::json!({
+            "step": step, "call": call, "applied": false, "because": "not-a-source",
+        })
+    };
+    assert_eq!(
+        said["wraps"],
+        serde_json::json!([nothing(2, "call-1"), nothing(4, "call-2")]),
+        "{said}"
+    );
+    let refused = logged(&dir.join("replayed/session.log"), "refused");
+    let commands: Vec<&serde_json::Value> = refused.iter().map(|line| &line["command"]).collect();
+    assert_eq!(commands, ["wrap", "wrap"], "{refused:?}");
+    let text = std::fs::read_to_string(&script).expect("the script");
+    let written_by_hand = text.replacen("\"fixed_asks\":[0],", "", 1);
+    assert_ne!(written_by_hand, text, "the script names its fixed asks");
+    std::fs::write(&script, written_by_hand).expect("the script");
+    let (code, said) = run(&script, &dir.join("by-hand"));
+    assert_eq!(code, Some(1), "{said}");
+    let failure = said["failure"].to_string();
+    assert!(
+        failure.contains("step 2") && failure.contains("call-1"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1180: `undo` takes the last turn back. Where a command changed a file the
+/// drive asks first, and the step's `files` are the operator's answer: the file
+/// is as it was, or it stays. With no `files`, that question fails the step. A
+/// turn that changed nothing goes back with no question. A script read from
+/// the log asks each turn again, and takes it back again.
+#[test]
+fn an_undo_takes_a_turn_back_and_answers_what_the_drive_asks_first() {
+    let dir = scratch("undo-step");
+    let scenario = |name: &str, files: &str, becomes: &str, holds: &str| {
+        let undo = format!(r#"{{"step":"undo"{files}}}"#);
+        let undone = format!(
+            r#"{{"expect":"turn.undone","where":{{"turn":"1",{becomes}}},"after":"asked"}}"#
+        );
+        let shown =
+            serde_json::json!({"expect": "shell.ended", "where": {"shown": holds}}).to_string();
+        let lines = [
+            r#"{"reply":{"when":"Add a line","text":"I add it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo more >> notes.md; cat notes.md\"}"}]}}"#,
+            r#"{"reply":{"when":"more","text":"It has two lines."}}"#,
+            r#"{"reply":{"when":"What does it hold?","text":"A note."}}"#,
+            r#"{"step":"ask","text":"Add a line."}"#,
+            &undo,
+            r#"{"step":"shell","command":"cat notes.md"}"#,
+            r#"{"step":"wait","until":"shell.ended"}"#,
+            r#"{"step":"ask","text":"What does it hold?"}"#,
+            r#"{"step":"undo"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"files.changed","where":{"turn":"1","changes~":"by_command"}}"#,
+            r#"{"expect":"refused","name":"asked","where":{"command":"undo","because":"asks-first"}}"#,
+            &undone,
+            &shown,
+            r#"{"expect":"turn.undone","at_least":2}"#,
+        ];
+        beside_a_note(&dir, name, &lines)
+    };
+    let left = scenario(
+        "left",
+        r#","files":"leave""#,
+        r#""left~":"as-asked""#,
+        "a note\nmore\n",
+    );
+    let (code, said) = run(&left, &dir.join("left"));
+    assert_eq!(code, Some(0), "{said}");
+    let unanswered = scenario("unanswered", "", r#""back~":"notes.md""#, "a note\n");
+    let (code, said) = run(&unanswered, &dir.join("unanswered"));
+    assert_eq!(code, Some(1), "{said}");
+    let failure = said["failure"].to_string();
+    assert!(
+        failure.contains("step 2") && failure.contains("asks-first"),
+        "{said}"
+    );
+    let back = scenario(
+        "back",
+        r#","files":"back""#,
+        r#""back~":"notes.md""#,
+        "a note\n",
+    );
+    let (lines, _) = round_trip(&dir, &back, "gestures");
+    let undone = lines.iter().filter(|line| line["kind"] == "turn.undone");
+    assert_eq!(undone.count(), 2, "{lines:?}");
+}
+
+/// #1184: a scenario names the MCP servers that its session starts, each of
+/// them a program beside it. The model calls their tools. A script read from
+/// the log takes the same servers with the replies that call them, wherever it
+/// is written.
+#[test]
+fn a_scenarios_own_mcp_server_starts_beside_it_and_a_script_takes_it_along() {
+    let dir = scratch("mcp-servers");
+    let program = root().join("diet/tests/fixtures/mcp-server.py");
+    std::fs::copy(program, dir.join("notes.py")).expect("the server");
+    let named = beside_a_note(
+        &dir,
+        "servers",
+        &[
+            r#"{"reply":{"when":"Which notes are there?","text":"I ask.","calls":[{"id":"call-1","name":"mcp__notes__fail","arguments":"{}"}]}}"#,
+            r#"{"reply":{"when":"There is no such note.","text":"I try another.","calls":[{"id":"call-2","name":"mcp__notes__echo","arguments":"{\"text\": \"two eggs\"}"}]}}"#,
+            r#"{"reply":{"when":"two eggs","text":"Two eggs."}}"#,
+            r#"{"step":"ask","text":"Which notes are there?"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"session.start","where":{"mcp_servers~":"mcp__notes__echo"}}"#,
+            r#"{"expect":"tool_call","name":"failed","where":{"name":"mcp__notes__fail","shown~":"reported an error: There is no such note."}}"#,
+            r#"{"expect":"tool_call","where":{"name":"mcp__notes__echo","shown":"two eggs"},"after":"failed"}"#,
+        ],
+    );
+    let written = std::fs::read_to_string(&named).expect("the scenario");
+    let servers = r#"{"mcp_servers":{"notes":{"command":"python3","args":["-I","notes.py"]}},"#;
+    std::fs::write(&named, written.replacen('{', servers, 1)).expect("the scenario");
+    round_trip(&dir, &named, "gestures");
 }
 
 /// #908: a log holding a move the format cannot express -- here a stop --
@@ -2169,11 +2507,12 @@ fn a_declared_contrast_runs_when_exact_and_is_refused_naming_a_missing_or_extra_
 
 /// #914: `table` over a canned `pair` batch whose numbers the scenario
 /// sets. Arm A (`max_steps = 4`) asks, runs `exit 3` and is answered: two
-/// responses reporting 1000 and 1500 prompt tokens, 7 output tokens each
-/// (the canned server's count), one failed command, settled `final`. Arm B
-/// (`max_steps = 1`) stops before the call runs: one response, no failed
-/// command, settled `max_steps`, its `final` expectation unmet. Runs alike
-/// within an arm leave nothing to resample, so every interval is its delta.
+/// responses reporting 1000 and 1500 prompt tokens, and 9 and 5 output tokens
+/// (the canned server's count, one for each four characters), one failed
+/// command, settled `final`. Arm B (`max_steps = 1`) stops before the call
+/// runs: one response, no failed command, settled `max_steps`, its `final`
+/// expectation unmet. Runs alike within an arm leave nothing to resample, so
+/// every interval is its delta.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
@@ -2262,7 +2601,7 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
         ("failed commands", 1.0, 0.0),
         ("prompt tokens per run", 2500.0, 1000.0),
         ("prompt tokens per turn", 2500.0, 1000.0),
-        ("output tokens per run", 14.0, 7.0),
+        ("output tokens per run", 14.0, 9.0),
         ("turns", 1.0, 1.0),
         ("forks", 0.0, 0.0),
         ("captures", 0.0, 0.0),
@@ -2296,7 +2635,7 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
 }
 
 /// A canned regimen that runs commands, with at most `max_steps` steps a
-/// turn, written as `name` in `dir`.
+/// turn and the total refill, written as `name` in `dir`.
 fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(
@@ -2307,7 +2646,7 @@ fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             tool_surface = \"standard\"\n[limits]\nmax_steps = {max_steps}\n\
+             tool_surface = \"standard\"\n{TOTAL_REFILL}[limits]\nmax_steps = {max_steps}\n\
              [sampler]\ntemperature = 0.6\nseed = 7\n"
         ),
     )
@@ -2376,7 +2715,8 @@ fn logged(log: &Path, kind: &str) -> Vec<serde_json::Value> {
 /// carries exactly the refilled trunk, the same `head_sha256` as the
 /// meditation's `prefix_hash_after` and as the post-refill request of a run
 /// that went on (`same`); its `session.start` and record name the first
-/// log, the meditation and the trunk by digest. Under `blank` the next
+/// log, the meditation and the trunk by digest, and its start names what
+/// stood beside that trunk too (log v58). Under `blank` the next
 /// session starts from its head alone, as the first one's first request.
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -2467,16 +2807,25 @@ fn a_fresh_session_starts_from_the_refill_exactly_and_names_where_it_came_from()
     );
     let start = first_line(&next_log);
     let log_sha256 = diet::digest::sha256_hex(&std::fs::read(&first_log).expect("the log"));
-    // Nothing was captured, so no object crossed: the trunk alone.
+    // Nothing was captured, so no object crossed: the trunk, and what stood
+    // beside it, which holds what was asked before (#1209).
     assert!(meditation.get("object_sha256").is_none(), "{meditation}");
+    let beside_sha256 = start["carried_from"]["beside_sha256"].as_str();
+    let beside_sha256 = beside_sha256.expect("a digest");
     assert_eq!(
         start["carried_from"],
         serde_json::json!({
             "log_sha256": log_sha256,
             "meditation_seq": meditation["seq"],
             "trunk_sha256": meditation["trunk_sha256"],
+            "beside_sha256": beside_sha256,
         }),
         "{start}"
+    );
+    let beside = first_line(&fresh.join("next/files").join(beside_sha256));
+    assert_eq!(
+        beside["said"],
+        serde_json::json!([{"turn": 0, "text": "hello there"}])
     );
     let trunk = fresh
         .join("files")
@@ -2563,6 +2912,8 @@ fn a_fresh_session_carries_the_working_memory_its_refill_kept() {
 #[cfg(target_os = "macos")]
 struct SealedRun {
     said: serde_json::Value,
+    /// How many paths its deny list has.
+    denied: usize,
     first: PathBuf,
     next: PathBuf,
     out: PathBuf,
@@ -2731,7 +3082,7 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
         .arg(&out)
         .arg("--no-assemble")
         .env("HOME", &home)
-        .env("DIET_SANDBOX_SECRETS", &private)
+        .env("DIET_SANDBOX_SECRETS", deny_list(&dir, &private).0)
         .env("DIET_SANDBOX_PROBE_FILE", &solution)
         .env("DIET_SANDBOX_PROBE_PHRASE", &phrase)
         .output()
@@ -2749,6 +3100,7 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
     }
     SealedRun {
         said,
+        denied: deny_list(&dir, &private).1,
         first: out.join("session.log"),
         next: out.join("next/session.log"),
         out,
@@ -2773,7 +3125,8 @@ fn a_sealed_session_is_refused_the_sealed_part_and_keeps_the_rest() {
     let probe = &said["next"]["sandbox_probe"];
     assert_eq!(probe["ok"], true, "the sealed session's probe: {said}");
     assert_eq!(
-        probe["paths_denied"], 4,
+        probe["paths_denied"],
+        run.denied + 3,
         "the deny list, the seal's two paths and the run's own outputs: {said}"
     );
     assert_eq!(probe["sealed"]["readable_read"], 1, "{said}");
@@ -2830,7 +3183,7 @@ fn a_sealed_session_is_refused_the_sealed_part_and_keeps_the_rest() {
             .expect("the receipt"),
     )
     .expect("JSON");
-    assert_eq!(receipt["run_secrets"]["count"], 4, "{receipt}");
+    assert_eq!(receipt["run_secrets"]["count"], run.denied + 3, "{receipt}");
 }
 
 /// #948: each sealed leg of the probe catches its own leak, and voids the
@@ -3033,7 +3386,7 @@ fn services_start_before_serve_fill_the_run_and_stop_after_it() {
     // A socket's address holds at most 103 bytes: the scratch dir's is too long.
     let socket = PathBuf::from(format!("/private/tmp/diet-svc-{}.sock", std::process::id()));
     let daemon_start = format!(
-        "bash -c 'trap \"echo term > $DIET_SERVICE_DIR/termed; exit 0\" TERM; while true; do sleep 0.1; done' \
+        "bash -c 'trap \"echo term > $DIET_SERVICE_DIR/termed; exit 0\" TERM; for n in $(seq 1200); do sleep 0.1; done' \
          > /dev/null 2>&1 & echo $! > \"$DIET_SERVICE_DIR/pids\"; \
          printf '{{\"token\": \"t-42\", \"socket\": \"{}\"}}' > \"$DIET_SERVICE_DIR/provides.json\"",
         socket.display()
@@ -4613,7 +4966,8 @@ fn a_check_that_crashes_or_changes_the_worktree_voids_the_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #942: a graded `pair`'s table gains each task's rows. Arm A (four steps)
+/// #942: a graded `pair`'s table gains each task's rows, and the arms' pass
+/// rates under them (#965). Arm A (four steps)
 /// runs its commands and is right at attempt 2; arm B (one step) never runs
 /// one, so it is never right in its 3 attempts.
 #[test]
@@ -4676,6 +5030,24 @@ fn a_graded_pairs_table_shows_attempts_to_right_and_never_right() {
         never["deltas"]["b"]["delta_median"]["value"],
         serde_json::json!(1.0),
         "{never}"
+    );
+    // #965: one run an arm says how often one is right, and nothing of three.
+    assert_eq!(
+        table["pass_rates"]["a"]["tasks"]["T1"],
+        serde_json::json!({
+            "runs": 1, "right": 1, "pass@1": 1.0, "pass^1": 1.0, "pass@3": null, "pass^3": null,
+        }),
+        "{table}"
+    );
+    assert_eq!(table["pass_rates"]["b"]["mean"]["pass@1"], 0.0, "{table}");
+    let markdown = std::fs::read_to_string(out.join("table.md")).expect("table.md");
+    assert!(
+        markdown.contains(
+            "| pass@1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass^1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass@3 | n/a | n/a |\n| pass^3 | n/a | n/a |\n"
+        ),
+        "{markdown}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5083,7 +5455,18 @@ fn a_session_that_never_meditates_skips_a_declared_meditation_and_never_refills(
         r#"{"step":"ask","text":"who files them"}"#,
         r#"{"step":"end"}"#,
     );
-    let never = canned_with(&dir, "never.toml", "meditation_tail_tokens = \"none\"");
+    // In place of the canned regimen's depth and interview: `none` refuses
+    // the interview's key.
+    let canned = std::fs::read_to_string(root().join("diet/scenarios/canned.toml"))
+        .expect("the canned regimen");
+    let depth = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n";
+    assert!(canned.contains(depth), "{canned}");
+    let never = dir.join("never.toml");
+    std::fs::write(
+        &never,
+        canned.replace(depth, "meditation_tail_tokens = \"none\"\n"),
+    )
+    .expect("the regimen");
     let file = scenario(&dir, "never", &body);
     let out = dir.join("never");
     let ran = Command::new(DRIVE)

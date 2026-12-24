@@ -1,7 +1,9 @@
 # The floor regimen: a driven session against the maintainer's floor with the
 # product on -- the model's commands, interview forks and self-capture -- so a
 # first drive shows a tool call, a fork and a meditation (the maintainer's
-# ruling on #721). Every other lever is at its default.
+# ruling on #721). The interviews after a read, and after an ask marked as
+# scoping, are off since 2026-12-22 (#1163). The fork that a first drive shows
+# is the question before its meditation. Every other lever is at its default.
 # `diet/drive/BEGIN.md` is how to run it.
 #
 # The floor is the 3.8 line's config r2 (#497): Qwen3.8 27B as EXL3 on
@@ -32,15 +34,16 @@ sandbox_reads = "all"
 approval = "none"
 approval_policy = "approvals are off: every command runs without a gate decision or a prompt; the sandbox confines writes to the worktree"
 
-# Interview forks: the gated warrant, one fork per gap, on a read or a
-# scoping-marked ask. They answer through the record tools, in ask set t2,
-# whose priming ships with it.
-interview_warrant = ["read", "scoping"]
-fork_asks = "t2"
-capture_modality = "tools"
-
 # The model records what it learns as it goes, at the default cadence.
 self_capture = "on"
+
+# The model is asked one question before each rebuild of the context. This is
+# the default, and it stands here for what it does at `xhigh`. The context is
+# rebuilt at about 142,400 tokens of the window's 163,840. Just below that size
+# one step may write about 11,400 tokens, its thinking among them, and a step
+# that needs more is cut off and its turn fails. With "off" the context is
+# rebuilt at about 130,800 tokens, and one step may write about 23,000.
+meditation_interview = "on"
 
 # The level T1 runs at (the maintainer, 2026-10-09), declared so the record
 # names what was sent. "none" is the format's spelling for no cap: serve

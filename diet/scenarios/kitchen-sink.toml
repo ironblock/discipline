@@ -1,81 +1,89 @@
-# The kitchen sink (#798): one session on the canned scenario substrate
-# showing every lever that writes a line to the log, each with the value
-# that has the most to show. Its log is the page's `kitchen-sink` example.
-# It runs on `canned-scenario-windowed`, whose declared 37615-token window
-# lets the budget meditation fire at a turn's end and the window meditation
-# inside a later turn: its line is the window less the 33000-token native
-# reserve and a fork's 615-token room (#931).
+# The kitchen sink (#798): one of everything. It is one session in which each
+# thing that the harness does today happens once or a few times, on the canned
+# scenario substrate. Its log is the page's `kitchen-sink` example. The README
+# beside this file says what is not in it.
+#
+# It begins with what the desktop app runs with (`diet/drive/own-server.toml`)
+# and adds what that regimen leaves off. A value that differs from the app's
+# has its reason beside it.
 arm = "rehearsal"
 dogma_version = 0
 
+# Its window is 37,615 tokens, so that it is full after a few turns. The app
+# takes the window that its server has.
 substrate = "canned-scenario-windowed"
 substrate_reasoning = "off"
 substrate_hardware = "b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513"
 
+# No sandbox. Each system refuses in words of its own, and this runs on Linux too.
 isolation = "none"
 approval = "none"
 approval_policy = "approvals are off: every command runs without a gate decision or a prompt"
 tool_surface = "standard"
-mechanical_capture = "on"
-# Each `bash`, `edit` and `write` result ends with what the call changed
-# (#1149): the PNG's `bash` names `shot.png` new and not shown, the edit
-# `notes.md` by its lines, and the background build says it was not counted.
-call_changes = "on"
-# `edit` refuses a file whose text the context does not show (#1150): the
-# edit after the model's own write of notes.md runs, and turn 6's edit of it,
-# its reads compacted away by then, is refused.
+# An edit of a file whose text the context does not show is refused.
 edit_requires_shown = "on"
 
-# Four warrants fork on their own; `open` shadows, offered as a chip the operator accepts (#1031). It fired once as a
-# live warrant, so the example still shows every other one firing by itself (the app audit's page walk, F20).
-interview_warrant = ["read", "scoping", "evidence", "trouble"]
-interview_shadow = ["open"]
-interview_shadow_offer = "chips"
-interview_cadence = "per_class"
+# A rebuild of the context asks the model for its notes first, and keeps the
+# last steps, as in the app. The app keeps up to 15,000 tokens of whole turns.
+# Here it is less, so that the last rebuild keeps some turns and drops others.
+meditation_interview = "on"
+meditation_tail_tokens = 3000
+meditation_collapsed_tokens = 15000
+# The model reads the notes over before the rebuild, in parts of four. Two go
+# at once where the window has room for both. A note that the person flagged and
+# no answer speaks to holds the rebuild.
+meditation_audit = "on"
+meditation_audit_chunk_notes = 4
+meditation_audit_concurrency = 2
+reconcile_gate = "refuse"
+meditation_warm = "on"
+meditation_tool_outputs = "reference"
+# Only the last rebuild has more notes than this, and it shows one shortened.
+render_budget_tokens = 300
+archive_recall = "literal"
+
+# A server that limits requests is waited for, as in the app.
+api_retries = 5
+api_retry_after_max_seconds = 60
+
+# What fills working memory beside the person: the model's own record, and the
+# files that its calls change.
+self_capture = "on"
+self_capture_contract = "c4"
+mechanical_capture = "on"
+
+# Side questions, in the newest set of asks. A message that the person marks as
+# scoping asks one after its turn. A long output asks one while the model goes
+# on. The question that a read would ask is only offered, and the person takes
+# it or not.
+fork_asks = "v6"
+interview_warrant = ["scoping", "evidence"]
 interview_timing = "during_turn"
-interview_skip_self_recorded = "off"
-capture_modality = "fields"
-fork_asks = "v4"
-fork_view = "last_turn"
+interview_shadow = ["read"]
+interview_shadow_offer = "chips"
 fork_delivery = "advisory"
 
-self_capture = "on"
+# A command that fails is asked about after its turn, and so is one message of
+# the person, as it arrives. The count begins at 99, so only one message comes
+# 117 steps after.
+refutation_interview = "on"
+refutation_operator_cooldown_steps = 117
+
+# The person starts it in another phase than this one.
 phase_library = "starter"
 starting_phase = "plan"
 
-max_output_tokens = 512
-# 4,800 tokens of the 37615-token window, as 0.2 of 24000 was before #931.
-meditation_at_context_fraction = 0.1276
-meditation_every_turns = 6
-meditation_audit = "on"
-meditation_warm = "on"
-meditation_tail_tokens = 400
-meditation_tool_outputs = "reference"
-render_budget_tokens = 120
-archive_recall = "literal"
-reconcile_gate = "refuse"
-# Two audit chunks in flight at once (#854): a meditation's audit over more
-# than eight notes asks in chunks of eight, each line carrying its `chunk`.
-meditation_audit_chunk_notes = 8
-meditation_audit_concurrency = 2
-
-# The refutation interview (#878): a failed command asks REFUTE_Q in the
-# turn's gap, and the operator's message as it arrives, before the turn reads
-# it (#904), each source cooled on its own. The operator's cooldown is 112
-# steps: its counter starts at 99 and reaches 112 at turn 6's ask, so that ask
-# is asked about on arrival -- the turn whose `cat missing.txt` fails and takes
-# the gap's fork, both triggers in one turn -- and no later ask comes 112 steps
-# after it.
-refutation_interview = "on"
-refutation_operator_cooldown_steps = 112
+# Room in the window for a side question while the model works.
+max_output_tokens = 8192
 
 [tool_output]
-max_lines = 20
+# The default is 2,000. One command here prints more than this.
+max_lines = 200
 
 [limits]
-max_steps = 4
+# Serve asks for a bound where no sandbox holds the commands. No turn reaches it.
+max_steps = 20
 
 [sampler]
 temperature = 0.6
 top_p = 0.95
-seed = 7

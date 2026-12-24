@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "discipline-diet"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "image",
  "pest",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "discipline-diet-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "discipline-diet",
  "serde_json",

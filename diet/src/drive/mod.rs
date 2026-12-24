@@ -108,6 +108,8 @@ pub mod grade;
 pub mod hosted;
 pub mod instructions;
 pub mod mcp;
+pub mod mcp_link;
+pub mod mcp_servers;
 pub mod operator_script;
 pub mod output;
 pub mod own_server;
@@ -116,8 +118,10 @@ pub mod paths;
 pub mod probe;
 pub mod profile;
 pub mod projection;
+pub mod refused;
 pub mod regimen;
 pub mod registry;
+pub mod resume;
 pub mod scenario;
 pub mod script;
 pub mod serve;
@@ -125,6 +129,7 @@ pub mod served;
 pub mod services;
 pub mod session;
 pub mod sessions;
+pub mod shell;
 pub mod shell_gate;
 pub mod shown;
 pub mod shown_files;
@@ -132,6 +137,7 @@ pub mod slash;
 pub mod standard;
 pub mod table;
 pub mod tool_loop;
+pub mod undo;
 pub mod warrants;
 
 use std::cell::Cell;
@@ -865,6 +871,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
         run: None,
         rehearsing_as: None,
         carried_from: None,
+        resumed_from: None,
     }];
     let mut unspellable: Vec<Unspellable> = Vec::new();
     let mut uncaptured: Vec<Uncaptured> = Vec::new();
@@ -940,11 +947,11 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
         // means either that the reply carried no reasoning field -- the
         // ordinary pass -- or that the dialect declares nowhere to look,
         // which is no evidence at all. `Answer` cannot tell those apart.
-        // The place that can is where the dialect is chosen, and both
-        // dialects this crate ships declare the path; a control run under
-        // one that does not is a control that cannot fail, which is a gap
-        // in the DIALECT rather than something this branch can measure its
-        // way out of.
+        // The place that can is where the dialect is chosen, and each
+        // dialect of this wire that this crate ships declares the field; a
+        // control run under one that does not is a control that cannot
+        // fail, which is a gap in the DIALECT rather than something this
+        // branch can measure its way out of.
         let reasoning_chars = answered
             .reasoning
             .as_deref()
@@ -1466,14 +1473,13 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process;
-    use std::time::Duration;
 
     use crate::client::Client;
     use crate::client::shape::{
         Concurrency, Dialect, Limits, Message, RequestShape, Role, SamplerCard, SamplerSetting,
         Serving,
     };
-    use crate::client::stub::{Act, Stub};
+    use crate::client::stub::{Act, PATIENCE, Stub};
     use crate::client::transport::{Endpoint, Http};
     use crate::formats::record::json::Value;
     use crate::formats::record::{
@@ -1561,8 +1567,8 @@ mod tests {
             messages: vec![Message::new(Role::User, "replaced per call")],
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: Duration::from_millis(2_000),
-                call: Duration::from_millis(4_000),
+                attempt: PATIENCE,
+                call: PATIENCE * 2,
                 max_output_tokens: 128,
                 // One retry, so `a_retried_call_archives_each_attempt_with_\
                 // what_that_attempt_sent` has a second attempt to archive. The

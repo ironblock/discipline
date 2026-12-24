@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bytes, count, lines, ms, rate, took, tokens } from './format.ts';
+import { bytes, count, lines, ms, rate, size, took, tokens } from './format.ts';
 
 describe('a duration, as the stats print it', () => {
   it('picks its unit by what it rounds to, so it never prints the upper bound of a unit', () => {
@@ -25,6 +25,10 @@ describe('the other numbers the surface prints', () => {
 
   it('tokens: whole under a thousand, one decimal under ten thousand, then tenths of a thousand', () => {
     expect([tokens(999), tokens(1_512), tokens(9_949), tokens(9_999), tokens(18_009), tokens(123_456)]).toEqual(['999', '1.5k', '9.9k', '10k', '18k', '123.5k']);
+  });
+
+  it('size: bytes, then tenths of the largest unit that it reaches', () => {
+    expect([size(1_023), size(1_536), size(256 * 1024 ** 2), size(3.1 * 1024 ** 3)]).toEqual(['1023 B', '1.5 KB', '256.0 MB', '3.1 GB']);
   });
 
   it('count: grouped by thousands', () => {

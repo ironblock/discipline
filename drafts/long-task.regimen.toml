@@ -4,8 +4,9 @@
 # From the T1 drafts (drafts/t1-session-one-flashnext.regimen.toml): the sandbox, host network, reads everywhere, no
 # approval prompts, the chrome-devtools passthrough, and the standard tools beside bash.
 # Bound here and nowhere else: the substrate, its sampler and the declared window.
-# Every other lever is unbound, so it is at the harness's default. No interview lever is bound: no fork fires, no
-# working memory is kept, and nothing rebuilds the context when the window fills.
+# Every other lever is unbound, so it is at the harness's default. `meditation_interview` is off and no other
+# interview lever is bound: no fork fires, no working memory is kept, and nothing rebuilds the context when the window
+# fills.
 #
 # The endpoint, the head, the worktree and the output cap are `serve`'s command line, not this file.
 arm = "long-task"
@@ -19,6 +20,12 @@ substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128a
 # The session's declared window, below the 524,288 the server serves. This one line sets it; the runner's --window
 # writes another value into the copy a run is started under.
 context_window = 131072
+
+# This is the task without a rebuild of the context. drafts/long-task-interview.regimen.toml is the task with one. With
+# none, nothing is kept by the two numbers. They are 0 so that the start line names no tail.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 
 isolation = "sandbox"
 network = "host"

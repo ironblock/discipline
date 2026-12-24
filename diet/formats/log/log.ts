@@ -4,12 +4,14 @@
 // i64, and a JavaScript number is exact only to 2^53. A `timings`
 // millisecond may carry a fraction, written as the server wrote it.
 
-export const VERSION = 54;
-export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54] as const;
+export const VERSION = 60;
+export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60] as const;
 export const PRESENCE_WINDOW_MS = 2000;
+export const OUTPUT_FILE_MOST = 268435456;
+export const BACKGROUND_OUTPUT_MOST = 1073741824;
 
-export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped"] as const;
-export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long"] as const;
+export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "effort.changed", "ask.returned", "earlier.left_out", "shell", "shell.ended", "mcp.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped", "files.awaited", "files.changed", "turn.undone"] as const;
+export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long", "effort-fixed", "no-commands", "nothing-to-undo", "not-rebuilt", "asks-first"] as const;
 export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
 export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
 export type Authority = (typeof AUTHORITIES)[number];
@@ -47,6 +49,12 @@ export type Kind =
   | "steered"
   | "steer.returned"
   | "model.changed"
+  | "effort.changed"
+  | "ask.returned"
+  | "earlier.left_out"
+  | "shell"
+  | "shell.ended"
+  | "mcp.ended"
   | "phase.ruled"
   | "phase.proposed"
   | "phase.answered"
@@ -68,6 +76,9 @@ export type Kind =
   | "request.retried"
   | "grade"
   | "meditation.skipped"
+  | "files.awaited"
+  | "files.changed"
+  | "turn.undone"
 ;
 
 export type State =
@@ -111,6 +122,10 @@ export type Command =
   | "steer"
   | "take-back"
   | "change-model"
+  | "change-effort"
+  | "shell"
+  | "stop-shell"
+  | "undo"
 ;
 
 export type Refusal =
@@ -154,6 +169,11 @@ export type Refusal =
   | "model-fixed"
   | "no-such-model"
   | "too-long"
+  | "effort-fixed"
+  | "no-commands"
+  | "nothing-to-undo"
+  | "not-rebuilt"
+  | "asks-first"
 ;
 
 export type FailReason =
@@ -218,6 +238,7 @@ export type ToolRefusal =
   | "unknown_tool"
   | "denylist"
   | "declined"
+  | "server_gone"
 ;
 
 export type EngineIdentity =
@@ -323,11 +344,37 @@ export type BackgroundStatus =
   | "cancelled"
 ;
 
+export type ShellOutcome =
+  | "exited"
+  | "killed"
+  | "stopped"
+  | "timed-out"
+  | "not-run"
+;
+
 export type SuggestionOutcome =
   | "accepted"
   | "rejected"
   | "unanswered"
   | "withdrawn"
+;
+
+export type FileChange =
+  | "new"
+  | "gone"
+;
+
+export type FileStays =
+  | "changed-since"
+  | "not-the-turns"
+  | "changed-meanwhile"
+  | "older"
+  | "no-copy"
+  | "in-the-way"
+  | "unwritable"
+  | "ignored"
+  | "outside"
+  | "as-asked"
 ;
 
 export interface HeadMessage {
@@ -380,6 +427,21 @@ export interface CarriedFrom {
   rerooted?: number;
   rerooted_trunk_sha256?: string;
   rerooted_object_sha256?: string;
+  beside_sha256?: string;
+}
+
+export interface ResumedFrom {
+  log_sha256: string;
+  opened: number;
+  last_seq: number;
+  turns: number;
+  trunk_sha256: string;
+  refilled?: boolean;
+  object_sha256?: string;
+  beside_sha256: string;
+  tangent?: string;
+  tangent_messages?: number;
+  tangents?: number;
 }
 
 export interface TemplateKwargs {
@@ -414,6 +476,18 @@ export interface InstructionFile {
   sha256: string;
 }
 
+export interface McpServer {
+  name: string;
+  program?: string;
+  program_version?: string;
+  tools?: string[];
+  titles?: string[];
+  tools_sha256?: string;
+  tools_tokens?: number;
+  failed?: string;
+  said?: string;
+}
+
 export interface NoteLine {
   entry: string;
   op: PatchOp;
@@ -435,6 +509,19 @@ export interface PassedOverRegion {
   why: string;
   tag?: string;
   text: string;
+}
+
+export interface ChangedFile {
+  path: string;
+  change?: FileChange;
+  added?: number;
+  removed?: number;
+  by_command?: boolean;
+}
+
+export interface LeftFile {
+  path: string;
+  why?: FileStays;
 }
 
 export interface ToolCallPiece {
@@ -484,7 +571,7 @@ export type SessionStartLine = {
   seq: number;
   t: number;
   kind: "session.start";
-  version: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54;
+  version: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60;
   opened: number;
   model: string;
   head: HeadMessage[];
@@ -530,6 +617,11 @@ export type SessionStartLine = {
   answer_tools_sha256?: string[];
   carried_from?: CarriedFrom;
   carried_source?: string[];
+  cwd?: string;
+  resumed_from?: ResumedFrom;
+  worktree_start_sha256?: string;
+  mcp_servers?: McpServer[];
+  mcp_results?: string;
 } & ({ substrate: string; registry_sha256: string } | { substrate?: never; registry_sha256?: never });
 
 export type AskLine = {
@@ -734,6 +826,7 @@ export type PatchLine = {
   tangent?: string;
   reason?: string;
   refuted?: Refuted;
+  carried?: boolean;
 } & ({ fork: number; lane?: never } | { lane: string; fork?: never });
 
 export type MeditationLine = {
@@ -774,6 +867,7 @@ export type MeditationLine = {
   newest_turn_tokens?: number;
   refilled_anyway?: boolean;
   empty?: boolean;
+  earlier_left_out?: boolean;
   trunk_sha256?: string;
   object_sha256?: string;
   restored_files?: string[];
@@ -913,6 +1007,65 @@ export type ModelChangedLine = {
   window_by: string;
 };
 
+export type EffortChangedLine = {
+  seq: number;
+  t: number;
+  kind: "effort.changed";
+  from?: string;
+  to?: string;
+  request?: number;
+  said?: string;
+};
+
+export type AskReturnedLine = {
+  seq: number;
+  t: number;
+  kind: "ask.returned";
+  text: string;
+  files?: RecordedFile[];
+};
+
+export type EarlierLeftOutLine = {
+  seq: number;
+  t: number;
+  kind: "earlier.left_out";
+  turn: number;
+  outputs: number;
+  said?: string[];
+  files?: RecordedFile[];
+};
+
+export type ShellLine = {
+  seq: number;
+  t: number;
+  kind: "shell";
+  command: string;
+  cwd: string;
+  isolation: Isolation;
+  network: Network;
+};
+
+export type ShellEndedLine = {
+  seq: number;
+  t: number;
+  kind: "shell.ended";
+  shell: number;
+  outcome: ShellOutcome;
+  exit?: number;
+  timeout_ms?: number;
+  shown: string;
+  files?: RecordedFile[];
+};
+
+export type McpEndedLine = {
+  seq: number;
+  t: number;
+  kind: "mcp.ended";
+  server: string;
+  exit?: number;
+  said?: string;
+};
+
 export type PhaseRuledLine = {
   seq: number;
   t: number;
@@ -1019,6 +1172,7 @@ export type NoticeLine = {
   kind: "notice";
   turn: number;
   text: string;
+  shell?: number;
 };
 
 export type TimeoutNearLine = {
@@ -1111,6 +1265,7 @@ export type RequestRetriedLine = {
   retry_after?: number;
   attempt: number;
   wait_ms: number;
+  image_refused?: string;
 };
 
 export type GradeLine = {
@@ -1133,6 +1288,42 @@ export type MeditationSkippedLine = {
   at_turn: number;
   reason: MeditationReason;
   to?: string;
+};
+
+export type FilesAwaitedLine = {
+  seq: number;
+  t: number;
+  kind: "files.awaited";
+  request: number;
+  call: string;
+  wait_ms?: number;
+};
+
+export type FilesChangedLine = {
+  seq: number;
+  t: number;
+  kind: "files.changed";
+  turn: number;
+  changes: ChangedFile[];
+  more?: number;
+  lines_sha256?: string;
+};
+
+export type TurnUndoneLine = {
+  seq: number;
+  t: number;
+  kind: "turn.undone";
+  turn: number;
+  from: number;
+  stays?: number[];
+  stopped?: string[];
+  back?: string[];
+  back_more?: number;
+  left?: LeftFile[];
+  left_more?: number;
+  commit?: string;
+  kept_in?: string;
+  all_stay?: string;
 };
 
 export type LogLine =
@@ -1167,6 +1358,12 @@ export type LogLine =
   | SteeredLine
   | SteerReturnedLine
   | ModelChangedLine
+  | EffortChangedLine
+  | AskReturnedLine
+  | EarlierLeftOutLine
+  | ShellLine
+  | ShellEndedLine
+  | McpEndedLine
   | PhaseRuledLine
   | PhaseProposedLine
   | PhaseAnsweredLine
@@ -1188,4 +1385,7 @@ export type LogLine =
   | RequestRetriedLine
   | GradeLine
   | MeditationSkippedLine
+  | FilesAwaitedLine
+  | FilesChangedLine
+  | TurnUndoneLine
 ;

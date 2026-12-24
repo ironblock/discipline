@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as V0 from '../../../diet/formats/log/log.ts';
 import { fold } from '../session/fold.ts';
 import { authorityOf, refusalOf } from '../ui/sets.ts';
+import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST } from './log.ts';
 import type { LogLine } from './log.ts';
 import { respelled } from './spelling.ts';
 
@@ -43,11 +44,15 @@ describe('every kind diet writes, the fold reads', () => {
   }
 });
 
+it("the page has diet's limits of a command's output", () => {
+  expect([OUTPUT_FILE_MOST, BACKGROUND_OUTPUT_MOST]).toEqual([V0.OUTPUT_FILE_MOST, V0.BACKGROUND_OUTPUT_MOST]);
+});
+
 /**
  * The kinds no valid fixture of diet's carries, so `log.test.ts`'s folding of them reads none: named here, so a kind
  * diet adds without a fixture is a decision someone writes down, and one that gains a fixture leaves the list.
  */
-const UNCOVERED = ['phase.started', 'tangent.open', 'tangent.close', 'reminded', 'trunk.clamped', 'trunk.waited'];
+const UNCOVERED = ['phase.started', 'reminded', 'trunk.clamped', 'trunk.waited'];
 
 describe("diet's valid fixtures, by kind", () => {
   it('carry every kind but the ones named uncovered', () => {

@@ -7,10 +7,12 @@ import { userEvent } from 'vitest/browser';
 import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import sideCall from '../../../diet/formats/log/fixtures/valid/a-v49-an-operator-fork-naming-its-imperative.jsonl?raw';
 import messages from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import served from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { nativeShell } from '../drive/shell.ts';
 import type { KeptSession, Shell } from '../drive/shell.ts';
 import type { ShellPage } from '../drive/shellPage.ts';
+import { detailed } from './detailed.tsx';
 import { ShellPages } from './ShellPages.tsx';
 
 /**
@@ -26,7 +28,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, running: false, ...over });
+const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, from: null, whyNot: null, running: false, ...over });
 const SESSIONS = [
   session('now', 'Write the release notes', { running: true }),
   session('two', 'Fix the parser for an empty line'),
@@ -43,13 +45,14 @@ async function mount(page: ShellPage, over: Partial<Shell> = {}): Promise<string
     ...nativeShell({}),
     sessions: async () => SESSIONS,
     read: async (id) => void asked.push(`read ${id}`),
+    goOn: async (id) => (asked.push(`go on ${id}`), true),
     goBack: async () => void asked.push('back'),
     ...over,
   };
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(<ShellPages page={page} shell={shell} />));
+  await act(async () => root!.render(detailed(<ShellPages page={page} shell={shell} />)));
   return asked;
 }
 
@@ -100,8 +103,32 @@ test('Enter in the field opens the first session that is left, and the one that 
   expect(asked).toEqual(['read one', 'back']);
 });
 
+/** An old session's page, opened from the list. */
+const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000, whyNot: null, back: 'list' } as const;
+const oldLog = async () => new TextEncoder().encode(served).buffer;
+
+test('the keyboard goes on with a session from the list, and from the session itself', async () => {
+  let asked = await mount(LIST);
+  await expect.poll(listed).toHaveLength(3);
+  await userEvent.keyboard('empty{ArrowDown}{Tab}');
+  expect(focused()).toBe('Go on');
+  // One start at a time: the window goes on to it. Meanwhile the focus stays where it was.
+  await userEvent.keyboard('{Enter}{Enter}');
+  expect(asked).toEqual(['go on two']);
+  expect(focused()).toBe('Go on');
+  expect(document.activeElement?.getAttribute('aria-disabled')).toBe('true');
+
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  asked = await mount(OLD, { oldLog });
+  await userEvent.keyboard('{Tab}');
+  expect(focused()).toBe('Back to the list');
+  await userEvent.keyboard('{Tab}{Enter}');
+  expect(asked).toEqual(['go on null']);
+});
+
 test('a past session opens as a replay, with no drive and no box to ask in', async () => {
-  const asked = await mount({ kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000 }, { oldLog: async () => new TextEncoder().encode(served).buffer });
+  const asked = await mount(OLD, { oldLog });
   await expect.poll(() => document.querySelectorAll('.ex-trunk [data-tone="user"]').length).toBe(4);
   expect(document.querySelector('textarea, .ex-composer')).toBeNull();
   expect(document.querySelector('.ex-old__bar p')?.textContent).toMatch(/^This is an old session of my-app\. It began today at /);
@@ -110,13 +137,11 @@ test('a past session opens as a replay, with no drive and no box to ask in', asy
   expect(asked).toEqual(['back']);
 });
 
-/** The page of an old session, which the shell opened from the list. */
-const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000 } as const;
-
 test.each([
   ['a command in the background', background, 13, '.ex-background', ['background bg_0123abcd · the session stopped', 'background bg_4567cdef · the session stopped']],
   ['a side call', sideCall, 11, '.ex-branch__outcome', ['the session stopped']],
   ['a message that was held', messages, 7, '.ex-waiting-said', ['never sent']],
+  ['a command of the person’s own', ownCommands, 4, '[id="3"] .ex-block__foot', ['the session stoppedisolation sandbox · network nonenot sent: the session ended first']],
 ] as const)('%s that a stopped session left open is drawn as over', async (_what, log, lines, where, says) => {
   const stopped = `${log.split('\n').slice(0, lines).join('\n')}\n`;
   await mount(OLD, { oldLog: async () => new TextEncoder().encode(stopped).buffer });

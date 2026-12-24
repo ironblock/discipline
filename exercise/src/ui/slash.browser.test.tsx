@@ -1,18 +1,21 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
-import type { Command, SlashCommand, SlashCommands } from '../drive/transport.ts';
+import type { Ack, Command, SlashCommand, SlashCommands } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
+import type { Undoable } from './plain.ts';
 
 /** The slash commands of the ask box under the browser's own keys and focus. */
 
 let root: Root | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
@@ -24,7 +27,7 @@ const OWN: readonly SlashCommand[] = [
 ];
 
 /** The box of a driven session in STATE, whose person has COMMANDS: what it posts, and how often the files were read. */
-async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>) {
+async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>, ack: (command: Command) => Ack = () => ({ ok: true }), undo?: Undoable) {
   sessionStorage.clear();
   sessionStorage.setItem('exercise.composer.draft', draft);
   const sent: Command[] = [];
@@ -34,7 +37,7 @@ async function mount(commands: readonly SlashCommand[] = OWN, state: SessionStat
   document.body.append(host);
   root = createRoot(host);
   const files = async () => ((reads.count += 1), answer ? answer() : { commands, left_out });
-  await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents slashCommands={files} />));
+  await act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} {...(undo ? { undo } : {})} />)));
   await userEvent.click(page.getByLabelText('your ask'));
   return { sent, reads };
 }
@@ -50,7 +53,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory, as the refill button does']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it', '/refill makes room: the model goes on from notes on the older messages']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);
@@ -143,15 +146,17 @@ test('Cmd-Z takes back a command’s text, all at once', async () => {
 });
 
 test('files that do not come hold no message, and a refusal goes as a text comes', async () => {
+  // The clock of the page stands still but where the test moves it, so it makes no difference how fast the text is typed.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   let slow = true;
   const { sent } = await mount(OWN, 'awaiting', [], '', async () => (slow ? new Promise(() => undefined) : { commands: OWN, left_out: [] }));
   await userEvent.keyboard('/refill now{Enter}');
   await expect.poll(says).toBe('not taken: /refill takes no words after it');
   await userEvent.clear(page.getByLabelText('your ask'));
-  const begun = performance.now();
   await userEvent.keyboard('/usr/bin/env is missing{Enter}');
-  await expect.poll(() => sent, { timeout: 4_000 }).toEqual([{ kind: 'ask', text: '/usr/bin/env is missing' }]);
-  expect(performance.now() - begun).toBeLessThan(3_000);
+  expect(sent).toEqual([]);
+  await act(async () => void vi.advanceTimersByTime(3_000));
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: '/usr/bin/env is missing' }]);
   slow = false;
   await userEvent.keyboard('/refill now{Enter}');
   await expect.poll(says).toBe('not taken: /refill takes no words after it');
@@ -170,6 +175,63 @@ test('a slash command does what its button does: /refill refills, and with words
   await userEvent.keyboard('{Backspace}{Backspace}{Backspace}{Backspace}{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'meditation' }]);
   expect(value()).toBe('');
+});
+
+test('/pin waits for the fact, and pins it while a turn runs as at any time; what is refused stays in the box', async () => {
+  const { sent } = await mount(OWN, 'turn', [], '', undefined, (command) => (command.kind === 'pin' && command.text === 'Use pnpm.' ? { ok: false, refused: 'restates' } : { ok: true }));
+  await userEvent.keyboard('/pin');
+  await expect.poll(() => listed()[0]).toMatch(/^\/pin and a fact/);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(value).toBe('/pin ');
+  await expect.poll(says).toBe('enter pins it for the model to keep');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('not taken: /pin needs what to pin after it');
+  await userEvent.keyboard('Use pnpm.{Enter}');
+  await expect.poll(says).toBe('not taken: working memory already holds that text');
+  expect(value()).toBe('/pin Use pnpm.');
+  await userEvent.keyboard('{Shift>}{Enter}{/Shift}Never npm.{Enter}');
+  await expect.poll(value).toBe('');
+  expect(sent).toEqual([
+    { kind: 'pin', text: 'Use pnpm.' },
+    { kind: 'pin', text: 'Use pnpm.\nNever npm.' },
+  ]);
+});
+
+test('/undo is refused while a turn runs, with the way out, and where there is no turn', async () => {
+  const { sent } = await mount(OWN, 'turn');
+  await userEvent.keyboard('/undo');
+  await expect.poll(listed).toEqual(['/undo takes back your last message, and what the model did after it']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('not taken: the model still works. Stop it first');
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  await mount();
+  await userEvent.keyboard('/undo{Enter}');
+  await expect.poll(says).toBe('not taken: there is no turn of this session to take back');
+  expect(sent).toEqual([]);
+});
+
+test('/undo asks at the box what the drive asks first, and after a no the keyboard is in the box', async () => {
+  const asks = (command: Command): Ack => (command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 0 } } : { ok: true });
+  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', servers: [], short: false, again: false });
+  await userEvent.keyboard('/undo{Enter}');
+  const question = page.getByRole('alertdialog', { name: 'undo the last turn' });
+  await expect.element(question).toBeVisible();
+  await read();
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('your ask')).toHaveFocus();
+  expect(value()).toBe('');
+  await read();
+  await userEvent.keyboard('/undo{Enter}');
+  await expect.element(question).toBeVisible();
+  await read();
+  // The keyboard is at the question, and at none of its answers.
+  await userEvent.keyboard(' {Enter}');
+  expect(sent).toHaveLength(2);
+  await userEvent.keyboard('{Tab}{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2, files: 'back' }]);
+  await expect.poll(value).toBe('Format it.');
 });
 
 test('while a turn runs, /refill is refused as the button is, and a person’s own command still puts its text in the box', async () => {

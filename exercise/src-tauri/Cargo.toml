@@ -3,7 +3,7 @@
 # no webview libraries; built by hand (README.md).
 [package]
 name = "exercise-shell"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -37,4 +37,7 @@ tauri = { version = "=2.12.4", features = ["test"] }
 security-framework = "=3.7.0"
 # The traffic lights' right edge, read from the window (the overlay title bar):
 # the version Tauri already builds with, and only the classes it reads.
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+# The answer to macOS before a quit (`leaving.rs`), which the delegate that Tauri brings
+# does not give: the version Tauri already builds with.
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }

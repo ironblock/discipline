@@ -13,7 +13,10 @@
 //!   another session's events as if they continued its own (D7).
 //! * `GET /line/<seq>` answers one logged line whole, and `GET
 //!   /refill-preview` the next refill (#1038): its render, sections and
-//!   whole message, read by the refill's own code.
+//!   whole message, read by the refill's own code. `GET /wrap-preview/<seq>`
+//!   answers what a wrap of that `tool_call` line's result would have the
+//!   server read again (#1035), `{"tokens": <n>}`, or `404` where no wrap of
+//!   it would be taken ([`Session::wrap_preview`]).
 //!   While a session's shadows are hidden, `/events` and `/line/<seq>`
 //!   leave their `fork.shadowed` lines out; `/events` declares each one it
 //!   leaves out, `event: skipped` with the line's `id:` and `{"seq"}`, so a
@@ -33,7 +36,17 @@
 //!   `{"kind": "change-model", "model": <name>}` asks another of them from the
 //!   next request on, or reads the window of the one in use again. Any session
 //!   but one on the operator's own server keeps the model that it started with:
-//!   there the route is `404`, and the command is refused in a sentence.
+//!   there the route is `404`, and the command is refused in a sentence. So it
+//!   is with `{"kind": "change-effort", "effort": <level>}`, which asks for
+//!   another level of effort from the next request on, or for the server's own
+//!   default where it names no `effort`.
+//! * `{"kind": "undo", "turn": <turn>}` takes the last turn back, and the files
+//!   that it changed ([`Session::undo`], #1180). It answers `{"undone": <seq>}`,
+//!   the line that says what became of them. A refusal of it that says
+//!   `not-rebuilt` says `why` too. One that says `asks-first` says what the
+//!   operator has to know before ([`stands_in_the_way`]). The command goes through once
+//!   it has `files`, which says what they want of the files that a command may not
+//!   have changed alone: `back`, or `leave`.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -71,9 +84,14 @@
 //!   recording, copied to `<recording>/files/<sha256>`; the `ask` line
 //!   names an upload either way, since this route answers it. An ask's optional
 //!   `"files": [<sha256>, ...]` attaches them, before the PNGs its words
-//!   name; a digest never uploaded refuses the ask `400`. `GET
-//!   /files/<sha256>` answers the bytes as `image/png` -- an upload's, or
-//!   the recording's copy of a PNG attached by path -- or `404`.
+//!   name; a digest that `GET /files/<sha256>` does not answer refuses the
+//!   ask `400`. That route answers the bytes as `image/png` -- an upload's, or
+//!   any picture's that the recording holds, as one attached by path or one
+//!   from the session that this one goes on from -- or `404`. The changed
+//!   lines that a `files.changed` line names (#1180) it answers as JSON. A word
+//!   of the ask that ends in `.png` and names no file attaches nothing: the ask
+//!   goes as it stands, and its answer names the word,
+//!   `"no_such_file": [<word>, ...]`.
 //!
 //! # Who may drive it
 //!
@@ -116,7 +134,8 @@ use std::time::{Duration, Instant};
 use super::attach::{self, Attaching, Unattachable, Upload};
 use super::paths::Paths;
 use super::session::{
-    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
+    CommandKind, Forking, GapEnd, IdleGap, InTheWay, Logged, Refusal, Rejected, Said, Session,
+    Settlement, Wants,
 };
 use super::tool_loop::{Decision, Prompt};
 use crate::client::stream::Streaming;
@@ -233,6 +252,9 @@ pub struct Config {
     /// The folder of the person's own slash commands ([`super::slash`]).
     /// `None` reads the project's alone.
     pub slash: Option<std::path::PathBuf>,
+    /// The PNGs of what an earlier session gives back, which an ask of this
+    /// one may name as it names an upload.
+    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -299,6 +321,26 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The bytes that `text`, standard base64, spells: what [`base64`] was given.
+pub(crate) fn unbase64(text: &str) -> Vec<u8> {
+    let sextet = |spelled: u8| match spelled {
+        b'A'..=b'Z' => Some(spelled - b'A'),
+        b'a'..=b'z' => Some(spelled - b'a' + 26),
+        b'0'..=b'9' => Some(spelled - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let sextets: Vec<u8> = text.bytes().filter_map(sextet).collect();
+    let groups = sextets.chunks(4).flat_map(|group| {
+        let of = |at: usize| u32::from(group.get(at).copied().unwrap_or(0));
+        let bits = (of(0) << 18) | (of(1) << 12) | (of(2) << 6) | of(3);
+        let [_, bytes @ ..] = bits.to_be_bytes();
+        bytes.into_iter().take(group.len().saturating_sub(1))
+    });
+    groups.collect()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -314,6 +356,7 @@ impl Default for Config {
             ui: None,
             own_server: None,
             slash: None,
+            uploads: Vec::new(),
         }
     }
 }
@@ -360,11 +403,17 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
+            uploads: Arc::new(Mutex::new(
+                config
+                    .uploads
+                    .iter()
+                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
+                    .collect(),
+            )),
             config,
             render,
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
-            uploads: Arc::new(Mutex::new(BTreeMap::new())),
             paths: Arc::default(),
         };
         let accept = thread::Builder::new()
@@ -499,11 +548,12 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 13] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 14] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
         ("GET", "/refill-preview", Serving::<S>::refill_preview),
+        ("GET", "/wrap-preview/", Serving::<S>::wrap_preview),
         ("GET", "/state", Serving::<S>::state),
         ("GET", "/wait", Serving::<S>::wait),
         ("GET", "/memory", Serving::<S>::memory),
@@ -664,7 +714,11 @@ impl<S: Streaming + 'static> Serving<S> {
         // per stream, after the lines before it.
         let mut shown: Option<Prompt> = None;
         let mut patience = self.config.heartbeat;
-        while !self.stopping.load(Ordering::SeqCst) {
+        // Where the session has ended, a stream that is behind sends the rest
+        // of the log first, and [`Server::finish`] waits for it.
+        while !self.stopping.load(Ordering::SeqCst)
+            || self.session.settlement() == Settlement::Ended
+        {
             // Once ended, nothing more is logged (#291): a stream past the
             // last line, `ended`, is done, and closes -- at once, not after
             // a heartbeat, which a browser reconnecting after the close
@@ -720,8 +774,10 @@ impl<S: Streaming + 'static> Serving<S> {
                 } else {
                     (self.render)(logged)
                 };
+                // One letter at a time: a search for both looks at every letter
+                // here, which takes a debug build long on a long line.
                 debug_assert!(
-                    !data.contains(['\n', '\r']),
+                    !data.contains('\n') && !data.contains('\r'),
                     "a renderer broke an event across lines: {data:?}"
                 );
                 let _ = write!(out, "id: {}-{}\ndata: {data}\n\n", self.opened, logged.seq);
@@ -768,6 +824,22 @@ impl<S: Streaming + 'static> Serving<S> {
     fn refill_preview(&self, stream: &mut TcpStream, _request: &Request) {
         match self.session.refill_preview() {
             Some(preview) => respond(stream, 200, &preview),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// `GET /wrap-preview/<seq>`: what a wrap of that line's result would
+    /// cost now (#1035), as [`Session::wrap_preview`] counts it.
+    fn wrap_preview(&self, stream: &mut TcpStream, request: &Request) {
+        let call = request.path.strip_prefix("/wrap-preview/");
+        let tokens = call
+            .and_then(|seq| seq.parse().ok())
+            .and_then(|call| self.session.wrap_preview(call).ok());
+        match tokens {
+            Some(tokens) => {
+                let answer = BTreeMap::from([("tokens".to_owned(), integer(tokens))]);
+                respond(stream, 200, &Value::Object(answer));
+            }
             None => respond(stream, 404, &empty()),
         }
     }
@@ -896,11 +968,6 @@ impl<S: Streaming + 'static> Serving<S> {
                 unreachable!("the status is an object");
             };
             let idle = status.get("idle") == Some(&Value::Boolean(true));
-            if until.is_none()
-                && let Some(Value::Integer(last)) = status.get("last_seq")
-            {
-                next = u64::try_from(*last).unwrap_or(0) + 1;
-            }
             let done = matched.is_some() || (until.is_none() && idle);
             let now = Instant::now();
             if done || now >= deadline || self.stopping.load(Ordering::SeqCst) {
@@ -910,9 +977,12 @@ impl<S: Streaming + 'static> Serving<S> {
                 }
                 return respond(stream, 200, &Value::Object(status));
             }
-            let _ = self
-                .session
-                .wait_from(next, (deadline - now).min(self.config.heartbeat));
+            let patience = (deadline - now).min(self.config.heartbeat);
+            if until.is_none() {
+                self.session.wait_until_idle(patience);
+            } else {
+                let _ = self.session.wait_from(next, patience);
+            }
         }
     }
 
@@ -1029,30 +1099,41 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
-    /// `GET /files/<sha256>`: an upload's bytes as `image/png`, else the
-    /// recording's copy of that digest (a PNG attached by path), or `404`.
+    /// `GET /files/<sha256>`: a picture's bytes ([`Self::picture`]), else the changed
+    /// lines of a turn's files, or `404`.
     fn file(&self, stream: &mut TcpStream, request: &Request) {
         let digest = request.path.strip_prefix("/files/").unwrap_or_default();
-        let held = self
+        if let Some(picture) = self.picture(digest) {
+            return respond_bytes(stream, attach::MEDIA_TYPE, &picture.bytes);
+        }
+        let recording = self.config.attaching.recording.as_deref();
+        let lines = recording
+            .filter(|_| self.session.names_changed_lines(digest))
+            .and_then(|recording| attach::recorded_as_is(recording, digest));
+        match lines {
+            Some(bytes) => respond_bytes(stream, "application/json", &bytes),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// The picture of `digest`: one that was posted to `/files`, else the
+    /// recording's copy of it. A message had named that one by its path, or it
+    /// came back from an earlier session.
+    fn picture(&self, digest: &str) -> Option<Upload> {
+        let posted = self
             .uploads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(digest)
-            .map(|upload| Arc::clone(&upload.bytes));
-        // A PNG attached by path was never posted here; with a recording,
-        // its copy is.
-        let held = held.or_else(|| {
-            self.config
-                .attaching
-                .recording
-                .as_deref()
-                .and_then(|recording| attach::recorded(recording, digest))
-                .map(Arc::new)
-        });
-        match held {
-            Some(bytes) => respond_bytes(stream, attach::MEDIA_TYPE, &bytes),
-            None => respond(stream, 404, &empty()),
-        }
+            .cloned();
+        posted.or_else(|| {
+            let recording = self.config.attaching.recording.as_deref()?;
+            let bytes = attach::recorded(recording, digest)?;
+            Some(Upload {
+                file: attach::referenced(&bytes, attach::MEDIA_TYPE),
+                bytes: Arc::new(bytes),
+            })
+        })
     }
 
     /// `GET /models`: the models that the session's server lists, or why it
@@ -1068,12 +1149,20 @@ impl<S: Streaming + 'static> Serving<S> {
     /// The operator's change of model (#1182), answered `409` with a sentence
     /// beside the tag where the model itself is why it is refused.
     fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let mut crowded = None;
         let changed = match &self.config.own_server {
-            Some(own) => self.session.change_model(model, || own.window(model)),
+            Some(own) => self.session.change_model(model, || {
+                let window = own.window(model)?;
+                crowded = window.and_then(|(window, _)| self.session.crowded_in(window));
+                crowded
+                    .as_ref()
+                    .map_or(Ok(window), |_| Err(Refusal::TooLong))
+            }),
             None => Err(self.session.refuse_another_model()),
         };
         changed.map_err(|rejection| {
             let why = match rejection {
+                Rejected::Refused(Refusal::TooLong) if crowded.is_some() => crowded,
                 Rejected::Refused(Refusal::ModelFixed) => Some(
                     "This session keeps the model that it started with. Only a session on the \
                      substrate `own-server`, a server that nobody registered, can change it."
@@ -1093,6 +1182,23 @@ impl<S: Streaming + 'static> Serving<S> {
                 )),
                 _ => None,
             };
+            (rejection, why)
+        })
+    }
+
+    /// The operator's change of effort (#1182), answered as a change of model
+    /// is.
+    fn effort_changed(&self, level: Option<&str>) -> Result<(), (Rejected, Option<String>)> {
+        let changed = match &self.config.own_server {
+            Some(_) => self.session.change_effort(level),
+            None => Err(self.session.refuse_another_effort()),
+        };
+        changed.map_err(|rejection| {
+            let why = matches!(rejection, Rejected::Refused(Refusal::EffortFixed)).then(|| {
+                "This session keeps the effort that it started with. Only a session on the \
+                 substrate `own-server`, a server that nobody registered, can change it."
+                    .to_owned()
+            });
             (rejection, why)
         })
     }
@@ -1146,8 +1252,6 @@ impl<S: Streaming + 'static> Serving<S> {
         object
     }
 
-    /// The uploads an ask's `files` names, in its order, or the first digest
-    /// never uploaded to this server.
     /// An ask: its words and the uploads it names, attached and put to the
     /// session. `400` naming the file that cannot be attached; `409` with
     /// the session's refusal -- for an image the substrate cannot see
@@ -1161,12 +1265,11 @@ impl<S: Streaming + 'static> Serving<S> {
         (scoping, task): (bool, Option<String>),
     ) -> (u16, BTreeMap<String, Value>) {
         match self.attached(text, files) {
-            Ok(attached) => self.said(
-                &self
-                    .session
-                    .ask_for(attached, gap, (scoping, task))
-                    .map(Said::Asked),
-            ),
+            Ok(mut attached) => {
+                let words = std::mem::take(&mut attached.no_such_file);
+                let asked = self.session.ask_for(attached, gap, (scoping, task));
+                no_such_file(self.said(&asked.map(Said::Asked)), words)
+            }
             Err(unattachable) => (400, unattached(&unattachable)),
         }
     }
@@ -1177,7 +1280,10 @@ impl<S: Streaming + 'static> Serving<S> {
     /// and answered as one.
     fn steered(&self, text: &str, files: &[String]) -> (u16, BTreeMap<String, Value>) {
         match self.attached(text, files) {
-            Ok(attached) => self.said(&self.session.steer(attached)),
+            Ok(mut attached) => {
+                let words = std::mem::take(&mut attached.no_such_file);
+                no_such_file(self.said(&self.session.steer(attached)), words)
+            }
             Err(unattachable) => (400, unattached(&unattachable)),
         }
     }
@@ -1222,15 +1328,18 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// The pictures an ask's `files` names ([`Self::picture`]), in its order, or
+    /// the first digest that is none.
     fn uploads_named(&self, files: &[String]) -> Result<Vec<Upload>, Unattachable> {
-        let held = self.uploads.lock().unwrap_or_else(PoisonError::into_inner);
         files
             .iter()
             .map(|digest| {
-                held.get(digest).cloned().ok_or_else(|| Unattachable {
+                self.picture(digest).ok_or_else(|| Unattachable {
                     path: digest.clone(),
                     check: attach::Check::NotUploaded,
-                    why: "no PNG with this digest was posted to /files in this session".to_owned(),
+                    why: "no PNG with this digest was posted to /files in this session, and its \
+                          recording holds none"
+                        .to_owned(),
                 })
             })
             .collect()
@@ -1328,6 +1437,14 @@ impl<S: Streaming + 'static> Serving<S> {
             Rejected::NoSuchTurn(_) | Rejected::BadGap(_) => (400, BTreeMap::new()),
             Rejected::KeptAlready(entry) => kept_already(entry),
         };
+        let said = |changed: Result<(), (Rejected, Option<String>)>| match changed {
+            Ok(()) => (200, BTreeMap::new()),
+            Err((rejection, why)) => {
+                let (status, mut body) = rejected(rejection);
+                body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                (status, body)
+            }
+        };
         match command {
             Command::Ask(text, files) => self.asked(&text, &files, gap, (scoping, task)),
             Command::Steer(text, files) => self.steered(&text, &files),
@@ -1335,11 +1452,21 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
-            Command::ChangeModel(model) => match self.model_changed(&model) {
+            Command::ChangeModel(model) => said(self.model_changed(&model)),
+            Command::ChangeEffort(level) => said(self.effort_changed(level.as_deref())),
+            Command::Shell(command) => match self.session.shell(&command) {
+                Ok(seq) => (200, BTreeMap::from([("shell".to_owned(), integer(seq))])),
+                Err(rejection) => rejected(rejection),
+            },
+            Command::StopShell(shell) => match self.session.stop_shell(shell) {
                 Ok(()) => (200, BTreeMap::new()),
-                Err((rejection, why)) => {
+                Err(rejection) => rejected(rejection),
+            },
+            Command::Undo(turn, wants) => match self.session.undo(turn, wants) {
+                Ok(seq) => (200, BTreeMap::from([("undone".to_owned(), integer(seq))])),
+                Err((rejection, way)) => {
                     let (status, mut body) = rejected(rejection);
-                    body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                    body.extend(way.into_iter().flat_map(stands_in_the_way));
                     (status, body)
                 }
             },
@@ -1490,6 +1617,15 @@ enum Command {
     TakeBack(u64),
     /// Ask this model of the server's from the next request on (#1182).
     ChangeModel(String),
+    /// Ask for this level of effort from the next request on, or for the
+    /// server's own default (#1182).
+    ChangeEffort(Option<String>),
+    /// Run this command in the project folder.
+    Shell(String),
+    /// Stop the one whose `shell` line this is.
+    StopShell(u64),
+    /// Take this turn back, the last one (#1180).
+    Undo(u32, Option<Wants>),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1612,10 +1748,37 @@ impl Command {
                 }
                 _ => None,
             },
-            CommandKind::Cancel => match object.get("turn") {
-                Some(Value::Integer(turn)) => u32::try_from(*turn).ok().map(Self::Cancel),
+            CommandKind::ChangeEffort => match object.get("effort") {
+                None => Some(Self::ChangeEffort(None)),
+                Some(Value::String(level)) if !level.trim().is_empty() => {
+                    Some(Self::ChangeEffort(Some(level.trim().to_owned())))
+                }
+                Some(_) => None,
+            },
+            CommandKind::Shell => match object.get("command") {
+                Some(Value::String(command)) => Some(Self::Shell(command.clone())),
                 _ => None,
             },
+            CommandKind::StopShell => match object.get("shell") {
+                Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::StopShell),
+                _ => None,
+            },
+            CommandKind::Cancel | CommandKind::Undo => {
+                let turn = match object.get("turn") {
+                    Some(Value::Integer(turn)) => u32::try_from(*turn).ok()?,
+                    _ => return None,
+                };
+                let wants = match object.get("files") {
+                    None => None,
+                    Some(Value::String(files)) if files == "back" => Some(Wants::Back),
+                    Some(Value::String(files)) if files == "leave" => Some(Wants::Leave),
+                    Some(_) => return None,
+                };
+                Some(match kind {
+                    CommandKind::Undo => Self::Undo(turn, wants),
+                    _ => Self::Cancel(turn),
+                })
+            }
             CommandKind::DeclareMeditation => match object.get("phase") {
                 None => Some(Self::DeclareMeditation(None)),
                 Some(Value::String(to)) => Some(Self::DeclareMeditation(Some(to.clone()))),
@@ -1900,8 +2063,14 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // back.
         CommandKind::Steer => &["kind", "text", "files"],
         CommandKind::TakeBack => &["kind", "steer"],
-        // Nor does a change of model: the next ask ends it.
+        // Nor does a change of model or of effort: the next ask ends it.
         CommandKind::ChangeModel => &["kind", "model"],
+        CommandKind::ChangeEffort => &["kind", "effort"],
+        // Nor does a command of the operator's own, or a stop of one.
+        CommandKind::Shell => &["kind", "command"],
+        CommandKind::StopShell => &["kind", "shell"],
+        // Nor does an undo: the gap that it comes in leaves with the turn.
+        CommandKind::Undo => &["kind", "turn", "files"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -1974,6 +2143,19 @@ fn malformed(object: &BTreeMap<String, Value>) -> Value {
     )]))
 }
 
+/// `answer` to something the operator said: once the session took it, with the
+/// `words` of it that end in `.png` and name no file, when there are any.
+fn no_such_file(
+    (status, mut answer): (u16, BTreeMap<String, Value>),
+    words: Vec<String>,
+) -> (u16, BTreeMap<String, Value>) {
+    if status == 200 && !words.is_empty() {
+        let words = words.into_iter().map(Value::String).collect();
+        answer.insert("no_such_file".to_owned(), Value::Array(words));
+    }
+    (status, answer)
+}
+
 /// A `400`'s body for an ask whose named PNG cannot be attached (#372):
 /// `{"unattachable": {"path", "check", "reason"}}` -- the path as named, the
 /// check it failed, one of [`attach::Check`]'s words, and a sentence. Nothing
@@ -2015,9 +2197,9 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
 /// searched as far as it was read.
 const LISTED_FOR: Duration = Duration::from_secs(30);
 
-/// A query's value as it was before a browser escaped it: each `%XX` its
-/// byte. `None` when an escape is not one, or the bytes are not text.
-fn unescaped(value: &str) -> Option<String> {
+/// A part of an address as it was before it was escaped: each `%XX` its byte.
+/// `None` when an escape is not one, or the bytes are not text.
+pub(super) fn unescaped(value: &str) -> Option<String> {
     let mut parts = value.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {
@@ -2377,6 +2559,36 @@ fn respond_with(stream: &mut TcpStream, status: u16, headers: &str, body: &Value
     let _ = stream.shutdown(Shutdown::Write);
 }
 
+/// What the refusal of an undo says beside its tag (#1180). With `not-rebuilt` that
+/// is `why`. With `asks-first` it is what the operator has to know before: that the
+/// files `by_command` would go back, and that they may have saved one of them while a
+/// command ran; or that no file can go back. `all_stay` says why in a sentence, where
+/// that is one reason for all. `left` names each that is known, with its own `why`
+/// where it is not. `more` counts the ones that have no name here.
+fn stands_in_the_way(way: InTheWay) -> BTreeMap<String, Value> {
+    let (mut out, more) = match way {
+        InTheWay::NotRebuilt(why) => (vec![("why", Value::String(why))], None),
+        InTheWay::ByCommand(files, more) => {
+            let files = files.into_iter().map(Value::String).collect();
+            (vec![("by_command", Value::Array(files))], more)
+        }
+        InTheWay::NoFile(files) => {
+            let left = files.left.into_iter().map(|file| {
+                let why = file.why.map(|why| ("why", why.tag().to_owned()));
+                let said = [("path", file.path)].into_iter().chain(why);
+                let said = said.map(|(key, text)| (key.to_owned(), Value::String(text)));
+                Value::Object(said.collect())
+            });
+            let left = ("left", Value::Array(left.collect()));
+            let why = files.all_stay.map(|why| ("all_stay", Value::String(why)));
+            (why.into_iter().chain([left]).collect(), files.left_more)
+        }
+    };
+    out.extend(more.map(|more| ("more", integer(more))));
+    let named = out.into_iter().map(|(key, value)| (key.to_owned(), value));
+    named.collect()
+}
+
 /// A keep the operator made before (#1021): refused `restates`, naming the
 /// entry that holds it.
 fn kept_already(entry: String) -> (u16, BTreeMap<String, Value>) {
@@ -2398,6 +2610,7 @@ mod tests {
 
     use super::*;
     use crate::client::stream::{Canned, Gate, Step};
+    use crate::client::stub::PATIENCE;
     use crate::client::transport::TransportFailure;
     use crate::drive::session::Event;
     use crate::drive::session::tests::{deltas, settled, template, wait_until};
@@ -2411,13 +2624,21 @@ mod tests {
     fn quick() -> Config {
         Config {
             heartbeat: Duration::from_millis(100),
-            read_timeout: Duration::from_secs(2),
-            write_timeout: Duration::from_secs(2),
+            read_timeout: PATIENCE,
+            write_timeout: PATIENCE,
             ..Config::default()
         }
     }
 
     fn serve(canned: Canned, config: Config) -> (Arc<Session<Canned>>, Server) {
+        serve_rendered(canned, config, render)
+    }
+
+    fn serve_rendered(
+        canned: Canned,
+        config: Config,
+        render: Render,
+    ) -> (Arc<Session<Canned>>, Server) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let session = Arc::new(Session::open(canned, template()));
         let server = Server::start(listener, Arc::clone(&session), config, render)
@@ -2456,9 +2677,9 @@ mod tests {
         }
 
         /// Read until `done` holds of everything read, the connection
-        /// closes, or `within` passes. Returns whether `done` held.
-        fn read_until(&mut self, within: Duration, done: impl Fn(&str) -> bool) -> bool {
-            let give_up = Instant::now() + within;
+        /// closes, or [`PATIENCE`] runs out. Returns whether `done` held.
+        fn read_until(&mut self, done: impl Fn(&str) -> bool) -> bool {
+            let give_up = Instant::now() + PATIENCE;
             let mut chunk = [0_u8; 16384];
             while !done(&self.read) && !self.closed && Instant::now() < give_up {
                 match self.stream.read(&mut chunk) {
@@ -2477,7 +2698,7 @@ mod tests {
 
         /// The whole reply of a request answered with a close.
         fn reply(mut self) -> String {
-            self.read_until(Duration::from_secs(5), |_| false);
+            self.read_until(|_| false);
             self.read
         }
 
@@ -2531,7 +2752,7 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + PATIENCE;
         while !done() {
             assert!(Instant::now() < give_up, "gave up waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
@@ -3008,7 +3229,7 @@ mod tests {
         let (_session, server) = serve(Canned::new([deltas(&["Hel", "lo"])]), quick());
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Started")),
+            reader.read_until(|read| read.contains("Started")),
             "the reader never saw the session open: {:?}",
             reader.read
         );
@@ -3016,7 +3237,7 @@ mod tests {
         assert_eq!(status(&reply), 200, "{reply}");
         assert_eq!(body(&reply), r#"{"seq":1,"turn":1}"#);
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read.contains("TurnSettled")),
+            reader.read_until(|read| read.contains("TurnSettled")),
             "the answer never reached the reader: {:?}",
             reader.read
         );
@@ -3055,7 +3276,7 @@ mod tests {
         wait_until(&session, "the turn", settled);
         let read = |query: &str| {
             let mut reader = Client::send(&server, &events_request(&server, query, ""));
-            reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+            reader.read_until(|read| read.contains("TurnSettled"));
             reader.data()
         };
         let all = read("?from=0");
@@ -3098,9 +3319,7 @@ mod tests {
 
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.matches("data: ").count() >= so_far
-            }),
+            reader.read_until(|read| { read.matches("data: ").count() >= so_far }),
             "the late reader did not get the log so far: {:?}",
             reader.read
         );
@@ -3112,14 +3331,13 @@ mod tests {
 
         session.ask("second", None).expect("accepted");
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("turn: 2, reason")),
+            reader.read_until(|read| read.contains("turn: 2, reason")),
             "the reader did not go on to tail: {:?}",
             reader.read
         );
 
         let mut from_three = Client::send(&server, &events_request(&server, "?from=3", ""));
-        assert!(from_three.read_until(Duration::from_secs(5), |read| read.contains("data: ")));
+        assert!(from_three.read_until(|read| read.contains("data: ")));
         assert!(
             from_three.data()[0].starts_with("3 "),
             "{:?}",
@@ -3136,7 +3354,7 @@ mod tests {
         // The header wins over the query, which is what a browser sends when
         // it reconnects: the same URL, plus the last id it saw.
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", &resume));
-        assert!(reader.read_until(Duration::from_secs(5), |read| read.contains("data: ")));
+        assert!(reader.read_until(|read| read.contains("data: ")));
         assert!(reader.data()[0].starts_with("3 "), "{:?}", reader.data());
         assert!(
             reader
@@ -3211,7 +3429,10 @@ mod tests {
             ("foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(base64(plain.as_bytes()), encoded, "{plain:?}");
+            assert_eq!(unbase64(encoded), plain.as_bytes(), "{encoded:?}");
         }
+        let every: Vec<u8> = (0..=u8::MAX).collect();
+        assert_eq!(unbase64(&base64(&every)), every);
     }
 
     /// #716: with the surface's bundle, `GET /` is its page and `GET` of a
@@ -3386,7 +3607,7 @@ mod tests {
             &events_request(&server, "?from=0", &right.replace("basic", "BASIC")),
         );
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Asked")),
+            reader.read_until(|read| read.contains("Asked")),
             "{}",
             reader.read
         );
@@ -3512,7 +3733,7 @@ mod tests {
                 &format!("Origin: {SHELL}\r\nAuthorization: Basic YXV0aG9yOnMzY3JldA==\r\n"),
             ),
         );
-        events.read_until(Duration::from_secs(5), |read| read.contains("data: "));
+        events.read_until(|read| read.contains("data: "));
         assert!(
             events
                 .read
@@ -3724,7 +3945,7 @@ mod tests {
         wait_until(&session, "the first turn to settle", settled);
         let _ = session.declare_meditation(None);
         session.ask("two", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let _ = session.ask("while the second is in flight", None);
         assert_eq!(session.cancel(2, None), Ok(()));
         for turn in 2..=4_usize {
@@ -3746,9 +3967,7 @@ mod tests {
 
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.matches("data: ").count() >= log.len()
-            }),
+            reader.read_until(|read| { read.matches("data: ").count() >= log.len() }),
             "{:?}",
             reader.read
         );
@@ -3775,7 +3994,7 @@ mod tests {
         let (session, server) = serve(
             Canned::new([]),
             Config {
-                heartbeat: Duration::from_secs(30),
+                heartbeat: PATIENCE * 2,
                 ..quick()
             },
         );
@@ -3785,14 +4004,8 @@ mod tests {
             &server,
             &events_request(&server, &format!("?from={past}"), ""),
         );
-        let started = Instant::now();
-        client.read_until(Duration::from_secs(5), |_| false);
+        client.read_until(|_| false);
         assert!(client.closed, "{}", client.read);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
     }
 
     #[test]
@@ -3825,9 +4038,9 @@ mod tests {
         // own, not the server's stop.
         let (session, server) = serve(Canned::new([]), quick());
         let mut client = Client::send(&server, &events_request(&server, "?from=0", ""));
-        assert!(client.read_until(Duration::from_secs(5), |read| { read.contains("Started") }));
+        assert!(client.read_until(|read| { read.contains("Started") }));
         assert_eq!(session.end(None), Ok(()));
-        client.read_until(Duration::from_secs(5), |_| false);
+        client.read_until(|_| false);
         assert!(
             client.closed,
             "the stream stayed open after ended: {}",
@@ -3835,6 +4048,26 @@ mod tests {
         );
         assert!(client.read.contains("to: Ended"), "{}", client.read);
         drop(server);
+    }
+
+    /// A page that is behind when the session ends and the server stops still
+    /// gets the log to its last line, `ended` (#291).
+    #[test]
+    fn a_stream_that_is_behind_when_the_server_stops_still_delivers_ended() {
+        let (session, server) = serve(Canned::new([deltas(&["one"])]), quick());
+        // As far behind as it can be: half of its request has come by then.
+        let request = events_request(&server, "?from=0", "");
+        let (half, rest) = request.split_at(request.len() / 2);
+        let mut reader = Client::send(&server, half);
+        eventually("the reader to connect", || server.connections() == 1);
+        session.ask("go", None).expect("accepted");
+        wait_until(&session, "the turn to settle", settled);
+        assert_eq!(session.end(None), Ok(()));
+        drop(server);
+        reader.stream.write_all(rest.as_bytes()).expect("the rest");
+        reader.read_until(|_| false);
+        assert!(reader.closed, "the stream stayed open after ended");
+        assert!(reader.read.contains("to: Ended"), "{}", reader.read);
     }
 
     /// While a turn runs, an ask is refused `in-flight` and a steer is
@@ -3858,7 +4091,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let refused = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
         assert_eq!(body(&refused), r#"{"refused":"in-flight"}"#);
         let held = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
@@ -3880,6 +4113,143 @@ mod tests {
                 matches!(&logged.event, Event::Answered { text, .. } if text == "With pnpm.")
             })
         });
+    }
+
+    /// A `change-effort` takes a level, which is not blank, or none for the
+    /// server's own default (#1182).
+    #[test]
+    fn a_change_of_effort_reads_a_level_or_none() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            match Command::from_object(&object).map(|posted| posted.command) {
+                Some(Command::ChangeEffort(level)) => Some(level),
+                _ => None,
+            }
+        };
+        let level = |text: &str| Some(Some(text.to_owned()));
+        assert_eq!(
+            read(r#"{"kind":"change-effort","effort":"low"}"#),
+            level("low")
+        );
+        assert_eq!(
+            read(r#"{"kind":"change-effort","effort":" xhigh "}"#),
+            level("xhigh")
+        );
+        assert_eq!(read(r#"{"kind":"change-effort"}"#), Some(None));
+        for refused in [
+            r#"{"kind":"change-effort","effort":" "}"#,
+            r#"{"kind":"change-effort","effort":3}"#,
+            r#"{"kind":"change-effort","effort":"low","model":"m"}"#,
+        ] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+    }
+
+    /// An `undo` names a turn, and what the operator wants of the files, and nothing
+    /// else (#1180). It is answered with its line, or with why it is refused.
+    #[test]
+    fn an_undo_names_its_turn_and_is_answered_with_its_line() {
+        let (session, server) = serve(Canned::new([deltas(&["Yes."])]), quick());
+        for bad in [
+            r#"{"kind":"undo"}"#,
+            r#"{"kind":"undo","turn":"1"}"#,
+            r#"{"kind":"undo","turn":-1}"#,
+            r#"{"kind":"undo","turn":1,"files":"some"}"#,
+            r#"{"kind":"undo","turn":1,"files":true}"#,
+        ] {
+            assert_eq!(status(&post(&server, bad, "")), 400, "{bad}");
+        }
+        let stray = post(&server, r#"{"kind":"undo","turn":1,"idle_gap":{}}"#, "");
+        assert_eq!(body(&stray), r#"{"stray_keys":["idle_gap"]}"#);
+        for (files, wants) in [
+            ("", None),
+            (r#","files":"back""#, Some(Wants::Back)),
+            (r#","files":"leave""#, Some(Wants::Leave)),
+        ] {
+            let object = json::line(&format!(r#"{{"kind":"undo","turn":1{files}}}"#));
+            let posted = Command::from_object(&object.expect("an object"));
+            let command = posted.map(|posted| posted.command);
+            let Some(Command::Undo(1, said)) = command else {
+                panic!("no undo of turn 1: {files}");
+            };
+            assert_eq!(said, wants);
+        }
+        let undo = r#"{"kind":"undo","turn":1}"#;
+        let refused = post(&server, undo, "");
+        assert_eq!(status(&refused), 409, "{refused}");
+        assert_eq!(body(&refused), r#"{"refused":"nothing-to-undo"}"#);
+        assert_eq!(
+            status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
+            200
+        );
+        wait_until(&session, "the turn to settle", settled);
+        let undone = post(&server, undo, "");
+        assert_eq!(status(&undone), 200, "{undone}");
+        let last = session.events_from(0).last().map(|logged| logged.seq);
+        let said: serde_json::Value = serde_json::from_str(body(&undone)).expect("an object");
+        assert_eq!(said, serde_json::json!({"undone": last}));
+    }
+
+    /// What an undo asks first stands beside its tag: the files that the operator may
+    /// have saved, or that no file can go back and why, for all of them or for each.
+    #[test]
+    fn what_stands_in_the_way_of_an_undo_is_said_beside_its_tag() {
+        use crate::formats::log;
+        let said = |way| {
+            let mut body = String::new();
+            json::render(&Value::Object(stands_in_the_way(way)), &mut body);
+            serde_json::from_str::<serde_json::Value>(&body).expect("an object")
+        };
+        let files = || vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(
+            said(InTheWay::ByCommand(files(), Some(3))),
+            serde_json::json!({"by_command": ["a", "b"], "more": 3})
+        );
+        let left = |path, why| log::LeftFile { path, why };
+        let no_file = |all_stay: Option<&str>, own| {
+            InTheWay::NoFile(Box::new(log::UndoneFiles {
+                all_stay: all_stay.map(str::to_owned),
+                left: files().into_iter().map(|path| left(path, own)).collect(),
+                ..log::UndoneFiles::default()
+            }))
+        };
+        assert_eq!(
+            said(no_file(Some("It is late."), None)),
+            serde_json::json!({"all_stay": "It is late.", "left": [{"path": "a"}, {"path": "b"}]})
+        );
+        let ignored = |path| serde_json::json!({"path": path, "why": "ignored"});
+        assert_eq!(
+            said(no_file(None, Some(log::FileStays::Ignored))),
+            serde_json::json!({"left": [ignored("a"), ignored("b")]})
+        );
+        assert_eq!(
+            said(InTheWay::NotRebuilt("it is lost".to_owned())),
+            serde_json::json!({"why": "it is lost"})
+        );
+    }
+
+    /// A session that is not on the operator's own server keeps the effort that
+    /// it started with, and says so in a sentence (#1182).
+    #[test]
+    fn a_session_on_any_other_server_keeps_its_effort_and_says_so() {
+        let (session, server) = serve(Canned::new([]), quick());
+        let refused = post(&server, r#"{"kind":"change-effort","effort":"low"}"#, "");
+        assert_eq!(status(&refused), 409, "{refused}");
+        let said: serde_json::Value = serde_json::from_str(body(&refused)).expect("an object");
+        assert_eq!(said["refused"], "effort-fixed", "{said}");
+        let why = said["why"].as_str().expect("a sentence");
+        assert!(
+            why.starts_with("This session keeps the effort that it started with. "),
+            "{why}"
+        );
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Refused {
+                command: CommandKind::ChangeEffort,
+                because: Refusal::EffortFixed,
+                ..
+            })
+        ));
     }
 
     /// A session that is not on the operator's own server has no list of
@@ -3938,7 +4308,7 @@ mod tests {
         .expect("loopback");
         let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
         let transport = crate::client::stream::HttpStream::new(endpoint);
-        let own = super::super::own_server::Own::new(transport, None);
+        let own = super::super::own_server::Own::new(transport, None, None);
         let config = Config {
             own_server: Some(own),
             ..quick()
@@ -4017,7 +4387,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let again = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
         assert_eq!(status(&again), 409, "{again}");
         assert_eq!(body(&again), r#"{"refused":"in-flight"}"#);
@@ -4060,7 +4430,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let reply = post(&server, r#"{"kind":"cancel","turn":1}"#, "");
         assert_eq!(status(&reply), 200, "{reply}");
         let log = wait_until(&session, "the stopped turn to settle", settled);
@@ -4075,7 +4445,7 @@ mod tests {
     fn a_reader_that_leaves_is_let_go() {
         let (_session, server) = serve(Canned::new([]), quick());
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
-        assert!(reader.read_until(Duration::from_secs(5), |read| read.contains("Started")));
+        assert!(reader.read_until(|read| read.contains("Started")));
         assert_eq!(server.connections(), 1);
         drop(reader);
         // Only a write shows that a reader left, and with nothing to send the
@@ -4090,28 +4460,35 @@ mod tests {
         // What a client's network stack holds back comes out with one of them,
         // however long the history was that they follow.
         let config = Config {
-            heartbeat: Duration::from_secs(30),
+            heartbeat: PATIENCE * 2,
             ..quick()
         };
         let (_session, server) = serve(Canned::new([]), config);
+        let began = Instant::now();
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.contains("Started") && read.ends_with("\n\n:\n\n")
-            }),
+            reader.read_until(|read| read.contains("Started") && read.ends_with("\n\n:\n\n")),
             "{}",
             reader.read
         );
-        // After 50, 150 and 350 ms, where one wait for all would make eleven.
-        reader.read_until(Duration::from_millis(500), |_| false);
-        let comments = reader.read.matches("\n:\n").count();
-        assert!((2..=4).contains(&comments), "{comments}: {}", reader.read);
+        // The next three come 50, 150 and 350 ms after it. With one wait for
+        // all, the last of them would come after 150.
+        assert!(
+            reader.read_until(|read| read.matches("\n:\n").count() >= 4),
+            "{}",
+            reader.read
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(350),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]
     fn a_reader_that_reads_nothing_does_not_keep_another_clients_ask_from_being_answered() {
         let config = Config {
-            read_timeout: Duration::from_secs(30),
+            read_timeout: PATIENCE * 2,
             ..quick()
         };
         let (_session, server) = serve(Canned::new([deltas(&["x"])]), config);
@@ -4129,7 +4506,7 @@ mod tests {
             ),
         );
         assert!(
-            other.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            other.read_until(|read| read.contains("\r\n\r\n")),
             "one silent connection kept another from being answered"
         );
         assert_eq!(status(&other.read), 200, "{}", other.read);
@@ -4141,9 +4518,11 @@ mod tests {
             write_timeout: Duration::from_millis(200),
             ..quick()
         };
-        let big = "x".repeat(64 * 1024);
-        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta(big.clone())).collect();
-        let (session, server) = serve(Canned::new([pieces]), config);
+        // Long lines fill the socket. They are not rendered from long events,
+        // which would take longer than the rest of this.
+        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta("x".to_owned())).collect();
+        let (session, server) =
+            serve_rendered(Canned::new([pieces]), config, |_| "x".repeat(64 * 1024));
         // Asks for the stream, then never reads a byte of it.
         let _stalled = Client::send(&server, &events_request(&server, "", ""));
         eventually("the reader to connect", || server.connections() == 1);
@@ -4163,7 +4542,7 @@ mod tests {
         };
         let (_session, server) = serve(Canned::new([]), config);
         let mut half = Client::send(&server, "GET /ev");
-        half.read_until(Duration::from_secs(5), |_| false);
+        half.read_until(|_| false);
         assert!(half.closed, "the server kept waiting on half a request");
         eventually("the connection to be let go", || server.connections() == 0);
     }
@@ -4180,7 +4559,7 @@ mod tests {
         std::thread::spawn(move || {
             // A head that never ends, a byte every 50 ms: each read is quick,
             // and the request as a whole never arrives.
-            let give_up = Instant::now() + Duration::from_secs(8);
+            let give_up = Instant::now() + PATIENCE;
             let mut head = b"GET /events HTTP/1.1\r\nX: "
                 .iter()
                 .chain(std::iter::repeat(&b'a'));
@@ -4194,7 +4573,7 @@ mod tests {
             }
         });
         assert!(
-            let_go.recv_timeout(Duration::from_secs(5)).is_ok(),
+            let_go.recv_timeout(PATIENCE).is_ok(),
             "a client trickling bytes was never let go"
         );
     }
@@ -4213,7 +4592,7 @@ mod tests {
         );
         let mut client = Client::send(&server, &head);
         assert!(
-            client.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            client.read_until(|read| read.contains("\r\n\r\n")),
             "no answer to a head past the cap: {:?}",
             client.read
         );
@@ -4239,7 +4618,7 @@ mod tests {
         let (gone, let_go) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // The head arrived whole; the body comes a byte every 50 ms.
-            let give_up = Instant::now() + Duration::from_secs(8);
+            let give_up = Instant::now() + PATIENCE;
             while Instant::now() < give_up {
                 if stream.write_all(b" ").is_err() {
                     let _ = gone.send(());
@@ -4249,7 +4628,7 @@ mod tests {
             }
         });
         assert!(
-            let_go.recv_timeout(Duration::from_secs(5)).is_ok(),
+            let_go.recv_timeout(PATIENCE).is_ok(),
             "a client trickling a body was never let go"
         );
         assert_eq!(asked(&session), 0);
@@ -4286,7 +4665,7 @@ mod tests {
         );
         let mut reader = Client::send(&server, &request);
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Started")),
+            reader.read_until(|read| read.contains("Started")),
             "{:?}",
             reader.read
         );
@@ -4297,7 +4676,7 @@ mod tests {
     fn a_request_past_its_cap_is_413_before_it_is_read_whole() {
         let config = Config {
             max_body: 1024,
-            read_timeout: Duration::from_secs(30),
+            read_timeout: PATIENCE * 2,
             ..quick()
         };
         let (session, server) = serve(Canned::new([]), config);
@@ -4312,7 +4691,7 @@ mod tests {
             ),
         );
         assert!(
-            client.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            client.read_until(|read| read.contains("\r\n\r\n")),
             "no answer before the body arrived"
         );
         assert_eq!(status(&client.read), 413, "{}", client.read);
@@ -4469,8 +4848,7 @@ mod tests {
             200
         );
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("event: waiting")),
+            reader.read_until(|read| read.contains("event: waiting")),
             "no prompt was shown: {}",
             reader.read
         );
@@ -4523,9 +4901,9 @@ mod tests {
         assert_eq!((status(&taken), body(&taken)), (204, ""), "{taken}");
         // `answered {request, id}` once decided, before the call's line.
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("\"kind\":\"tool_call\"")
-                || read.contains("ToolCalled")),
+            reader.read_until(
+                |read| read.contains("\"kind\":\"tool_call\"") || read.contains("ToolCalled")
+            ),
             "{}",
             reader.read
         );
@@ -4854,7 +5232,7 @@ mod tests {
             .map(|logged| logged.seq)
             .expect("the log keeps the shadow");
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
-        reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+        reader.read_until(|read| read.contains("TurnSettled"));
         assert!(
             !reader.data().iter().any(|data| data.contains("Shadowed")),
             "{:?}",
@@ -4878,7 +5256,8 @@ mod tests {
             &server,
             &events_request(&server, "?from=0&kinds=fork.shadowed", ""),
         );
-        asked.read_until(Duration::from_secs(2), |read| read.contains("Shadowed"));
+        // A comment follows the last line that there is to send.
+        assert!(asked.read_until(|read| read.contains("\n:\n")));
         assert!(
             !asked.data().iter().any(|data| data.contains("Shadowed")),
             "not even asked for"
@@ -4900,17 +5279,18 @@ mod tests {
                 "session": "running",
                 "settlement": "awaiting",
                 "in_flight": {"forks": [], "audits": [], "queued": 0, "warming": false},
+                "shells": 0,
+                "mcp_servers": 0,
                 "meditation": {"state": "none"},
                 "last_seq": state["last_seq"],
                 "idle": true,
             })
         );
-        let started = Instant::now();
-        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=30");
+        // One that waited would not have answered yet when this gives up.
+        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=300");
         assert_eq!(code, 200);
         assert_eq!(waited["idle"], true);
         assert_eq!(waited["timed_out"], false);
-        assert!(started.elapsed() < Duration::from_secs(5));
         for bad in [
             "/wait",
             "/wait?until=nonsense",
@@ -4955,7 +5335,7 @@ mod tests {
             "",
         );
         assert_eq!(status(&reply), 200, "{reply}");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let (_, state) = get_json(&server, "/state");
         assert_eq!(state["turn"]["number"], 1);
         assert_eq!(state["turn"]["state"], "settled");
@@ -4965,12 +5345,10 @@ mod tests {
             Some(1)
         );
         assert_eq!(state["idle"], false, "{state}");
-        let started = Instant::now();
         let (code, waited) = get_json(&server, "/wait?until=idle&timeout=1");
         assert_eq!(code, 200);
         assert_eq!(waited["timed_out"], true, "{waited}");
         assert_eq!(waited["idle"], false);
-        assert!(started.elapsed() < Duration::from_secs(5));
         let opener = {
             let gate = gate.clone();
             std::thread::spawn(move || {
@@ -5018,7 +5396,7 @@ mod tests {
         assert_eq!(waited["idle"], true, "{waited}");
         let reply = post(&server, r#"{"kind":"declare-meditation"}"#, "");
         assert_eq!(status(&reply), 200, "{reply}");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let (_, state) = get_json(&server, "/state");
         assert_eq!(state["meditation"]["state"], "capturing", "{state}");
         assert_eq!(
@@ -5195,6 +5573,115 @@ mod tests {
         assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
         let (_session, folderless) = serve(Canned::new([]), quick());
         assert_eq!(get_json(&folderless, "/paths?like=main").0, 404);
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A command of the operator's own answers with its line's `seq`, runs in
+    /// the project folder, and is stopped by that `seq`. A session with no
+    /// project folder refuses it, and one that is malformed or carries a key
+    /// it does not take is `400`.
+    #[test]
+    fn a_command_of_the_operators_runs_and_stops_over_http() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-shell");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("written");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        let send = |server: &Server, json: &str| {
+            let reply = post(server, json, "");
+            (status(&reply), body(&reply).to_owned())
+        };
+        let ended = |seq: u64| {
+            let (_, state) = get_json(
+                &server,
+                &format!("/wait?until=shell.ended&after={seq}&timeout=30"),
+            );
+            state["event"].clone()
+        };
+        let (code, answer) = send(&server, r#"{"kind":"shell","command":"cat notes.md"}"#);
+        assert_eq!((code, answer.as_str()), (200, r#"{"shell":1}"#));
+        let event = ended(1);
+        assert_eq!(event["shell"], 1, "{event}");
+        assert_eq!(event["exit"], 0, "{event}");
+        assert_eq!(event["shown"], "a note\n", "{event}");
+        let (_, answer) = send(&server, r#"{"kind":"shell","command":"sleep 60"}"#);
+        assert_eq!(answer, r#"{"shell":3}"#);
+        let running = || get_json(&server, "/state").1["shells"].clone();
+        assert_eq!(running(), 1);
+        let stop = r#"{"kind":"stop-shell","shell":3}"#;
+        assert_eq!(send(&server, stop).0, 200);
+        assert_eq!(ended(3)["outcome"], "stopped");
+        assert_eq!(running(), 0);
+        assert_eq!(
+            send(&server, stop),
+            (409, r#"{"refused":"nothing-running"}"#.to_owned())
+        );
+        for bad in [
+            r#"{"kind":"shell"}"#,
+            r#"{"kind":"shell","command":7}"#,
+            r#"{"kind":"shell","command":"ls","cwd":"/"}"#,
+            r#"{"kind":"stop-shell"}"#,
+        ] {
+            assert_eq!(send(&server, bad).0, 400, "{bad}");
+        }
+        let (_session, folderless) = serve(Canned::new([]), quick());
+        assert_eq!(
+            send(&folderless, r#"{"kind":"shell","command":"ls"}"#),
+            (409, r#"{"refused":"no-commands"}"#.to_owned())
+        );
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// #1035: `GET /wrap-preview/<seq>` answers how many tokens stand after a
+    /// call's result, which a wrap of it has the server read again. It is
+    /// `404` for any other line, and once a wrap of that result waits.
+    #[test]
+    fn a_wrap_preview_answers_what_the_server_would_read_again() {
+        use crate::drive::session::tests::{bash, looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-wrap-preview");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("written");
+        let said = "It holds a note, and nothing else.";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([vec![bash("call-1", "cat notes.md")], deltas(&[said])]),
+            looping(),
+            None,
+            tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            ),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        post(&server, r#"{"kind":"ask","text":"What does it hold?"}"#, "");
+        let (_, state) = get_json(&server, "/wait?until=idle&timeout=30");
+        assert_eq!(state["idle"], true, "{state}");
+        let (_, called) = get_json(&server, "/wait?until=tool_call&after=0&timeout=30");
+        let call = called["event"]["seq"].as_u64().expect("the call's line");
+        let preview = || get_json(&server, &format!("/wrap-preview/{call}"));
+        assert_eq!(preview(), (200, serde_json::json!({"tokens": 9})));
+        for no_result in ["/wrap-preview/1", "/wrap-preview/99", "/wrap-preview/x"] {
+            assert_eq!(get_json(&server, no_result).0, 404, "{no_result}");
+        }
+        let wrap = format!(r#"{{"kind":"wrap","call":{call}}}"#);
+        assert_eq!(status(&post(&server, &wrap, "")), 200);
+        assert_eq!(preview().0, 404);
         let _ = std::fs::remove_dir_all(&tree);
     }
 
@@ -5438,7 +5925,7 @@ mod tests {
                     .any(|logged| matches!(logged.event, Event::TurnSettled { turn: 2, .. }))
         });
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| {
+            reader.read_until(|read| {
                 read.lines()
                     .filter(|line| line.starts_with("data: "))
                     .count()
@@ -5796,9 +6283,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tree);
     }
 
-    /// A named `.png` outside the read scope, inside a secret, missing, or
-    /// not a PNG: `400` naming the path and the check, and nothing logged,
-    /// copied or sent.
+    /// A named file outside the read scope, inside a secret, or not a PNG:
+    /// `400` naming the path and the check, and nothing logged, copied or sent.
     #[test]
     fn an_ask_naming_a_png_that_fails_a_check_is_400_and_nothing_is_logged_or_sent() {
         use crate::drive::attach::{
@@ -5841,7 +6327,6 @@ mod tests {
                 "outside-read-scope",
             ),
             (secret.join("key.png").display().to_string(), "secret"),
-            ("gone.png".to_owned(), "missing"),
             ("text.png".to_owned(), "not-png"),
             ("to-key.png".to_owned(), "secret"),
             ("to-away.png".to_owned(), "outside-read-scope"),
@@ -5871,18 +6356,52 @@ mod tests {
         }
     }
 
+    /// A message that names no file goes as it stands, whether it starts a turn
+    /// or is said while one runs. The answer says which of its words name none.
+    #[test]
+    fn a_message_that_names_no_file_goes_and_its_answer_says_so() {
+        use crate::drive::attach::Attaching;
+
+        let (session, server, stub) = serve_attaching(3, Attaching::default(), None);
+        for (kind, text, words) in [
+            ("ask", "save it as icon.png, please", &["icon.png"][..]),
+            ("steer", "or as b.png or c.png", &["b.png", "c.png"]),
+            ("steer", "with a frame", &[]),
+        ] {
+            let said = ask_json(text).replace("\"ask\"", &format!("\"{kind}\""));
+            let reply = post(&server, &said, "");
+            assert_eq!(status(&reply), 200, "{reply}");
+            let answer = json::line(body(&reply)).expect("a JSON object");
+            let named = answer.get("no_such_file");
+            let expected = words.iter().map(|word| Value::String((*word).to_owned()));
+            let expected = (!words.is_empty()).then(|| Value::Array(expected.collect()));
+            assert_eq!(named, expected.as_ref(), "{reply}");
+        }
+        let as_it_stands = session.events_from(0).into_iter().any(|logged| {
+            matches!(logged.event, Event::Asked { text, files, .. }
+                if text == "save it as icon.png, please" && files.is_empty())
+        });
+        assert!(as_it_stands, "with no picture");
+        drop(server);
+        drop(session);
+        drop(stub);
+    }
+
     // -----------------------------------------------------------------------
     // a PNG posted to /files (#513)
     // -----------------------------------------------------------------------
 
-    /// One request, its whole reply as bytes: a PNG's body is not text.
+    /// One request, its whole reply as bytes: a PNG's body is not text. It says
+    /// that nothing more comes, so a server that reads on, to a length that the
+    /// body does not have, does not wait for the rest.
     fn exchange(server: &Server, head: &str, body: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(server.addr()).expect("connects");
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(PATIENCE))
             .expect("a read timeout");
         stream.write_all(head.as_bytes()).expect("the head");
         stream.write_all(body).expect("the body");
+        let _ = stream.shutdown(Shutdown::Write);
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply);
         reply
@@ -5979,6 +6498,43 @@ mod tests {
         assert_eq!(status(&reply), 200, "the words alone go: {reply}");
     }
 
+    /// A picture that was never posted here is attached by its digest all the same
+    /// where the recording holds it: one that a message had named by its path, sent
+    /// once more, or one that came back from an earlier session (#1214). One that
+    /// it does not hold is named in the refusal.
+    #[test]
+    fn a_message_attaches_a_picture_that_the_recording_holds() {
+        use crate::drive::attach::{Attaching, tests::png, uploaded};
+        use crate::drive::tool_loop::tests::scratch;
+
+        let recording = scratch("held-serve-recording");
+        let bytes = png("the page's screenshot");
+        let held = uploaded(bytes.clone(), Some(&recording))
+            .expect("kept")
+            .file;
+        let attaching = Attaching {
+            recording: Some(recording.clone()),
+            ..Attaching::default()
+        };
+        let (session, server, stub) = serve_attaching(1, attaching, None);
+        let gone = "0".repeat(64);
+        let reply = post(&server, &ask_files_json("and this?", &[&gone]), "");
+        assert_eq!(status(&reply), 400, "{reply}");
+        assert!(reply.contains(&gone), "{reply}");
+        let reply = post(&server, &ask_files_json("and this?", &[&held.sha256]), "");
+        assert_eq!(status(&reply), 200, "{reply}");
+        turns_settled(&session, 1);
+        assert!(session.events_from(0).iter().any(|logged| matches!(
+            &logged.event,
+            Event::Asked { files, .. } if files == std::slice::from_ref(&held)
+        )));
+        drop(server);
+        drop(session);
+        let received = stub.received();
+        assert!(received[0].contains(&base64(&bytes)), "{}", received[0]);
+        std::fs::remove_dir_all(&recording).expect("tidied");
+    }
+
     /// #513 end to end against a stub engine, with no regimen (an upload is
     /// the operator's bytes, not a read of the disk): the PNG posted to
     /// `/files` is answered with its digest and length, copied beside the
@@ -6024,6 +6580,11 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
         assert!(head.contains("Content-Type: image/png\r\n"), "{head}");
         assert_eq!(tail, bytes.as_slice());
+        // A text that the recording keeps is served only where a line names it as
+        // the changed lines of a turn (#1180).
+        let text = attach::kept_whole(&recording, b"{}", "application/json").expect("kept");
+        let refused = get_file(&server, &text.sha256);
+        assert!(refused.starts_with(b"HTTP/1.1 404 "), "{refused:?}");
 
         let reply = post(
             &server,
@@ -6257,7 +6818,7 @@ mod tests {
                 );
                 let mut stream = TcpStream::connect(server.addr()).expect("connects");
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .set_read_timeout(Some(PATIENCE))
                     .expect("a read timeout");
                 stream.write_all(head.as_bytes()).expect("the head");
                 stream
@@ -6295,7 +6856,7 @@ mod tests {
             );
             let mut stream = TcpStream::connect(server.addr()).expect("connects");
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(PATIENCE))
                 .expect("a read timeout");
             stream.write_all(head.as_bytes()).expect("the head");
             stream

@@ -81,6 +81,12 @@ const REPLAY: &str = "replay";
 /// The subcommand that serves MCP over a running `serve` (#758).
 const MCP: &str = "mcp";
 
+/// What `serve` runs an MCP server under (#1184), for itself alone.
+const MCP_GUARD: &str = "mcp-guard";
+
+/// The subcommand that starts the MCP servers of a block, to list their tools.
+const MCP_TOOLS: &str = "mcp-tools";
+
 /// The first-run check (#717).
 const CHECK: &str = "check";
 
@@ -131,7 +137,8 @@ const REPLAY_PORT: u16 = 7902;
 fn carry_usage(out: &mut String) {
     out.push_str("--carry LOG: start from the refilled trunk and working memory LOG's last\n");
     out.push_str("meditation kept, each checked against its digest; the start line names\n");
-    out.push_str("where it came from (#948).\n");
+    out.push_str("where it came from (#948). What the operator had said before that meditation\n");
+    out.push_str("crosses too, and what the trunk does not hold of it comes back to them.\n");
     out.push_str("--carried-worktree SHA256: with --carry, the worktree snapshot the runner\n");
     out.push_str("restored for a log that kept none (written before v26), named `given`.\n");
     out.push_str("--carry-trunk FILE: with --carry, a delivery variant of the carried trunk\n");
@@ -173,6 +180,29 @@ fn carry_usage(out: &mut String) {
     out.push_str("start line names each file's sha256, in order (v30).\n");
 }
 
+/// serve's usage for going on with an earlier session.
+fn resume_usage(out: &mut String) {
+    out.push_str(
+        "--resume LOG goes on with the session whose log is LOG, from where it stopped,\n",
+    );
+    out.push_str("in a new session with a log of its own. The new session starts from the same\n");
+    out.push_str("conversation and working memory, under this start's own model, prompt and\n");
+    out.push_str("tools. Its flags are a new session's, and its --worktree is used as it is on\n");
+    out.push_str("the disk. LOG is only read, so --log names another file. A turn that LOG\n");
+    out.push_str("stopped in the middle of keeps what it ran. When it had run nothing, its\n");
+    out.push_str("message comes back unsent. With no --context-window, the session goes on in\n");
+    out.push_str(
+        "the window that was named for LOG's. When none was, it takes LOG's last window\n",
+    );
+    out.push_str("or the one of a new session, whichever is larger, up to what the server\n");
+    out.push_str(
+        "reports. With no --effort, and none in the regimen, it asks for the level that\n",
+    );
+    out.push_str("LOG's asked for last.\n");
+    out.push_str("When LOG cannot be gone on with, serve says why and starts nothing.\n");
+    out.push_str("`diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
+}
+
 /// serve's usage for a model server nobody registered, and what reaches one.
 fn own_server_usage(out: &mut String) {
     out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
@@ -185,16 +215,32 @@ fn own_server_usage(out: &mut String) {
     out.push_str("number above the one the server reports is lowered to that. With neither,\n");
     out.push_str("the server's GET /v1/models says, up to 131072, and failing that 128000 is\n");
     out.push_str("assumed, and the first line says which. So name a larger one to take it.\n");
+    out.push_str("--effort is how much the model is asked to think, in the server's own words,\n");
+    out.push_str("most often low, medium or high. It beats the regimen's `[reasoning]`. With\n");
+    out.push_str("neither, no level is sent and the server's default applies. A level that the\n");
+    out.push_str("server refuses costs a request or two, and the session goes on without it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
-    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
+    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n");
+    out.push_str("--mcp names a file with the block that the page of an MCP server gives,\n");
+    out.push_str(
+        "{\"mcpServers\": {\"NAME\": {\"command\": ..., \"args\": [...], \"env\": {...}}}}.\n",
+    );
+    out.push_str("The session starts each server that the block names, and the model can call\n");
+    out.push_str("its tools. A server runs outside the sandbox, with your own rights, and it\n");
+    out.push_str("ends with the session. No file of the project starts one, and none starts in\n");
+    out.push_str("--worktree unless its block names a `cwd`, which counts from there. The block\n");
+    out.push_str("may hold keys, so none of it is logged, and no command reads the file.\n");
+    out.push_str("--mcp-without NAME starts the session without that server of the block, and\n");
+    out.push_str("the log says so.\n\n");
 }
 
 fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
-         \x20                       [--header-file FILE] [--context-window N] [any flag below]\n\
+         \x20                       [--header-file FILE] [--context-window N] [--effort LEVEL]\n\
+         \x20                       [--mcp FILE [--mcp-without NAME]...] [--resume LOG] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -209,6 +255,7 @@ fn serve_usage() -> String {
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
     own_server_usage(&mut out);
+    resume_usage(&mut out);
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
     out.push_str("($XDG_CONFIG_HOME/discipline/drive.toml, or --config); a flag given\n");
     out.push_str("here beats the profile's (#717).\n\n");
@@ -302,6 +349,11 @@ struct ServeArgs {
     /// `--header-file`: header lines for every request to the endpoint, as
     /// secret as the key.
     header_file: Option<String>,
+    /// `--mcp-without NAME`, each: a server of `--mcp` that it does not start.
+    mcp_without: Vec<String>,
+    /// `--mcp`: the MCP servers that the session starts (#1184), as secret as
+    /// the key.
+    mcp_file: Option<String>,
     auth_file: Option<String>,
     /// The credential read from standard input at start (#1047), in place
     /// of `auth_file`: no file holds it.
@@ -319,6 +371,8 @@ struct ServeArgs {
     max_output_tokens: Option<u32>,
     /// `--context-window`, when given: it beats the regimen's.
     context_window: Option<u64>,
+    /// `--effort`, when given (#1182): it beats the regimen's.
+    effort: Option<String>,
     worktree: Option<String>,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
@@ -333,6 +387,8 @@ struct ServeArgs {
     /// `--sandbox-secret PATH`, each: a path of the run's own denied to every
     /// command, beside the regimen's secrets (#942).
     sandbox_secrets: Vec<String>,
+    /// `--resume LOG`: the session goes on from where that log stops.
+    resume: Option<String>,
     /// `--carry LOG`: the session starts from that log's last meditation's
     /// kept trunk and working object (#948).
     carry: Option<String>,
@@ -443,6 +499,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut head = None;
     let mut key_file = None;
     let mut header_file = None;
+    let mut mcp_file = None;
+    let mut mcp_without = Vec::new();
     let mut auth_file = None;
     let mut regimen_file = None;
     let mut log_file = None;
@@ -452,6 +510,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
     let mut context_window = None;
+    let mut effort = None;
     let mut worktree = None;
     let mut ui = None;
     let mut shown_roots = Vec::new();
@@ -459,6 +518,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut rehearse_as = None;
     let mut sandbox_unix_sockets = Vec::new();
     let mut sandbox_secrets = Vec::new();
+    let mut resume = None;
     let mut carry = None;
     let mut carry_at = None;
     let mut stop_after = None;
@@ -490,6 +550,12 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--header-file" {
             header_file = Some(value.clone());
+            true
+        } else if flag == "--mcp" {
+            mcp_file = Some(value.clone());
+            true
+        } else if flag == "--mcp-without" {
+            mcp_without.push(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -523,6 +589,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         } else if flag == "--sandbox-secret" {
             sandbox_secrets.push(value.clone());
             std::path::Path::new(value).is_absolute()
+        } else if flag == "--resume" {
+            resume = Some(value.clone());
+            true
         } else if flag == "--carry" {
             carry = Some(value.clone());
             true
@@ -583,6 +652,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
                 .filter(|tokens| *tokens > 0)
                 .map(|tokens| context_window = Some(tokens))
                 .is_some()
+        } else if flag == "--effort" {
+            effort = Some(value.trim().to_owned());
+            !value.trim().is_empty()
         } else if flag == "--worktree" {
             // Absolute, as the gym's is resolved before anything runs: a
             // relative one would be resolved again inside a sandbox.
@@ -598,7 +670,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     // Commands to run and no regimen to run them under: the built-in one,
     // whose head is built in too. Any other start names its own head.
     let built_in = regimen_file.is_none() && worktree.is_some();
-    if head.is_none() && !built_in {
+    let of_no_block = mcp_file.is_none() && !mcp_without.is_empty();
+    if head.is_none() && !built_in || of_no_block {
         return None;
     }
     Some(ServeArgs {
@@ -607,6 +680,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         head,
         key_file,
         header_file,
+        mcp_without,
+        mcp_file,
         auth_file,
         auth_stdin,
         regimen_file: if built_in {
@@ -621,6 +696,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         allowed_origins,
         max_output_tokens,
         context_window,
+        effort,
         worktree,
         ui,
         shown_roots,
@@ -628,6 +704,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         rehearse_as,
         sandbox_unix_sockets,
         sandbox_secrets,
+        resume,
         carry,
         carry_at,
         stop_after,
@@ -692,6 +769,8 @@ fn serve(args: &[String]) -> ExitCode {
         head,
         key_file,
         header_file,
+        mcp_without,
+        mcp_file,
         auth_file,
         auth_stdin,
         regimen_file,
@@ -702,6 +781,7 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         max_output_tokens,
         context_window,
+        effort,
         worktree,
         ui,
         shown_roots,
@@ -709,6 +789,7 @@ fn serve(args: &[String]) -> ExitCode {
         rehearse_as,
         sandbox_unix_sockets,
         sandbox_secrets,
+        resume,
         carry,
         carry_at,
         stop_after,
@@ -729,6 +810,18 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(deny) => deny,
         Err(why) => return fail(EXIT_USAGE, &why),
     };
+    if let Some(resume) = &resume
+        && let Err((code, why)) = resumes_alone(
+            resume,
+            carry.is_some(),
+            [
+                ("--log", log_file.as_deref()),
+                ("--record", record_file.as_deref()),
+            ],
+        )
+    {
+        return fail(code, &why);
+    }
     // The carry (#948), read and checked before anything starts: the run's
     // own secrets are the roots a carried file is named sealed under.
     let carry_log = carry.clone();
@@ -931,6 +1024,42 @@ fn serve(args: &[String]) -> ExitCode {
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     let regime = regime.map(|regime| own_server::naming(regime, registry(), &model));
+    // The session this one goes on with, read before anything starts, its
+    // working memory under this one's regime.
+    let going_on = match resume
+        .as_deref()
+        .map(|log| diet::drive::resume::read(std::path::Path::new(log), regime.as_ref()))
+        .transpose()
+    {
+        Ok(read) => read,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    // The window that its operator named for that one is named for this one
+    // too, until they name another. Where they named none, the conversation
+    // may still be as long as the one it had.
+    let earlier_window = going_on
+        .as_ref()
+        .map(|from| from.window)
+        .unwrap_or_default();
+    if let Some(read) = read_at_start.as_mut()
+        && read.context_window.is_none()
+    {
+        read.context_window = earlier_window
+            .named
+            .map(|tokens| (tokens, own_server::RESUMED));
+    }
+    // The pictures of what it gives back, for the next ask to name.
+    let uploads = going_on
+        .iter()
+        .flat_map(|earlier| &earlier.returned)
+        .flat_map(|returned| &returned.files)
+        .filter_map(|(file, bytes)| {
+            Some(diet::drive::attach::Upload {
+                file: file.clone(),
+                bytes: std::sync::Arc::new(bytes.clone()?),
+            })
+        })
+        .collect();
     // The flag, else the regimen's, else the default (#569).
     let (max_output_tokens, _) = read_at_start.as_ref().map_or_else(
         || diet::drive::regimen::output_cap(max_output_tokens, None),
@@ -944,6 +1073,13 @@ fn serve(args: &[String]) -> ExitCode {
     // The operator's own server is one nobody records a setting of, which
     // its start says.
     let unregistered = regime.as_ref().is_some_and(on_own_server);
+    if effort.is_some() && !unregistered {
+        return fail(
+            EXIT_USAGE,
+            "--effort asks a server that nobody registered. On a registered substrate, the \
+             regimen's `[reasoning]` table names the level.",
+        );
+    }
     if let Some(regime) = regime.as_ref().filter(|regime| {
         diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
             && !unregistered
@@ -1056,6 +1192,20 @@ fn serve(args: &[String]) -> ExitCode {
             }
         }
     }
+    // The level alone: whether the model thinks is not said by it (#1182). The
+    // flag's, else the regimen's, else the last of the session that this one
+    // goes on with.
+    let effort = match (effort, &going_on) {
+        (Some(level), _) => Some((level, "flag")),
+        (None, Some(earlier)) if unregistered && shape.effort().is_none() => earlier
+            .effort
+            .clone()
+            .map(|level| (level, own_server::RESUMED)),
+        _ => None,
+    };
+    if let Some((level, _)) = &effort {
+        shape.at_effort(Some(level));
+    }
     if record_file.is_some() && regime.is_none() {
         return fail(EXIT_USAGE, RECORD_NEEDS_A_REGIMEN);
     }
@@ -1075,13 +1225,25 @@ fn serve(args: &[String]) -> ExitCode {
             (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
         ),
         (
-            [key_file.as_deref(), header_file.as_deref()],
+            [
+                ("--key-file", key_file.as_deref()),
+                ("--header-file", header_file.as_deref()),
+                ("--mcp", mcp_file.as_deref()),
+            ],
             auth_file.as_deref(),
             auth_stdin,
         ),
     ) {
         Ok(tools) => tools,
         Err((code, why)) => return fail(code, &why),
+    };
+    // The MCP servers that the operator named (#1184), read before anything
+    // starts.
+    let named = mcp_file.map(|file| mcp_servers_in(&file, &mcp_without));
+    let mcp_servers = match named.transpose() {
+        Ok(Some(_)) if tools.is_none() => return fail(EXIT_USAGE, MCP_NEEDS_A_WORKTREE),
+        Ok(servers) => servers.unwrap_or_default(),
+        Err(why) => return fail(EXIT_INPUT, &why),
     };
     let runs_commands = tools.is_some();
     // What an ask's named PNGs are checked against and copied to (#372):
@@ -1129,6 +1291,13 @@ fn serve(args: &[String]) -> ExitCode {
                 ),
             );
         }
+        // The recordings of the sessions it goes on from, where their
+        // conversation points the model to a long output's whole.
+        if !matches!(tools.confinement, isolation::Confinement::Unconfined) {
+            let earlier = going_on.iter().flat_map(|from| &from.beside.recordings);
+            let there = earlier.filter(|dir| std::path::Path::new(dir).is_dir());
+            tools.policy.readable.extend(there.cloned());
+        }
     }
     // What a scenario shows its model in place of where it ran: only on a
     // canned substrate, whose every reply was written in advance, so no
@@ -1169,19 +1338,25 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
-    // How a 429 or 529 is tried again (#555), as the start row names it.
-    let mut retries = None;
     if unregistered {
-        let declared = regimen_file.as_deref().map(own_server::retries).transpose();
-        let reached = to_own_server(transport).and_then(|own| Ok((own, declared?.flatten())));
-        transport = match reached {
-            Ok((own, None)) => own,
-            Ok((own, Some(policy))) => {
-                retries = Some(policy);
-                own.with_retries(policy)
-            }
+        transport = match to_own_server(transport) {
+            Ok(own) => own,
             Err(why) => return fail(EXIT_INPUT, &why),
-        };
+        }
+        .beginning_at(shape.effort());
+    }
+    // How a 429 or 529 is tried again (#555), as the start row names it: by
+    // what the regimen declares, on any server but a hosted API, whose
+    // regimen declares more and is read below.
+    let mut retries = None;
+    if hosted.is_none() {
+        match regimen_file.as_deref().map(own_server::retries).transpose() {
+            Ok(declared) => retries = declared.flatten(),
+            Err(why) => return fail(EXIT_INPUT, &why),
+        }
+        if let Some(policy) = retries {
+            transport = transport.with_retries(policy);
+        }
     }
     for (flag, file) in [
         ("--key-file", key_file.as_deref()),
@@ -1290,6 +1465,7 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(dialect) => dialect.unwrap_or_else(Dialect::llama_cpp),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
+    transport = transport.speaking(&dialect);
     // What the announcement prints and the log's `session.start` claims,
     // built once from the same values (#292): the substrate, the registry's
     // digest, and the engine the check passed.
@@ -1311,24 +1487,22 @@ fn serve(args: &[String]) -> ExitCode {
     // native reserve, a fork's room, the output fit -- is sized from it.
     let declared = read_at_start
         .as_ref()
-        .and_then(|read| read.context_window.as_ref());
+        .and_then(|read| Some((read.context_window?, &read.regimen)));
     let declared_window = declared
-        .map(|(tokens, by, _)| (*tokens, *by))
+        .map(|(window, _)| window)
         .or_else(|| context_window.map(|tokens| (tokens, "flag")));
     let served = confirmed.as_ref().and_then(|confirmed| confirmed.window);
     let (window, in_force_word) = if unregistered && declared_window.is_none() {
         // The operator's own server, and no word of theirs for the window.
         let offers = served.map(|(tokens, _)| tokens);
-        (
-            Some(own_server::undeclared(offers)),
-            own_server::undeclared_lever(offers),
-        )
+        let window = own_server::undeclared_after(earlier_window.last, offers);
+        (Some(window), own_server::undeclared_lever(window, offers))
     } else {
         diet::drive::served::in_force(declared_window, served)
     };
     // The derived meditations read their window when the regimen was read;
     // a declared one is read again against the window in force.
-    if let (Some((_, _, text)), Some(interview)) = (declared, interview.as_mut()) {
+    if let (Some((_, text)), Some(interview)) = (declared, interview.as_mut()) {
         let read = regimen::parse(text).map_err(|why| format!("{why:?}"));
         match read.and_then(|read| {
             diet::meditation::policy::Served::from_regimen(&read, window.map(|(tokens, _)| tokens))
@@ -1350,6 +1524,10 @@ fn serve(args: &[String]) -> ExitCode {
             });
         if let Some(word) = in_force_word {
             levers.insert(diet::drive::served::CONTEXT_WINDOW.to_owned(), word);
+        }
+        if let Some(((level, by), word)) = effort.as_ref().zip(levers.get_mut("reasoning_state")) {
+            let state = word.split(":effort:").next().unwrap_or_default();
+            *word = format!("{state}:effort:{level}:{by}");
         }
         // How many of the operator's paths its commands are denied (#1014),
         // never the paths: `unset`, `waived`, or the count.
@@ -1407,7 +1585,14 @@ fn serve(args: &[String]) -> ExitCode {
         .map(str::to_owned);
     // The models of a server that nobody registered are asked for with what
     // the session's own requests carry (#1182).
-    let own = unregistered.then(|| own_server::Own::new(transport.clone(), declared_window));
+    let own = unregistered
+        .then(|| own_server::Own::new(transport.clone(), declared_window, earlier_window.last));
+    let project = tools.as_ref().map(|tools| tools.worktree.as_path());
+    let servers = match started_mcp_servers(&mcp_servers, project) {
+        Ok(servers) => servers,
+        Err(why) => return fail(EXIT_HALT, &why),
+    };
+    let their_tools = servers.logged();
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1416,9 +1601,10 @@ fn serve(args: &[String]) -> ExitCode {
             run,
             rehearse_as,
             head_nonce,
-            carry,
+            (carry, going_on.zip(resume.clone())),
             phase_tool_description,
             answer_tools,
+            servers,
         ),
         (
             claim,
@@ -1431,7 +1617,7 @@ fn serve(args: &[String]) -> ExitCode {
                 read_at_start.as_ref().map(|read| read.levers.clone()),
                 // #757: the build serving it, as the build script read it.
                 diet::build::build(),
-                (api_unchecked.is_some() || unregistered).then(|| {
+                (api_unchecked.is_some() || unregistered || retries.is_some()).then(|| {
                     diet::drive::session::HostedStart {
                         unchecked: api_unchecked.flatten(),
                         max_api_requests,
@@ -1450,15 +1636,19 @@ fn serve(args: &[String]) -> ExitCode {
     );
     let session = match session {
         Ok(session) => session,
-        Err(why) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
+        Err(why) => return fail(EXIT_INPUT, &why),
     };
     // The session's stop (#1151), before any request.
     if let Some(calls) = stop_after {
         session.stop_after(calls);
     }
-    // Every session keeps its refills' carries beside its log (#948).
+    // What a `serve` that was killed could not remove.
+    std::thread::spawn(|| diet::isolation::remove_left_behind(&std::env::temp_dir()));
+    // Every session keeps its refills' carries beside its log (#948), and the
+    // files that a turn is about to change (#1180).
     if let Some(dir) = &attaching.recording {
         session.keep_recording_in(dir.clone());
+        session.keep_copies();
         if let Some(bytes) = &variant_bytes {
             let _ = diet::drive::attach::kept_whole(dir, bytes, "application/json");
         }
@@ -1476,6 +1666,7 @@ fn serve(args: &[String]) -> ExitCode {
         ui,
         own_server: own,
         slash: diet::drive::slash::persons(),
+        uploads,
         ..Config::default()
     };
     let running = match started(
@@ -1507,7 +1698,7 @@ fn serve(args: &[String]) -> ExitCode {
                 .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
             log_path.as_deref().zip(running.log_held),
             record_file.as_deref().zip(running.record_held),
-            (unsent_budget, window.filter(|_| unregistered)),
+            (unsent_budget, window.filter(|_| unregistered), &their_tools),
         )
     );
     ended(&watching, running)
@@ -1572,6 +1763,8 @@ fn ended(session: &Session<HttpStream>, running: Running) -> ExitCode {
         }
     }
     session.end_commands();
+    // Before the listener closes, which says that all of the session is over.
+    session.until_mcp_servers_end();
     running.server.finish(std::time::Duration::from_secs(5));
     if record_refused {
         return ExitCode::from(EXIT_OUTPUT);
@@ -1619,13 +1812,17 @@ fn created(path: &str) -> Result<(std::fs::File, bool), String> {
 /// append returns, so a kill tears at most the line being written (#230,
 /// ruled: no signal handler). Unbuffered, one write per line. A write that
 /// fails stops the process: a log that quietly stopped would be a shorter
-/// log claiming to be the session's.
+/// log claiming to be the session's. The session's commands are ended first,
+/// as at its end: nobody would stop them any more, or limit what they print.
 fn keep_log(
     session: &Session<HttpStream>,
     render: diet::drive::serve::Render,
     file: std::fs::File,
 ) {
-    diet::drive::serve::write_through(session, render, file, |why| {
+    let end = session.ending();
+    diet::drive::serve::write_through(session, render, file, move |why| {
+        end();
+        diet::isolation::remove_own();
         let _ = fail(EXIT_OUTPUT, &format!("the log could not be written: {why}"));
         std::process::exit(i32::from(EXIT_OUTPUT));
     });
@@ -1634,6 +1831,10 @@ fn keep_log(
 /// Why `--record` without `--regimen` is a usage refusal.
 const RECORD_NEEDS_A_REGIMEN: &str =
     "--record needs --regimen: a record's `start` names the regime it ran under";
+
+/// Why `--mcp` in a session that offers no tools is a usage refusal.
+const MCP_NEEDS_A_WORKTREE: &str = "--mcp adds to a session's own tools, and this session has none: name a --worktree, and no \
+     regimen or one that runs commands";
 
 /// The files `--log` and `--record` name, opened before anything binds and
 /// emptied only later, each with whether it held anything; the record's with
@@ -1662,15 +1863,20 @@ fn outputs(
 
 /// What a served session is told at its start besides its shape: its tools,
 /// its run, the rung it rehearses as, its head's nonce, its carry (#948),
-/// its phase tool's description and its answer tools (#971).
+/// or the session it goes on with and the path of its log, its phase tool's
+/// description, its answer tools (#971) and its MCP servers (#1184).
 type ServedStart = (
     Option<Tools>,
     Option<diet::formats::log::Run>,
     Option<String>,
     Option<String>,
-    Option<session::Carry>,
+    (
+        Option<session::Carry>,
+        Option<(diet::drive::resume::Resume, String)>,
+    ),
     Option<(String, String)>,
     Vec<(diet::drive::answer::AnswerTool, String)>,
+    diet::drive::mcp_servers::Servers,
 );
 
 /// `serve`'s session, declaring what serves it in the log's `session.start`
@@ -1679,7 +1885,16 @@ type ServedStart = (
 fn served_session(
     transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
-    (tools, run, rehearse_as, head_nonce, carry, phase_tool_description, answer_tools): ServedStart,
+    (
+        tools,
+        run,
+        rehearse_as,
+        head_nonce,
+        mut begins,
+        phase_tool_description,
+        answer_tools,
+        servers,
+    ): ServedStart,
     declared: session::Declared,
 ) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
@@ -1709,6 +1924,14 @@ fn served_session(
         diet::drive::answer::declare(&mut shape, tool)
             .map_err(|why| format!("--answer-tool: {why}"))?;
     }
+    // The tools of the MCP servers (#1184) after all of these, where the
+    // window has room for them.
+    let room = session::room_for_tools(&shape, declared.1.as_ref());
+    let sizes = shape.limits.context_window.zip(room);
+    if let Some(why) = sizes.and_then(|(window, room)| servers.crowding(window, room)) {
+        return Err(why);
+    }
+    shape.tools.extend(servers.definitions());
     let session = Session::open_declaring(
         transport,
         shape,
@@ -1749,11 +1972,58 @@ fn served_session(
         .fold(session, |session, (tool, sha256)| {
             session.with_answer_tool(tool, &sha256)
         });
-    let session = match carry {
-        Some(carry) => session.with_carry(carry)?,
-        None => session,
+    let before = begins.1.as_mut().map(|(other, _)| {
+        other.sized_beside(servers.tokens());
+        other.mcp_servers.clone()
+    });
+    let session = match begins {
+        (Some(carry), _) => session
+            .with_carry(carry)
+            .map_err(|why| format!("--carry: {why}"))?,
+        (None, Some((other, log))) => session
+            .going_on_from(other)
+            .map_err(|why| format!("This session cannot go on from where {log} stops: {why}."))?,
+        (None, None) => session,
     };
+    let session = session.with_mcp_servers(servers, before.as_deref());
     Ok(std::sync::Arc::new(session))
+}
+
+/// Whether a session can go on with the one whose log is `resume` beside the
+/// other flags of its start: not with a `--carry`, which starts from another
+/// place, and not where it would write over that log, which is only read.
+///
+/// # Errors
+///
+/// The exit code, and why not.
+fn resumes_alone(
+    resume: &str,
+    carries: bool,
+    written: [(&str, Option<&str>); 2],
+) -> Result<(), (u8, String)> {
+    if carries {
+        return Err((
+            EXIT_USAGE,
+            "--resume goes on from where a log stops and --carry from a rebuild in it: give one"
+                .to_owned(),
+        ));
+    }
+    let same = |path: &str| {
+        let resolved = |path: &str| std::fs::canonicalize(path).ok();
+        resolved(path).is_some_and(|path| Some(path) == resolved(resume))
+    };
+    for (flag, path) in written {
+        if path.is_some_and(same) {
+            return Err((
+                EXIT_INPUT,
+                format!(
+                    "{flag} names {resume}, the log that --resume reads, and a start empties the \
+                     file it writes: name another file"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
@@ -1805,7 +2075,7 @@ fn served_dialect(id: &str) -> Result<Dialect, String> {
         Some(name) => Dialect::named(name).ok_or_else(|| {
             format!(
                 "the registry names `{name}` as `{id}`'s dialect, which this client does not \
-                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `openai-compatible` or \
+                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `sglang`, `openai-compatible` or \
                  `anthropic-messages`"
             )
         }),
@@ -1889,13 +2159,12 @@ fn serving_interview(
         diet::drive::registry::served_prefix_shared(registry(), &regime.substrates[0].id)
             .map_err(|why| format!("{path}: {why}"))?,
     );
-    // The chunk the trunk's server allocates its pool in, each job counted
-    // in whole chunks and two more.
+    // The chunk the trunk's server allocates its pool in, when its entry
+    // declares one: each job is counted in whole chunks and two more.
     let pool_chunk = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
         .ok()
         .and_then(|identity| identity.served.get("chunk_size")?.parse::<u64>().ok())
-        .filter(|chunk| *chunk > 0)
-        .unwrap_or(session::POOL_CHUNK_DEFAULT);
+        .filter(|chunk| *chunk > 0);
     // The requests it batches at once, which an audit's chunks overlap no
     // further than.
     let served_batch = served_batch(&regime.substrates[0].id);
@@ -2044,6 +2313,9 @@ fn operator_deny(
         .map_err(|why| format!("{why}; serve does not start with the deny list half applied"))
 }
 
+/// A flag that names a file of secrets, and the file, when it is given.
+type SecretFile<'a> = (&'a str, Option<&'a str>);
+
 /// What `serve` runs the model's calls under, when the regimen at
 /// `regimen` runs commands -- it declares `allowed_commands`, the pre-seeded
 /// session set (#298 point 8). Everything is checked and opened before any
@@ -2057,7 +2329,7 @@ fn operator_deny(
 fn serving_tools(
     regimen: Option<&str>,
     (worktree, (sockets, secrets, operator)): (Option<&str>, RunConfinement<'_>),
-    ([key_file, header_file], auth_file, auth_stdin): ([Option<&str>; 2], Option<&str>, bool),
+    (secret_files, auth_file, auth_stdin): ([SecretFile<'_>; 3], Option<&str>, bool),
 ) -> Result<Option<Tools>, (u8, String)> {
     let no_commands = |path: &str| {
         Err((
@@ -2177,7 +2449,7 @@ fn serving_tools(
             },
         )?;
     }
-    for (flag, file) in [("--key-file", key_file), ("--header-file", header_file)] {
+    for (flag, file) in secret_files {
         let Some(file) = file else { continue };
         isolation::declared::add_credential(&mut policy, std::path::Path::new(file))
             .map_err(|path| (EXIT_INPUT, declared_open((flag, file), &path)))?;
@@ -2243,6 +2515,9 @@ fn serving_tools(
     })?;
     let (store, stored) =
         tool_loop::Store::open(&state, &worktree, &policy).map_err(|why| (EXIT_HALT, why))?;
+    if cfg!(target_os = "macos") {
+        isolation::xcode::answers_for(&policy, &state.join("discipline"));
+    }
     let gate = tool_loop::Gate::standard(&worktree).passing(&policy.environment);
     let mut allowed = tool_loop::preseeded(&declared.allowed_commands, &gate)
         .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
@@ -2510,10 +2785,12 @@ struct ReadAtStart {
     output_cap: (u32, &'static str),
     /// How long a streamed call may go silent (#569); `None` for unbounded.
     stream_idle: Option<std::time::Duration>,
-    /// The context window declared (#1008), whether by the `flag` or the
-    /// `regimen`, and the regimen's text, from which the derived meditations
-    /// are read again against the window in force.
-    context_window: Option<(u64, &'static str, String)>,
+    /// The context window declared (#1008), whether by the `flag`, by the
+    /// `regimen`, or for the session that this one goes on with (`resumed`).
+    context_window: Option<(u64, &'static str)>,
+    /// The regimen's text, from which the derived meditations are read again
+    /// against the window in force.
+    regimen: String,
 }
 
 /// Project the ended session, check the record reads back, and write it and
@@ -2534,12 +2811,9 @@ fn written_record(
         .iter()
         .map(diet::drive::session::line_of)
         .collect();
-    // Its operator may have changed the model since the start (#1182).
-    let regime = &own_server::naming(
-        regime.clone(),
-        registry(),
-        &own_server::models_asked(&lines),
-    );
+    // Its operator may have named an effort, and changed the model since the
+    // start (#1182).
+    let regime = &own_server::as_asked(regime.clone(), registry(), &lines);
     let mut projected = projection::project_in(&lines, regime, engine, recording)?;
     // The levers come from the log's `session.start` (#573), so the record
     // and the log say the same.
@@ -2859,7 +3133,11 @@ fn announcement(
     engine: Option<(&diet::drive::engine::Passed, Warmed)>,
     log: Option<(&str, bool)>,
     record: Option<(&str, bool)>,
-    (unsent_budget, assumed_of): (Option<u64>, Option<(u64, &'static str)>),
+    (unsent_budget, assumed_of, servers): (
+        Option<u64>,
+        Option<(u64, &'static str)>,
+        &[diet::formats::log::McpServer],
+    ),
 ) -> String {
     let mut fields = BTreeMap::from([
         ("listening".to_owned(), Value::String(listening.to_owned())),
@@ -2919,6 +3197,12 @@ fn announcement(
             ),
         ]);
     }
+    // The MCP servers (#1184), each with what its tools add to every request,
+    // to read beside the window.
+    if !servers.is_empty() {
+        let servers = servers.iter().map(announced).collect();
+        fields.insert("mcp_servers".to_owned(), Value::Array(servers));
+    }
     // A budget the regime declares and no request carries (R1): said, so
     // the operator knows the cap is not in force.
     if let Some(budget) = unsent_budget {
@@ -2944,6 +3228,21 @@ fn announcement(
     out
 }
 
+/// An MCP server as the first line of `serve` names it: how many tools it has
+/// and about how many tokens they add to every request, or why it did not start.
+fn announced(server: &diet::formats::log::McpServer) -> Value {
+    let count = |count: u64| Value::Integer(i64::try_from(count).unwrap_or(i64::MAX));
+    let mut fields = BTreeMap::from([("name".to_owned(), Value::String(server.name.clone()))]);
+    match &server.offers {
+        Ok(tools) => fields.extend([
+            ("tools".to_owned(), count(tools.names.len() as u64)),
+            ("tools_tokens".to_owned(), count(tools.tokens)),
+        ]),
+        Err(why) => fields.extend([("failed".to_owned(), Value::String(why.clone()))]),
+    }
+    Value::Object(fields)
+}
+
 /// The regime the regimen at `path` declares, its substrate resolved from the
 /// registry this program was built with (#157 Q2), and what the record's
 /// `start` says of it: the sha256 of the bytes it was read from, the output
@@ -2964,10 +3263,7 @@ fn registered_regime(
     let context_window = diet::drive::served::declared_window(&regimen)
         .map_err(|why| format!("{path}: {why}"))?
         .map(|tokens| (tokens, "regimen"));
-    let context_window = window
-        .map(|tokens| (tokens, "flag"))
-        .or(context_window)
-        .map(|(tokens, by)| (tokens, by, text.clone()));
+    let context_window = window.map(|tokens| (tokens, "flag")).or(context_window);
     diet::drive::regimen::regime_registered(&regimen, registry())
         .map(|regime| {
             let output_cap = diet::drive::regimen::output_cap(flag, Some(&regimen));
@@ -2981,6 +3277,7 @@ fn registered_regime(
                     output_cap,
                     stream_idle,
                     context_window,
+                    regimen: text,
                 },
             )
         })
@@ -3056,6 +3353,45 @@ fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
     let proxy =
         diet::client::proxy::Proxy::of(transport.endpoint(), |name| std::env::var(name).ok())?;
     Ok(transport.compatible().with_proxy(proxy))
+}
+
+/// The MCP servers that a FILE names (#1184), as secret as the key: a refusal
+/// names the file and a server, never what else the file holds.
+fn mcp_servers_in(
+    path: &str,
+    without: &[String],
+) -> Result<Vec<diet::drive::mcp_servers::Named>, String> {
+    let written =
+        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    let named = diet::drive::mcp_servers::named(&written).map_err(|unread| unread.why);
+    named
+        .and_then(|named| diet::drive::mcp_servers::without(named, without))
+        .map_err(|why| format!("The MCP servers in {path} cannot be started. {why}"))
+}
+
+/// The servers that `named` names, started for the project folder `project`.
+/// Each is started under this program, which ends it when it is let go of
+/// ([`diet::drive::mcp_link::guard`]).
+fn started_mcp_servers(
+    named: &[diet::drive::mcp_servers::Named],
+    project: Option<&std::path::Path>,
+) -> Result<diet::drive::mcp_servers::Servers, String> {
+    if named.is_empty() {
+        return Ok(diet::drive::mcp_servers::Servers::default());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|why| format!("cannot find this program to start an MCP server: {why}"))?;
+    let guard = || {
+        let mut guard = std::process::Command::new(&exe);
+        guard.arg(MCP_GUARD);
+        guard
+    };
+    let empty = isolation::policy::own_tmpdir(diet::drive::mcp_servers::DIR_NAMED)
+        .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
+    let folders = (project.unwrap_or(&empty), empty.as_path());
+    Ok(diet::drive::mcp_servers::Servers::start(
+        named, &guard, folders,
+    ))
 }
 
 /// The headers every request to the endpoint carries, from a FILE, as
@@ -3176,7 +3512,10 @@ fn scrubbed(args: &[String]) -> ExitCode {
             .position(|arg| arg == flag)
             .and_then(|at| args.get(at + 1))
     };
-    let regimen = if args
+    let regimen = if args.first().is_some_and(|first| first == MCP_TOOLS) {
+        // A server has the environment here that a person's session gives it.
+        Some(own_server::BUILT_IN.into())
+    } else if args
         .first()
         .is_some_and(|first| first == SERVE || first == CHECK)
     {
@@ -3263,6 +3602,8 @@ fn usage() -> String {
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
     out.push_str("       (MCP over stdio, driving a running serve; `diet-drive mcp --help`)\n");
+    out.push_str("       diet-drive mcp-tools --mcp FILE [--worktree DIR]\n");
+    out.push_str("       (the tools that MCP servers offer; `diet-drive mcp-tools --help`)\n");
     out.push_str("       diet-drive scenario FILE --out DIR [--endpoint URL --model NAME\n");
     out.push_str(
         "           [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble] [--dry-run]\n",
@@ -3795,7 +4136,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let regime = own_server::naming(regime, registry(), &own_server::models_asked(&lines));
+    let regime = own_server::as_asked(regime, registry(), &lines);
     let recording = recording.map_or_else(
         || {
             std::path::Path::new(&log_path)
@@ -3963,14 +4304,18 @@ fn sessions_usage() -> String {
          \x20 opened    when the session began, in milliseconds since the Unix epoch\n\
          \x20 from      the `opened` of the session that it goes on from\n\
          \x20 worktree  the folder that its commands ran in\n\
-         \x20 model     the model it asked for\n\
+         \x20 model     the model it asked for: the last one that it was changed to, when the\n\
+         \x20           log's end shows the change, and else the one that it began with\n\
          \x20 ask       the first words of its first message, on one line\n\
-         \x20 turns     how many turns it has had\n\
+         \x20 turns     how many turns its conversation has had, with those of the\n\
+         \x20           sessions that it goes on from\n\
          \x20 resumes   whether another session can go on from it\n\
          \x20 why_not   why none can, as a sentence\n\
          Only the two ends of a log are read, so a long one takes no more time than a\n\
          short one. When a FOLDER cannot be read it exits 1 and prints\n\
-         {\"ok\": false, \"error\": WHY}.\n",
+         {\"ok\": false, \"error\": WHY}.\n\
+         Then it deletes the copies of a project's files (undo-copies-*.git) that a\n\
+         session left there which was killed. No session needs them.\n",
     )
 }
 
@@ -3992,6 +4337,7 @@ fn sessions(args: &[String]) -> ExitCode {
             for session in kept {
                 println!("{}", session.line());
             }
+            diet::drive::sessions::sweep(&folders);
             ExitCode::SUCCESS
         }
         Err(why) => fail(EXIT_INPUT, &why),
@@ -4051,15 +4397,6 @@ fn operator_script(args: &[String]) -> ExitCode {
         Ok(derived) => derived,
         Err(why) => return fail(EXIT_INPUT, &format!("{log_path}: {why}")),
     };
-    let canned = match flags.get("--canned") {
-        None => script::Canned::default(),
-        Some(path) => match read(path)
-            .and_then(|text| script::canned_of(&text).map_err(|why| format!("{path}: {why}")))
-        {
-            Ok(canned) => canned,
-            Err(why) => return fail(EXIT_INPUT, &why),
-        },
-    };
     let canned_dir = flags
         .get("--canned")
         .and_then(|path| std::path::Path::new(path).parent())
@@ -4067,6 +4404,16 @@ fn operator_script(args: &[String]) -> ExitCode {
             || std::path::PathBuf::from("."),
             std::path::Path::to_path_buf,
         );
+    let canned = match flags.get("--canned") {
+        None => script::Canned::default(),
+        Some(path) => match read(path).and_then(|text| {
+            let folder = std::path::absolute(canned_dir.join(".")).unwrap_or_default();
+            script::canned_of(&text, &folder).map_err(|why| format!("{path}: {why}"))
+        }) {
+            Ok(canned) => canned,
+            Err(why) => return fail(EXIT_INPUT, &why),
+        },
+    };
     let recording = flags.get("--recording").map_or_else(
         || {
             std::path::Path::new(log_path).parent().map_or_else(
@@ -4412,6 +4759,137 @@ fn models_at(
     own_server::models(&transport)
 }
 
+fn mcp_tools_usage() -> String {
+    String::from(
+        "usage: diet-drive mcp-tools --mcp FILE [--worktree DIR] [--context-window N]\n\
+         The tools of the MCP servers that FILE names, as one JSON line. It starts each\n\
+         server as `diet-drive serve --mcp FILE` does, lists its tools and ends it:\n\
+         {\"ok\": true, \"servers\": [{\"name\": \"notes\", \"program\": \"notes-mcp\",\n\
+         \"program_version\": \"1.2.3\", \"tools\": [\"mcp__notes__find\"],\n\
+         \"tools_tokens\": 412, \"tools_sha256\": ...}]}, `tools_tokens` being about how many\n\
+         tokens the tools add to every request. A server that did not start has `failed`\n\
+         in their place, which says why, and `said`, the last lines that it wrote to its\n\
+         standard error. `unfilled` lists where the block of a server still has a\n\
+         placeholder, such as ${TOKEN}: `env.NAME`, `args`, `command` or `cwd`.\n\
+         `late` names those that had not answered when their time was over.\n\
+         A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
+         context window of the model in tokens, the line has `room`: about how many tokens\n\
+         of tools it has room for beside the rest of a request. When the tools take more,\n\
+         `crowded` says so, and `serve` starts no session with them. When FILE\n\
+         names no servers it exits 1 and prints {\"ok\": false, \"error\": WHY}, with `at`\n\
+         when it is no JSON: how many UTF-16 units of it stand before the place where it\n\
+         breaks.\n",
+    )
+}
+
+/// `diet-drive mcp-tools`: what the MCP servers of a block offer (#1184), as
+/// one JSON line, which the desktop shell's setup page shows.
+fn mcp_tools(args: &[String]) -> ExitCode {
+    let (mut file, mut worktree, mut window) = (None, None, None);
+    for flag in args.chunks(2) {
+        let known = match flag {
+            [name, value] if name == "--mcp" => file.replace(value).is_none(),
+            [name, value] if name == "--worktree" => {
+                worktree.replace(std::path::Path::new(value)).is_none()
+            }
+            [name, value] if name == "--context-window" => {
+                window = value.parse::<u64>().ok().filter(|tokens| *tokens > 0);
+                window.is_some()
+            }
+            _ => false,
+        };
+        if !known {
+            eprint!("{}", mcp_tools_usage());
+            return ExitCode::from(EXIT_USAGE);
+        }
+    }
+    let Some(file) = file else {
+        eprint!("{}", mcp_tools_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let read = match std::fs::read_to_string(file) {
+        Ok(text) => diet::drive::mcp_servers::named(&text),
+        Err(why) => Err(format!("{file} cannot be read: {why}.").into()),
+    };
+    let named = match read {
+        Ok(named) => named,
+        Err(diet::drive::mcp_servers::Unread { why, at }) => {
+            let mut line = BTreeMap::from([
+                ("ok".to_owned(), Value::Boolean(false)),
+                ("error".to_owned(), Value::String(why)),
+            ]);
+            let at = at.and_then(|at| i64::try_from(at).ok());
+            line.extend(at.map(|at| ("at".to_owned(), Value::Integer(at))));
+            return printed(line, EXIT_INPUT);
+        }
+    };
+    let sizes = window.map(|window| Ok((window, room_in_a_session(window, worktree)?)));
+    let (servers, sizes) = match (started_mcp_servers(&named, worktree), sizes.transpose()) {
+        (Ok(servers), Ok(sizes)) => (servers, sizes),
+        (Err(why), _) | (_, Err(why)) => return fail(EXIT_HALT, &why),
+    };
+    servers.end();
+    servers.until_ended();
+    let listed = servers.logged();
+    let listed = listed
+        .iter()
+        .zip(&named)
+        .map(|(server, named)| {
+            let mut listed = diet::formats::log::mcp_server_value(server);
+            let unfilled: Vec<Value> = named.unfilled().into_iter().map(Value::String).collect();
+            if let Value::Object(listed) = &mut listed
+                && !unfilled.is_empty()
+            {
+                listed.insert("unfilled".to_owned(), Value::Array(unfilled));
+            }
+            listed
+        })
+        .collect();
+    let mut line = BTreeMap::from([
+        ("ok".to_owned(), Value::Boolean(true)),
+        ("servers".to_owned(), Value::Array(listed)),
+    ]);
+    let late = servers.late().map(|name| Value::String(name.to_owned()));
+    let late: Vec<Value> = late.collect();
+    if !late.is_empty() {
+        line.insert("late".to_owned(), Value::Array(late));
+    }
+    if let Some((window, room)) = sizes {
+        let tokens = i64::try_from(room).unwrap_or(i64::MAX);
+        line.insert("room".to_owned(), Value::Integer(tokens));
+        let crowded = servers.crowding(window, room);
+        line.extend(crowded.map(|why| ("crowded".to_owned(), Value::String(why))));
+    }
+    printed(line, 0)
+}
+
+/// About how many tokens of tools a session has room for
+/// ([`session::room_for_tools`]) that `serve` starts for the project folder
+/// `worktree`, with the built-in regimen and a context window of `window` tokens.
+fn room_in_a_session(window: u64, worktree: Option<&std::path::Path>) -> Result<u64, String> {
+    let built_in = own_server::BUILT_IN;
+    let (regime, read) = registered_regime(built_in, None, Some(window))?;
+    let interview = serving_interview(Some(built_in), Some(&regime))?;
+    let regimen = regimen::parse(&read.regimen).map_err(|why| format!("{built_in}: {why:?}"))?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let instructions = worktree.map_or_else(Vec::new, |tree| {
+        diet::drive::instructions::discover(tree, home.as_deref())
+    });
+    let system = session::primed(own_server::HEAD, session::priming(&regimen));
+    let system = diet::drive::instructions::into_system(&system, &instructions);
+    let mut shape = trunk(
+        String::new(),
+        system,
+        read.output_cap.0,
+        SamplerCard::empty(),
+        None,
+    );
+    shape.limits.context_window = Some(window);
+    let timeout = tool_loop::bash_timeout_ms(&regimen);
+    shape.tools = tool_loop::ToolSurface::Standard.tools_timed(true, timeout);
+    Ok(session::room_for_tools(&shape, interview.as_ref()).unwrap_or_default())
+}
+
 fn check_usage() -> String {
     String::from(
         "usage: diet-drive check --profile NAME [--config FILE]\n\
@@ -4630,7 +5108,7 @@ fn levers(args: &[String]) -> ExitCode {
     }
 }
 
-/// `serve`, `replay` or `check`, run, when `args` names one.
+/// `serve`, `replay`, `check` or `mcp-tools`, run, when `args` names one.
 fn subcommand(args: &[String]) -> Option<ExitCode> {
     if args.first().map(String::as_str) == Some(SERVE) {
         if asks_for_help(&args[1..]) {
@@ -4649,6 +5127,13 @@ fn subcommand(args: &[String]) -> Option<ExitCode> {
         }
         return Some(check(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some(MCP_TOOLS) {
+        if asks_for_help(&args[1..]) {
+            print!("{}", mcp_tools_usage());
+            return Some(ExitCode::SUCCESS);
+        }
+        return Some(mcp_tools(&args[1..]));
+    }
     None
 }
 
@@ -4658,6 +5143,7 @@ fn served_batch(id: &str) -> Option<usize> {
     diet::drive::regimen::served_batch(id)
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     // FIRST, before any thread: a sandboxed command can read this process's
     // environment and argv (`KERN_PROCARGS2`), so the drive re-executes
@@ -4675,9 +5161,12 @@ fn main() -> ExitCode {
         }
         return mcp(&args[1..]);
     }
+    // Nor is what a server of a session runs under (#1184): its environment is
+    // the one that the server is given.
     // Nor does the scenario runner: the serve it starts re-executes itself,
     // and the assembler it hands to runs with the environment it was given.
     match args.first().map(String::as_str) {
+        Some(MCP_GUARD) => return ExitCode::from(diet::drive::mcp_link::guard(&args[1..])),
         Some(SCENARIO) => return scenario(&args[1..]),
         Some(LEVERS) => return levers(&args[1..]),
         Some(MODELS) => return models(&args[1..]),
@@ -4697,7 +5186,7 @@ fn main() -> ExitCode {
     if std::env::var_os(isolation::SCRUBBED).is_none() {
         return scrubbed(&args);
     }
-    if let Some(done) = subcommand(&args) {
+    if let Some(done) = subcommand(&args).inspect(|_| isolation::remove_own()) {
         return done;
     }
     if args
@@ -4994,18 +5483,17 @@ fn census(one: &diet::drive::Uncaptured) -> Value {
 /// Structured on the failure path too, because a caller that has to parse an
 /// error message is a caller that has re-implemented the format.
 fn fail(code: u8, why: &str) -> ExitCode {
+    let line = [
+        ("ok".to_owned(), Value::Boolean(false)),
+        ("error".to_owned(), Value::String(why.to_owned())),
+    ];
+    printed(line.into_iter().collect(), code)
+}
+
+/// Print `line` as one line of JSON, and return `code`.
+fn printed(line: BTreeMap<String, Value>, code: u8) -> ExitCode {
     let mut out = String::new();
-    json::render(
-        &Value::Object(
-            [
-                ("ok".to_owned(), Value::Boolean(false)),
-                ("error".to_owned(), Value::String(why.to_owned())),
-            ]
-            .into_iter()
-            .collect(),
-        ),
-        &mut out,
-    );
+    json::render(&Value::Object(line), &mut out);
     // Never a panicking print: a reader that closed stdout must not stop the
     // caller from exiting with its code (the log's writer above all).
     let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{out}\n").as_bytes());

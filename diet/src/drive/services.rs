@@ -28,6 +28,9 @@ pub const READY_TIMEOUT_S: u64 = 60;
 /// How long a daemon's `start` or `stop` may run.
 pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long what is asked to end, by TERM, may take before it is sent KILL.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// One service, as the scenario declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
@@ -234,6 +237,18 @@ fn alive(pid: u32) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Whether every one of `pids` ends before `limit` has passed.
+fn ended(pids: &[u32], limit: std::time::Duration) -> bool {
+    let give_up = std::time::Instant::now() + limit;
+    while pids.iter().any(|pid| alive(*pid)) {
+        if std::time::Instant::now() >= give_up {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
 }
 
 /// Send `signal` to `pid`, or, `group`, to its process group.
@@ -492,9 +507,12 @@ impl Running {
                 for pid in &left {
                     signal("-TERM", *pid, false);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                for pid in left.iter().filter(|pid| alive(**pid)) {
-                    signal("-KILL", *pid, false);
+                if !ended(&left, GRACE) {
+                    for pid in left.iter().filter(|pid| alive(**pid)) {
+                        signal("-KILL", *pid, false);
+                    }
+                    // Sent, KILL has still to be carried out.
+                    ended(&left, GRACE);
                 }
                 stopped.insert("pids_left_after_stop".to_owned(), serde_json::json!(left));
             }
@@ -517,21 +535,21 @@ impl Drop for Running {
     }
 }
 
-/// Stop a foreground service's process group: TERM, then KILL after 10 s.
+/// Stop a foreground service's process group: TERM, then KILL after [`GRACE`].
 /// Whether it needed the KILL.
 fn stop_child(child: &mut std::process::Child) -> bool {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return false;
     }
     signal("-TERM", child.id(), true);
-    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let give_up = std::time::Instant::now() + GRACE;
     while std::time::Instant::now() < give_up {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    signal("-KILL", child.id(), true);
+    crate::isolation::seatbelt::kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
     true
@@ -603,7 +621,7 @@ fn ran(
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             _ => {
-                signal("-KILL", child.id(), true);
+                crate::isolation::seatbelt::kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(None);
@@ -630,6 +648,35 @@ mod tests {
             ]
         );
         assert!(placeholders("fn main() { let x = {a: 1}; }").is_empty());
+    }
+
+    /// #942: a daemon's PID that its `stop` leaves is asked to end and given
+    /// the time for it, and is gone when the stop is over.
+    #[test]
+    #[cfg(unix)]
+    fn a_pid_that_a_daemons_stop_leaves_has_ended_when_the_stop_is_over() {
+        let dir = std::env::temp_dir().join(format!("diet-services-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        // It takes longer to end than the runner once waited for it.
+        let start = "bash -c 'trap \"sleep 1; echo done > $DIET_SERVICE_DIR/ended; exit 0\" TERM; \
+                     echo ready > $DIET_SERVICE_DIR/ready; for n in $(seq 1200); do sleep 0.1; done' \
+                     > /dev/null 2>&1 & echo $! > \"$DIET_SERVICE_DIR/pids\"";
+        let service = Service {
+            name: "slow".to_owned(),
+            runs: Runs::Daemon {
+                start: start.to_owned(),
+                stop: "true".to_owned(),
+            },
+            ready: Ready::Command("test -s \"$DIET_SERVICE_DIR/ready\"".to_owned()),
+            ready_timeout_s: 60,
+        };
+        let mut running = Running::start(&[service], &[], (&dir, &dir, None), &[]).expect("ready");
+        running.stop(&dir, &[]);
+        let own = dir.join("slow");
+        let pid = std::fs::read_to_string(own.join("pids")).expect("its PID");
+        assert!(!alive(pid.trim().parse().expect("a PID")), "{pid}");
+        assert!(own.join("ended").exists(), "it was killed as it ended");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #942: what `services` is refused for, each refusal naming it.

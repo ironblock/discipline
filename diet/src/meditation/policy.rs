@@ -30,11 +30,14 @@ levers! {
     /// The compaction depth (#552): how many estimated tokens of the old
     /// trunk's most recent whole turns a served meditation keeps after the
     /// refill; and, under a running turn, of that turn's last whole steps,
-    /// its last one whatever its size. The number is an upper bound: under a
+    /// its last one whatever its size. The number is an upper bound. Under a
     /// running turn it is also held to a fifth of what the window's line, the
     /// prompt at which [`MEDITATION_WINDOW`] meditates, has above 30,000
     /// tokens, but never below 500, so that what is kept leaves room to work.
-    /// Absent or 0 is the total refill (#505).
+    /// Between turns it is held to half of the room that the next message's
+    /// prompt has before the context is rebuilt again. A turn over the bound
+    /// is not kept. Absent is 15,000 ([`TAIL_TOKENS_DEFAULT`]). 0, with
+    /// [`MEDITATION_COLLAPSED_TOKENS`] at 0 too, is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
     /// Under a running turn, how many estimated tokens of its older steps a
@@ -44,7 +47,8 @@ levers! {
     /// ([`super::render::collapsed`]) holds the model's thinking, words and
     /// calls as they were, and one line in place of each long output, which
     /// the same call shows again. The number is an upper bound, held as the
-    /// tail's is. Absent or 0, no step is kept this way.
+    /// tail's is under a running turn. Absent is 15,000
+    /// ([`COLLAPSED_TOKENS_DEFAULT`]); at 0, no step is kept this way.
     pub MEDITATION_COLLAPSED_TOKENS = "meditation_collapsed_tokens";
 
     /// What a served meditation's refill carries of the tool outputs it compacts away
@@ -95,9 +99,11 @@ levers! {
     /// ([`Served::audit_concurrency`]).
     pub MEDITATION_AUDIT_CONCURRENCY = "meditation_audit_concurrency";
 
-    /// A meditation's interview: `"on"` (or `true`) has a meditation ask the
-    /// model, before it rebuilds the context, for what so far stands only in
-    /// its own thinking, and keep the answer. Off by default.
+    /// A meditation's interview: `"on"` (or `true`), the default, has a
+    /// meditation ask the model, before it rebuilds the context, for what so
+    /// far stands only in its own thinking, and keep the answer. Any other
+    /// value turns it off. It is off too where no meditation is made
+    /// ([`MEDITATION_TAIL_TOKENS`] `"none"`).
     ///
     /// The ask is one fork on the conversation as it stands, waited for: the
     /// dogma's pinned `MEDITATION_INTERVIEW`, or over rows already kept
@@ -182,13 +188,28 @@ pub fn native_reserve(window: u64) -> u64 {
 /// whole cap and four answers never began.
 pub const AUDIT_CHUNK_NOTES_DEFAULT: usize = 100;
 
+/// The tail a meditation keeps whole unless the regimen says, in estimated
+/// tokens ([`MEDITATION_TAIL_TOKENS`]): as much as `OpenCode` 2 keeps
+/// (`oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`).
+pub const TAIL_TOKENS_DEFAULT: u64 = 15_000;
+
+/// What a meditation keeps with its outputs collapsed unless the regimen
+/// says, in estimated tokens ([`MEDITATION_COLLAPSED_TOKENS`]).
+pub const COLLAPSED_TOKENS_DEFAULT: u64 = 15_000;
+
 /// Whether `regimen` turns `key` on: `"on"` or `true`.
 fn on(regimen: &Regimen, key: &str) -> bool {
-    match regimen.get(key) {
-        Some(Value::Boolean(on)) => *on,
-        Some(Value::String(word)) => word == "on",
+    said(regimen, key).unwrap_or(false)
+}
+
+/// What `regimen` says of `key`: on for `"on"` or `true`, off for any other
+/// value, and `None` where it says nothing.
+fn said(regimen: &Regimen, key: &str) -> Option<bool> {
+    regimen.get(key).map(|value| match value {
+        Value::Boolean(on) => *on,
+        Value::String(word) => word == "on",
         _ => false,
-    }
+    })
 }
 
 /// When this session's meditations fire.
@@ -441,6 +462,9 @@ impl Meditating {
 /// returns the session to awaiting, a cadence of operator turns since the
 /// last meditation, or the trunk reaching a token count. The operator's own
 /// declaration is not here: it is a command, always available.
+///
+/// Its `Default` asks nothing and keeps nothing. It is not what a regimen
+/// that says nothing gives, which [`Served::from_regimen`] reads.
 // Each flag is one of the regimen's own on-or-off keys, as it wrote it.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -451,7 +475,7 @@ pub struct Served {
     /// [`MEDITATION_AT_CONTEXT_FRACTION`] of the serving context, rounded down.
     pub at_trunk_tokens: Option<u64>,
     /// The compaction depth: estimated tokens of recent whole turns a meditation
-    /// keeps after the refill ([`MEDITATION_TAIL_TOKENS`]); 0, the total refill.
+    /// keeps after the refill ([`MEDITATION_TAIL_TOKENS`]); 0, none.
     pub tail_tokens: u64,
     /// Under a running turn, the estimated tokens of its older steps a
     /// meditation keeps with their outputs collapsed
@@ -630,7 +654,7 @@ impl Served {
             }
         }
         let tail_tokens = match regimen.get(MEDITATION_TAIL_TOKENS) {
-            None => 0,
+            None => TAIL_TOKENS_DEFAULT,
             Some(Value::String(word)) if word == "none" => 0,
             Some(Value::Integer(count)) if *count >= 0 => count.unsigned_abs(),
             Some(Value::Integer(_)) => {
@@ -639,7 +663,7 @@ impl Served {
             Some(_) => return Err(PolicyError::NotAnInteger(MEDITATION_TAIL_TOKENS)),
         };
         let collapsed_tokens = match regimen.get(MEDITATION_COLLAPSED_TOKENS) {
-            None => 0,
+            None => COLLAPSED_TOKENS_DEFAULT,
             Some(Value::Integer(count)) if *count >= 0 => count.unsigned_abs(),
             Some(Value::Integer(_)) => {
                 return Err(PolicyError::NotPositive(MEDITATION_COLLAPSED_TOKENS));
@@ -677,7 +701,8 @@ impl Served {
                 _ => None,
             },
             audit_concurrency: audit_concurrency_declared(regimen)?,
-            interview: on(regimen, MEDITATION_INTERVIEW),
+            // On unless the regimen turns it off, where a meditation is made.
+            interview: !never && said(regimen, MEDITATION_INTERVIEW).unwrap_or(true),
             warm: on(regimen, MEDITATION_WARM),
             meditating: if never {
                 Meditating::Never
@@ -819,11 +844,12 @@ mod tests {
         }
     }
 
-    /// The compaction depth (#552): absent is 0, the total refill; a
-    /// whole number of tokens otherwise, 0 included; anything else refused.
+    /// The compaction depth (#552): 15,000 tokens unless the regimen says;
+    /// a whole number of tokens as written, 0 included, which keeps none;
+    /// anything else refused.
     #[test]
-    fn the_meditation_tail_is_a_whole_number_of_tokens_defaulting_to_none() {
-        assert_eq!(served("", None).map(|s| s.tail_tokens), Ok(0));
+    fn the_meditation_tail_is_a_whole_number_of_tokens_defaulting_to_15_000() {
+        assert_eq!(served("", None).map(|s| s.tail_tokens), Ok(15_000));
         assert_eq!(
             served("meditation_tail_tokens = 0\n", None).map(|s| s.tail_tokens),
             Ok(0)
@@ -836,18 +862,16 @@ mod tests {
         assert!(served("meditation_tail_tokens = \"lots\"\n", None).is_err());
     }
 
-    /// The steps that ride collapsed: absent is 0, none; a whole number of
-    /// tokens otherwise, 0 included; anything else refused, as the tail is.
+    /// The steps that ride collapsed: 15,000 tokens of them unless the
+    /// regimen says; a whole number of tokens as written, 0 included, which
+    /// keeps none; anything else refused, as the tail is.
     #[test]
-    fn the_collapsed_steps_are_a_whole_number_of_tokens_defaulting_to_none() {
+    fn the_collapsed_steps_are_a_whole_number_of_tokens_defaulting_to_15_000() {
         let collapsed = |text: &str| served(text, None).map(|s| s.collapsed_tokens);
-        assert_eq!(collapsed(""), Ok(0));
-        assert_eq!(collapsed("meditation_tail_tokens = 8000\n"), Ok(0));
+        assert_eq!(collapsed(""), Ok(15_000));
+        assert_eq!(collapsed("meditation_tail_tokens = 0\n"), Ok(15_000));
         assert_eq!(collapsed("meditation_collapsed_tokens = 0\n"), Ok(0));
-        assert_eq!(
-            collapsed("meditation_collapsed_tokens = 15000\n"),
-            Ok(15_000)
-        );
+        assert_eq!(collapsed("meditation_collapsed_tokens = 8000\n"), Ok(8000));
         assert_eq!(
             collapsed("meditation_collapsed_tokens = -1\n"),
             Err(PolicyError::NotPositive(MEDITATION_COLLAPSED_TOKENS))
@@ -860,7 +884,17 @@ mod tests {
 
     #[test]
     fn a_served_policy_is_read_from_the_regimen_or_refused_with_a_reason() {
-        assert_eq!(served("", Some(160_000)), Ok(Served::default()));
+        // A regimen that says nothing asks before a rebuild, and keeps the
+        // last steps.
+        assert_eq!(
+            served("", Some(160_000)),
+            Ok(Served {
+                tail_tokens: 15_000,
+                collapsed_tokens: 15_000,
+                interview: true,
+                ..Served::default()
+            })
+        );
         assert_eq!(
             served(
                 "meditation_every_turns = 4\nmeditation_at_context_fraction = 0.6\n",
@@ -871,13 +905,13 @@ mod tests {
                 refill_empty: false,
                 every_turns: Some(4),
                 at_trunk_tokens: Some(96_000),
-                tail_tokens: 0,
-                collapsed_tokens: 0,
+                tail_tokens: 15_000,
+                collapsed_tokens: 15_000,
                 outputs: crate::formats::log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: Meditating::WithTheWindow,
-                interview: false,
+                interview: true,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -891,13 +925,13 @@ mod tests {
                 refill_empty: false,
                 every_turns: None,
                 at_trunk_tokens: Some(8192),
-                tail_tokens: 0,
-                collapsed_tokens: 0,
+                tail_tokens: 15_000,
+                collapsed_tokens: 15_000,
                 outputs: crate::formats::log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: Meditating::WithTheWindow,
-                interview: false,
+                interview: true,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -926,16 +960,17 @@ mod tests {
         assert!(served("phases = [\"plan\", \"build\"]\n", None).is_ok());
     }
 
-    /// A meditation's interview is on as `"on"` or `true`, and off by
-    /// absence or any other word, as the audit and the pre-warm are read.
+    /// A meditation's interview is on by absence, as `"on"` and as `true`,
+    /// and off as any other word. Where no meditation is made it is off.
     #[test]
-    fn the_interview_is_on_or_off() {
+    fn the_interview_is_on_unless_turned_off() {
         let interview = |text: &str| served(text, None).map(|read| read.interview);
-        assert_eq!(interview(""), Ok(false));
+        assert_eq!(interview(""), Ok(true));
         assert_eq!(interview("meditation_interview = \"on\"\n"), Ok(true));
         assert_eq!(interview("meditation_interview = true\n"), Ok(true));
         assert_eq!(interview("meditation_interview = \"off\"\n"), Ok(false));
         assert_eq!(interview("meditation_interview = false\n"), Ok(false));
+        assert_eq!(interview("meditation_tail_tokens = \"none\"\n"), Ok(false));
         // It asks where the render is carried, which is where its answer is kept.
         let asks = |text: &str| served(text, None).map(|read| read.asks_first());
         assert_eq!(asks("meditation_interview = \"on\"\n"), Ok(true));
@@ -943,7 +978,8 @@ mod tests {
             asks("meditation_interview = \"on\"\nmeditation_carry = \"native_summary\"\n"),
             Ok(false)
         );
-        assert_eq!(asks(""), Ok(false));
+        assert_eq!(asks(""), Ok(true));
+        assert_eq!(asks("meditation_carry = \"native_summary\"\n"), Ok(false));
     }
 
     #[test]

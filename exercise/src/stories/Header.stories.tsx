@@ -72,8 +72,8 @@ export const ChangedList: Story = {
     await expect(canvasElement.querySelector('.ex-changed__lines[aria-label]')).toBeNull();
     const link = canvasElement.querySelector('.ex-changed__path') as HTMLAnchorElement;
     await expect(link.getAttribute('href')).toBe(`#${WORKED.idOf('t/3')}`);
-    await expect(canvasElement.querySelector('.ex-changed__note')?.textContent).toBe('Only calls to edit and write are listed. A change made through bash is not.');
-    await expect(canvasElement.querySelector('.ex-changed__list')?.getAttribute('aria-label')).toBe('files changed through edit and write');
+    await expect(canvasElement.querySelector('.ex-changed__note')?.textContent).toBe('Some changes made through bash are not listed.');
+    await expect(canvasElement.querySelector('.ex-changed__list')?.getAttribute('aria-label')).toBe('files changed');
     // Following it closes the list; the page's own deep-link handling does the going (SessionView), so not here.
     link.addEventListener('click', (e) => e.preventDefault(), { once: true });
     await userEvent.click(link);
@@ -119,7 +119,7 @@ export const GaugeRebuild: Story = {
   render: () => <SessionHeader session={fold(placed(AUTHORED['kitchen-sink']))} surface={{ curtain: true, gaps: false }} />,
   play: async ({ canvasElement }) => {
     const gauge = canvasElement.querySelector('.ex-gauge') as HTMLElement;
-    await expect(gauge.querySelector('.ex-gauge__why')?.textContent).toContain('of the 37,615 the model can take. The context is rebuilt before a request would hold more than 4,000.');
+    await expect(gauge.querySelector('.ex-gauge__why')?.textContent).toContain('of the 37,615 the model can take. The context is rebuilt before a request would hold more than 16,084.');
     await expect(gauge.querySelector('.ex-gauge__tick')).not.toBeNull();
   },
 };
@@ -144,7 +144,7 @@ const LISTED = [
   { id: 'vendor/coder-7b', context: 32_768 },
   { id: 'vendor/writer-32b', context: null },
 ];
-const PICKING = { list: async () => LISTED, change: async () => ({ ok: true }) as const };
+const PICKING = { list: async () => LISTED, change: async () => ({ ok: true }) as const, effort: async () => ({ ok: true }) as const };
 /** The header over the list, opened: the field that narrows it has the focus. */
 const opened = async (canvasElement: HTMLElement) => {
   const session = within(canvasElement);
@@ -193,6 +193,40 @@ export const ModelListInATurn: Story = {
     const { session } = await opened(canvasElement);
     await expect(session.getByRole('status').textContent).toBe('You can change the model when it is your turn again.');
     await expect(session.getByRole('listbox').getAttribute('aria-disabled')).toBe('true');
+  },
+};
+
+/** On a server that nobody registered, the level of effort stands beside the model. It opens the usual levels, the server's own default first, and a person can type another. */
+export const EffortList: Story = {
+  name: 'Header · the level of effort, and the others',
+  render: () => <SessionHeader session={{ ...DONE, model: 'vendor/coder-32b', effort: { level: 'xhigh' }, levers: { approvals: 'off' }, state: 'awaiting' }} surface={{ curtain: true, gaps: false }} picking={PICKING} />,
+  play: async ({ canvasElement }) => {
+    const session = within(canvasElement);
+    const button = await session.findByRole('button', { name: 'effort xhigh: change how much the model is asked to think' });
+    await expect(contrast(button)).toBeGreaterThanOrEqual(4.5);
+    // The lever for reasoning would say less of the same.
+    await expect(canvasElement.querySelector('[data-lever="reasoning"]')).toBeNull();
+    await userEvent.click(button);
+    await expect(names(canvasElement)).toEqual(['the server’s default', 'low', 'medium', 'high', 'xhigh']);
+    await expect(session.getByRole('option', { name: /in use/ }).textContent).toBe('xhighin use');
+    await userEvent.type(session.getByRole('combobox', { name: 'Find a level of effort' }), 'max');
+    await expect(names(canvasElement)).toEqual(['max']);
+    await expect(session.getByRole('option').textContent).toBe('maxas you typed it');
+  },
+};
+
+/** The page of a log, and a session that has ended: the level is a name, as the model is. */
+export const EffortNameOnly: Story = {
+  name: 'Header · the level of effort is only a name, where nothing can be asked',
+  render: () => (
+    <>
+      <SessionHeader session={{ ...DONE, effort: { level: 'low' }, state: 'ended' }} surface={{ curtain: true, gaps: false }} picking={PICKING} />
+      <SessionHeader session={{ ...DONE, effort: {} }} surface={{ curtain: true, gaps: false }} />
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-header__effort')].map((level) => level.textContent)).toEqual(['effort low', 'effort the server’s default']);
+    await expect(within(canvasElement).queryByRole('button', { name: /^effort/ })).toBeNull();
   },
 };
 
