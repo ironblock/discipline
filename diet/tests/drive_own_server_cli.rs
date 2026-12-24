@@ -2451,7 +2451,7 @@ fn a_drive_server_goes_on_with_an_earlier_session_from_where_it_stopped() {
     }
     // Both are listed, the newest first, and it says where it goes on from. The
     // copies of the files go that a killed one left there.
-    let left = desk.kept.0.join("undo-7.git");
+    let left = desk.kept.0.join("undo-copies-7.git");
     std::fs::create_dir_all(left.join("objects")).expect("a folder");
     let listed = printed(&desk, &["sessions", &desk.kept.0.to_string_lossy()]);
     assert!(!left.exists());

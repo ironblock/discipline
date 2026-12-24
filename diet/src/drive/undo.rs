@@ -356,8 +356,9 @@ pub struct Back {
     pub kept: bool,
 }
 
-/// How a store is named: when its session opened, between these two.
-const NAMED: (&str, &str) = ("undo-", ".git");
+/// How a store is named: when its session opened, between these two. Nothing had
+/// such a name before there were stores of this kind, and [`sweep`] goes by it.
+const NAMED: (&str, &str) = ("undo-copies-", ".git");
 
 /// The first store of the session that `opened` then, in its `recording`.
 #[must_use]
@@ -366,7 +367,8 @@ pub fn store_in(recording: &Path, opened: u64) -> PathBuf {
 }
 
 /// Deletes each store in `folder` that no living program holds: what a session
-/// left there that was killed.
+/// left there that was killed. One that is empty is just being made, and is not yet
+/// held.
 pub fn sweep(folder: &Path) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -375,8 +377,10 @@ pub fn sweep(folder: &Path) {
         let is_one = opened.is_some_and(|opened| {
             !opened.is_empty() && opened.bytes().all(|byte| byte.is_ascii_digit())
         });
-        if is_one && locked(&entry.path()).is_some() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let at = entry.path();
+        let filled = || std::fs::read_dir(&at).is_ok_and(|mut inner| inner.next().is_some());
+        if is_one && filled() && locked(&at).is_some() {
+            let _ = std::fs::remove_dir_all(&at);
         }
     }
 }
@@ -2525,17 +2529,26 @@ mod tests {
     }
 
     /// The stores go that a session left which was killed, and nothing else in the
-    /// folder does: not the ones of a session that lives.
+    /// folder does: not the ones of a session that lives, not one that is just being
+    /// made, and nothing with another name, as a trial of an earlier day had it.
     #[test]
     fn the_stores_that_nobody_holds_are_swept() {
         let place = Place::plain("swept");
         place.write("a", "0\n");
         let recording = place.0.join("recording");
-        let others = ["files", "undo-.git", "undo-5", "undo-5x.git"];
-        for name in others.iter().chain(&["undo-5.git", "undo-5-2.git"]) {
+        let others = [
+            "files",
+            "undo-5.git",
+            "undo-copies-.git",
+            "undo-copies-5",
+            "undo-copies-5x.git",
+        ];
+        let dead = ["undo-copies-5.git", "undo-copies-5-2.git"];
+        for name in others.iter().chain(&dead) {
             fs::create_dir_all(recording.join(name).join("objects")).expect("a folder");
         }
-        fs::write(recording.join("undo-6.git"), "a file\n").expect("a file");
+        fs::create_dir_all(recording.join("undo-copies-4.git")).expect("an empty one");
+        fs::write(recording.join("undo-copies-6.git"), "a file\n").expect("a file");
         let there = || {
             let entries = fs::read_dir(&recording).expect("the folder").flatten();
             let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
@@ -2546,9 +2559,9 @@ mod tests {
         turn(&mut copies, || place.write("a", "1\n"));
         sweep(&recording);
         let mut left: BTreeSet<String> = named(&others).into_iter().collect();
-        left.insert("undo-6.git".to_owned());
+        left.extend(named(&["undo-copies-4.git", "undo-copies-6.git"]));
         let mut with_its_own = left.clone();
-        with_its_own.extend(named(&["undo-7.git", "undo-7-2.git"]));
+        with_its_own.extend(named(&["undo-copies-7.git", "undo-copies-7-2.git"]));
         assert_eq!(there(), with_its_own);
         // As its program ends, whatever ended it. Here that is a moment later: a
         // program that another test starts has what this one holds until it runs.

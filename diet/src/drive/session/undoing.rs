@@ -800,9 +800,9 @@ impl<S: Streaming + 'static> Session<S> {
     /// Keep copies of the project's files as each turn begins and has ended
     /// (#1180): an undo puts them back, and a line names what each turn changed.
     /// They are in a folder of the recording that names this session by when it
-    /// opened, since another's log can be beside its own: `undo-OPENED.git`, and a
-    /// second one once that is full, `undo-OPENED-2.git`. Such a folder goes first
-    /// that a session left there which was killed.
+    /// opened, since another's log can be beside its own: `undo-copies-OPENED.git`,
+    /// and a second one once that is full, `undo-copies-OPENED-2.git`. Such a folder
+    /// goes first that a session left there which was killed.
     /// Nothing for a session that keeps no recording, or that runs no commands.
     pub fn keep_copies(&self) {
         let opened = self.opened();

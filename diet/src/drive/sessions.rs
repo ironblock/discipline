@@ -566,7 +566,8 @@ mod tests {
         let gone = kept_in(&[folder.join("none")], None).expect_err("not there");
         assert!(gone.contains("none cannot be read"), "{gone}");
         // What a killed session left goes, there and beside its own log.
-        let left = ["undo-2.git", "2026-01-03_my-app/undo-3.git"].map(|at| folder.join(at));
+        let left =
+            ["undo-copies-2.git", "2026-01-03_my-app/undo-copies-3.git"].map(|at| folder.join(at));
         for at in &left {
             std::fs::create_dir_all(at.join("objects")).expect("made");
         }

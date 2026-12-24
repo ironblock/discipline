@@ -4147,8 +4147,8 @@ fn sessions_usage() -> String {
          Only the two ends of a log are read, so a long one takes no more time than a\n\
          short one. When a FOLDER cannot be read it exits 1 and prints\n\
          {\"ok\": false, \"error\": WHY}.\n\
-         Then it deletes the copies of a project's files (undo-*.git) that a session\n\
-         left there which was killed. No session needs them.\n",
+         Then it deletes the copies of a project's files (undo-copies-*.git) that a\n\
+         session left there which was killed. No session needs them.\n",
     )
 }
 

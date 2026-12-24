@@ -989,7 +989,7 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
 fn a_call_waits_for_the_copies_and_can_be_stopped() {
     let (tree, dir) = (scratch("undo-waits-tree"), scratch("undo-waits"));
     furnished(&tree);
-    std::fs::create_dir_all(dir.join("undo-7.git/objects")).expect("a killed one's");
+    std::fs::create_dir_all(dir.join("undo-copies-7.git/objects")).expect("a killed one's");
     let (_, session) = told(&tree, &dir);
     assert_eq!(stores(&dir), 0);
     let state = session.shared.lock();
@@ -1166,7 +1166,9 @@ fn what_the_operator_changed_between_two_calls_stays() {
 fn stores(dir: &Path) -> usize {
     let entries = std::fs::read_dir(dir).expect("the recording").flatten();
     let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
-    names.filter(|name| name.starts_with("undo-")).count()
+    names
+        .filter(|name| name.starts_with("undo-copies-"))
+        .count()
 }
 
 /// An undo waits until the files are copied as the turn left them, however soon it
