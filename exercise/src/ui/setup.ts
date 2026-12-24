@@ -36,8 +36,11 @@ export type Asked =
 
 export type Trying =
   | { readonly state: 'not-tried' }
-  /** `ask` is the try under way: what an earlier one says is not heard. */
-  | { readonly state: 'trying'; readonly ask: symbol }
+  /**
+   * `ask` is the try under way: what an earlier one says is not heard. It `waits` until the servers of the one before it are
+   * gone, and `runs` then, until the person stops it. It `ends` once those that had not answered are gone.
+   */
+  | { readonly state: 'trying'; readonly ask: symbol; readonly at: 'waits' | 'runs' | 'ends' }
   | { readonly state: 'tried'; readonly said: Tried };
 
 export const EMPTY: Fields = {
@@ -70,12 +73,18 @@ export type Happening =
   | { readonly kind: 'servers'; readonly servers: string }
   | { readonly kind: 'remove-server'; readonly name: string }
   | { readonly kind: 'trying'; readonly ask: symbol }
-  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried };
+  | { readonly kind: 'try-runs' }
+  | { readonly kind: 'stop-trying' }
+  /** `beside` is the window that the try was for. */
+  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried; readonly beside: string };
 
-/** NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. */
+/**
+ * NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. One that
+ * runs goes on beside another window, since a person may be signing in: its answer says nothing of the room then.
+ */
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
   const next = changed(now, happening);
-  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && next.contextWindow === now.contextWindow;
+  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && (next.contextWindow === now.contextWindow || next.tried.state === 'trying');
   return same ? next : { ...next, tried: { state: 'not-tried' } };
 }
 
@@ -128,11 +137,19 @@ function changed(now: Fields, happening: Happening): Fields {
     case 'remove-server':
       return { ...now, keptServers: now.keptServers.filter((name) => name !== happening.name), removed: [...now.removed, happening.name] };
     case 'trying':
-      return { ...now, tried: { state: 'trying', ask: happening.ask } };
+      return { ...now, tried: { state: 'trying', ask: happening.ask, at: 'waits' } };
+    case 'try-runs':
+    case 'stop-trying':
+      return now.tried.state === 'trying' ? { ...now, tried: { ...now.tried, at: happening.kind === 'try-runs' ? 'runs' : 'ends' } } : now;
     case 'tried':
       if (now.tried.state !== 'trying' || now.tried.ask !== happening.ask) return now;
-      return { ...now, tried: { state: 'tried', said: happening.said } };
+      return { ...now, tried: { state: 'tried', said: happening.beside === now.contextWindow ? happening.said : ofNoWindow(happening.said) } };
   }
+}
+
+/** What a try SAID, without what holds for its window alone. A session with too many tools for another one does not start, and says so. */
+function ofNoWindow(said: Tried): Tried {
+  return said.ok ? { ok: true, servers: said.servers, ...(said.late ? { late: said.late } : {}) } : said;
 }
 
 /** NOW with nothing that a server said. */
@@ -198,6 +215,11 @@ export function keyIsHere({ endpoint, keyFor }: Fields): boolean {
 /** Whether there is something in every field that a session needs. */
 export function isWhole({ folder, endpoint, model }: Fields): boolean {
   return folder !== null && endpoint.trim() !== '' && model.trim() !== '';
+}
+
+/** Whether a start from NOW is the one that was pressed at THEN: on the same server with the same key, for the same model and the same window. */
+export function isSameStart(then: Fields, now: Fields): boolean {
+  return now.endpoint === then.endpoint && keyOf(now) === keyOf(then) && now.model === then.model && now.contextWindow === then.contextWindow;
 }
 
 /**

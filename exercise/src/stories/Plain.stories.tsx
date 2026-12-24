@@ -571,6 +571,24 @@ export const ServerMissing: Story = {
   },
 };
 
+/** In the desktop app a person can try the server again on the setup page, where it has the time for a sign-in: the page says so. */
+export const ServerMissingInTheApp: Story = {
+  name: 'an MCP server that waited for a sign-in, in the desktop app',
+  args: {
+    session: () =>
+      served({
+        tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob'],
+        mcp_servers: [{ name: 'tickets', failed: 'It did not list its tools within 30 seconds.', said: 'Browser opened automatically.\nWaiting for authorization...' }],
+      }).session(),
+    onReadEarlier: async () => undefined,
+  },
+  play: async ({ canvasElement }) => {
+    const note = canvasElement.querySelector<HTMLElement>('[data-server="tickets"]')!;
+    await expect(note.lastElementChild?.textContent).toBe('If it needs a download or a sign-in, open Settings… from the menu and press “Try the servers”. It has more time there.');
+    await plainly(canvasElement);
+  },
+};
+
 /** The first moment of a session says whose tools the model can use beside its own, also where a server has stopped by then. */
 export const ServersAtFirst: Story = {
   name: 'a session with MCP servers, before anything is said',

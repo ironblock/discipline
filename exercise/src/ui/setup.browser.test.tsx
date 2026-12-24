@@ -84,35 +84,39 @@ test('a list that comes while the person is elsewhere does not take the focus', 
   expect(focused()).toBe('ex-setup-key');
 });
 
-/** The page on what is kept, with a block of MCP servers in its field beside those that are KEPT, and each try of them for the test to answer. */
-async function withServers(block: string, kept: readonly string[] = []): Promise<{ started: Entered[]; field: HTMLTextAreaElement; tries: { of: string; answer: (said: Tried) => void }[] }> {
+/** The page on what is kept, with a block of MCP servers in its field beside those that are KEPT, and each try of them for the test to answer. STOPS has how many tries there were at each stop. */
+async function withServers(block: string, kept: readonly string[] = []): Promise<{ started: Entered[]; field: HTMLTextAreaElement; tries: { of: string; answer: (said: Tried) => void }[]; stops: number[] }> {
   const tries: { of: string; answer: (said: Tried) => void }[] = [];
+  const stops: number[] = [];
   const started = await mount(async () => LISTED, {
     kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, keyFor: null, servers: kept, back: false, instead: null }),
     tryServers: (of) => new Promise((resolve) => tries.push({ of, answer: resolve })),
+    stopTrying: async () => void stops.push(tries.length),
   });
   await expect.poll(() => document.querySelector('select[name="model"]')).not.toBeNull();
   const field = document.querySelector<HTMLTextAreaElement>('#ex-setup-servers')!;
   if (kept.length === 0) await userEvent.click(document.querySelector('.ex-setup__more > summary')!);
   if (block !== '') await userEvent.fill(field, block);
-  return { started, field, tries };
+  return { started, field, tries, stops };
 }
 const press = (name: string) => userEvent.click([...document.querySelectorAll('button')].find((button) => button.textContent === name)!);
 const STARTS: Tried = { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412 }] };
 
 test('two tries of the MCP servers never run at once, and a second one of the same servers is the first', async () => {
   const block = (name: string) => `{"${name}": {"command": "${name}-mcp"}}`;
-  const { started, field, tries } = await withServers(block('notes'));
+  const { started, field, tries, stops } = await withServers(block('notes'));
   await press('Try the servers');
   await press('Try the servers');
   await press('Start session');
-  // One of another block waits until the first is over. It is never made when its block has gone by then.
+  expect(stops).toEqual([]);
+  // One of another block stops the first, which could go on for minutes, and waits until it is over. It is never made when its block has gone by then.
   for (const name of ['web', 'wiki']) {
     await userEvent.fill(field, block(name));
     await press('Try the servers');
   }
-  await expect.poll(() => document.querySelector('#ex-setup-tried')?.textContent).toContain('Starting each server once.');
+  await expect.poll(() => document.querySelector('#ex-setup-tried')?.textContent).toMatch(/^Waiting for each server to start\. .* a few minutes\.$/);
   expect(tries.map(({ of }) => of)).toEqual([block('notes')]);
+  expect(stops).toEqual([1]);
   await act(async () => tries[0]!.answer(STARTS));
   await expect.poll(() => tries.map(({ of }) => of)).toEqual([block('notes'), block('wiki')]);
   // The first was of a block that is not there any more, so nothing is started with it.
@@ -120,6 +124,69 @@ test('two tries of the MCP servers never run at once, and a second one of the sa
   await press('Start session');
   await act(async () => tries[1]!.answer(STARTS));
   await expect.poll(() => started.length).toBe(1);
+  expect(tries.length).toBe(2);
+});
+
+test('a try of the MCP servers goes on while the person chooses another model, and a session starts with it', async () => {
+  const { started, tries, stops } = await withServers('{"notes": {"command": "notes-mcp"}}');
+  await press('Try the servers');
+  await userEvent.selectOptions(document.querySelector<HTMLSelectElement>('select[name="model"]')!, 'my-other-model');
+  await expect.poll(() => document.querySelector<HTMLInputElement>('#ex-setup-context')!.value).toBe('128000');
+  const says = () => document.querySelector('#ex-setup-tried')?.textContent;
+  expect(says()).toMatch(/^Waiting for each server to start\./);
+  expect(stops).toEqual([]);
+  // What it says of the room holds for the window before.
+  await act(async () => tries[0]!.answer({ ...STARTS, room: 9_000 }));
+  await expect.poll(says).toBe('The server starts.notes: 1 tool, about 412 tokensFind a noteIts tools add about 412 tokens to every request.');
+  await press('Start session');
+  await expect.poll(() => started[0]?.model).toBe('my-other-model');
+  expect(tries.length).toBe(1);
+});
+
+test('a start that waited for the MCP servers goes no further when the address has changed meanwhile, and the next press starts', async () => {
+  const { started, tries, stops } = await withServers('{"notes": {"command": "notes-mcp"}}');
+  await press('Start session');
+  await expect.poll(() => tries.length).toBe(1);
+  await userEvent.fill(document.querySelector('#ex-setup-endpoint')!, 'http://localhost:9999/v1');
+  expect(document.querySelector('.ex-shell__go')?.textContent).toBe('Starting…');
+  await act(async () => tries[0]!.answer(STARTS));
+  await expect.poll(() => document.querySelector('.ex-shell__go')?.textContent).toBe('Start session');
+  expect([stops, started]).toEqual([[], []]);
+  // That server is asked for its models first, and the MCP servers are tried beside the window that it gives.
+  await press('Start session');
+  await expect.poll(() => tries.length).toBe(2);
+  await act(async () => tries[1]!.answer(STARTS));
+  await expect.poll(() => started.map(({ endpoint }) => endpoint)).toEqual(['http://localhost:9999/v1']);
+});
+
+test('a person stops waiting for the MCP servers, and the keyboard goes on at the button that began it', async () => {
+  const { started, field, tries, stops } = await withServers('');
+  const LATE: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It had not listed its tools when you stopped waiting.' }], late: ['notes'] };
+  const ways = [
+    { began: '.ex-setup__tried button', to: '{Tab}', at: ['Try the servers', 'Try the servers'] },
+    { began: '.ex-shell__go', to: '{Shift>}{Tab}{/Shift}', at: ['Starting…', 'Start anyway'] },
+  ];
+  for (const [i, { began, to, at }] of ways.entries()) {
+    await userEvent.fill(field, `{"notes": {"command": "notes-mcp", "args": ["${i}"]}}`);
+    document.querySelector<HTMLElement>(began)!.focus();
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => tries.length).toBe(i + 1);
+    await userEvent.keyboard(to);
+    expect(focused()).toBe('Stop waiting');
+    await userEvent.keyboard('{Enter}');
+    expect(stops.length).toBe(i + 1);
+    // The servers take a moment to end. A press while they do is none.
+    await expect.poll(() => document.querySelector('.ex-setup__outcome button')?.textContent).toBe('Stopping…');
+    expect(focused()).toBe(at[0]);
+    await userEvent.keyboard('{Enter}');
+    await act(async () => tries[i]!.answer(LATE));
+    await expect.poll(() => document.querySelector('.ex-setup__outcome button')).toBeNull();
+    expect(focused()).toBe(at[1]);
+    expect(document.querySelector('.ex-setup__servers')?.textContent).toBe('notes: It had not listed its tools when you stopped waiting. A session that you start now leaves it out. Try the servers again to give it more time.');
+  }
+  expect(started).toEqual([]);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => started[0]?.without).toEqual(['notes']);
   expect(tries.length).toBe(2);
 });
 

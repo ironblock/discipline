@@ -256,6 +256,12 @@ pub fn servers_args(folder: Option<&str>, window: Option<u64>) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
+/// The BLOCK as `diet-drive mcp-tools` reads it from its stdin: with a NUL after it,
+/// so that the servers are tried for as long as its stdin is open.
+pub fn held_open(block: &str) -> Vec<u8> {
+    [block.as_bytes(), &[0]].concat()
+}
+
 /// What the page is told of the MCP servers: the line `diet-drive mcp-tools`
 /// PRINTED, or a sentence when it printed none.
 pub fn servers_answer(printed: &[u8]) -> Value {
@@ -467,9 +473,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Key, Setup, address, block_of, block_to_keep, credential, headers_for, holds, key_for,
-        models_answer, models_args, refusal, replace, server_names, servers_answer, servers_args,
-        servers_in, session_folder, write_private,
+        Key, Setup, address, block_of, block_to_keep, credential, headers_for, held_open, holds,
+        key_for, models_answer, models_args, refusal, replace, server_names, servers_answer,
+        servers_args, servers_in, session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -713,6 +719,7 @@ mod tests {
             servers_args(None, None),
             ["mcp-tools", "--mcp", "/dev/stdin"]
         );
+        assert_eq!(held_open("{}"), b"{}\0");
         let tried = br#"{"ok": true, "servers": [{"name": "notes", "tools": []}]}"#;
         assert_eq!(servers_answer(tried)["servers"][0]["name"], "notes");
         let broken = br#"{"ok": false, "error": "The text is no JSON.", "at": 27}"#;

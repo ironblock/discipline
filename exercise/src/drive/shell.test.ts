@@ -11,6 +11,7 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     await shell.chooseFolder();
     await shell.listModels('http://localhost:8000/v1', null);
     await shell.tryServers('{}', ['notes'], '131072');
+    await shell.stopTrying();
     await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}', removed: ['notes'] });
     await shell.openSettings();
     await shell.tryAgain();
@@ -29,6 +30,7 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
       ['choose_folder'],
       ['list_models', { endpoint: 'http://localhost:8000/v1', key: null }],
       ['try_servers', { servers: '{}', removed: ['notes'], contextWindow: '131072' }],
+      ['stop_trying'],
       ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}', removed: ['notes'] }],
       ['open_settings'],
       ['try_again'],

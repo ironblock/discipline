@@ -48,6 +48,7 @@ const shellWith = (kept: Kept, said: Models | Promise<Models> = LISTED, over: Pa
   chooseFolder: fn(async () => '~/projects/my-app'),
   listModels: fn(async () => said),
   tryServers: fn(async () => STARTED),
+  stopTrying: fn(async () => {}),
   start: fn(async () => true),
   openSettings: fn(async () => {}),
   goBack: fn(async () => {}),
@@ -360,29 +361,54 @@ export const ServerFails: Story = {
   },
 };
 
-/** An MCP server says nothing at all: the session is started without it, and does not wait for it again. */
-export const ServerSilent: Story = {
-  name: 'MCP servers: one says nothing, and the session starts without it',
-  args: {
-    shell: shellWith(FILLED, LISTED, {
-      tryServers: fn(async (): Promise<Tried> => ({
-        ok: true,
-        servers: [
-          { name: 'notes', failed: 'It did not list its tools within 30 seconds.' },
-          { name: 'web', titles: ['fetch'], tools_tokens: 90 },
-        ],
-        late: ['notes'],
-        room: 9_100,
-      })),
-    }),
-  },
+/** A shell whose try of the MCP servers goes on until the person stops it: one of them has answered by then. */
+const waiting = () => {
+  let stop = () => {};
+  const stopped = new Promise<void>((resolve) => (stop = resolve));
+  const late: Tried = {
+    ok: true,
+    servers: [
+      { name: 'notes', failed: 'It had not listed its tools when you stopped waiting.', said: 'Please sign in at https://notes.test/sign-in' },
+      { name: 'web', titles: ['fetch'], tools_tokens: 90 },
+    ],
+    late: ['notes'],
+    room: 9_100,
+  };
+  return shellWith(FILLED, LISTED, { tryServers: fn(() => stopped.then(() => late)), stopTrying: fn(async () => stop()) });
+};
+
+/** The start waits for the MCP servers, for minutes where one has to be downloaded or asks for a sign-in: the page says so, with the way to wait no longer beside it. */
+export const ServersWaitedFor: Story = {
+  name: 'MCP servers: the start waits for them, which can take minutes',
+  args: { shell: waiting() },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await page.findByRole('combobox', { name: 'Model' });
     await paste(canvasElement, BLOCK);
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    const says = await page.findByText('Waiting for each server to start. A download, or a sign-in in your browser, can take a few minutes.');
+    await expect(says).toBeVisible();
+    await expect(contrast(says)).toBeGreaterThan(4.5);
+    await expect(page.getByRole('button', { name: 'Stop waiting' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Starting…' })).toBeVisible();
+    await expect(args.shell.stopTrying).not.toHaveBeenCalled();
+  },
+};
+
+/** An MCP server says nothing until the person stops waiting: the session is started without it, and does not wait for it again. */
+export const ServerSilent: Story = {
+  name: 'MCP servers: the person stops waiting for one, and the session starts without it',
+  args: { shell: waiting() },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await userEvent.click(await page.findByRole('button', { name: 'Stop waiting' }));
     await expect(await page.findByText('1 of 2 servers does not start.')).toBeVisible();
-    await expect(page.getByText(/The first start may have to download the server\. Try once more\./)).toBeVisible();
+    await expect(args.shell.start).not.toHaveBeenCalled();
+    await expect(page.getByText(/A session that you start now leaves it out\. Try the servers again to give it more time\./)).toBeVisible();
+    await expect(page.queryByRole('button', { name: /^Stop/ })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
     await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith(expect.objectContaining({ servers: BLOCK, without: ['notes'] })));
   },

@@ -4,6 +4,10 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Fixed
+
+- When an MCP server asks you to sign in, the setup page waits while you do that in your browser, for ten minutes at most. **Stop waiting** ends it sooner. Before, the app gave up after 30 seconds, and the next try began from the start. ([#1249](https://github.com/ironblock/discipline/issues/1249))
+
 ## [0.5.0] - 2026-12-24
 
 The app now opens as a plain page, and it has most of what 0.4.0 still lacked. You can go on with an old session, take a turn back, choose how much the model thinks, and give it tools from MCP servers.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Kept, Models, Tried } from '../drive/shell.ts';
-import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, keyIsHere, keyOf, unfilledSays, worthSeeing } from './setup.ts';
+import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, keyIsHere, keyOf, unfilledSays, worthSeeing } from './setup.ts';
 import type { Fields, Happening } from './setup.ts';
 
 /** The setup page's fields as a sequence: what each thing that happens leaves in them. */
@@ -164,7 +164,7 @@ describe('the MCP servers', () => {
     const ask = Symbol('try');
     return [
       { kind: 'trying', ask },
-      { kind: 'tried', ask, said },
+      { kind: 'tried', ask, said, beside: '' },
     ];
   };
   const STARTS: Tried = { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412 }], room: 9_000 };
@@ -198,6 +198,41 @@ describe('the MCP servers', () => {
     expect(after([pasted, trying, over, said]).tried).toEqual({ state: 'not-tried' });
   });
 
+  it('are waited for until the person stops that, and what came of them by then is heard', () => {
+    const [trying, said] = tried(STARTS) as [Happening, Happening];
+    const at = (...happenings: Happening[]) => {
+      const { tried } = after([pasted, trying, ...happenings]);
+      return tried.state === 'trying' ? tried.at : tried.state;
+    };
+    const [runs, stop]: Happening[] = [{ kind: 'try-runs' }, { kind: 'stop-trying' }];
+    // The servers of the try before it may still end.
+    expect([at(), at(runs!), at(runs!, stop!), at(runs!, stop!, said)]).toEqual(['waits', 'runs', 'ends', 'tried']);
+    // A stop that comes late stops nothing.
+    expect(at(runs!, said, stop!)).toBe('tried');
+  });
+
+  it('go on being tried beside another window, of whose room the answer says nothing', () => {
+    const [trying, said] = tried({ ...STARTS, late: ['web'], crowded: 'The tools leave too little room.' }) as [Happening, Happening];
+    const left = (...happenings: Happening[]) => after([...answered(TWO), pasted, trying, { kind: 'try-runs' }, ...happenings]).tried;
+    // It fills the window in, while the person may be signing in.
+    const chosen: Happening = { kind: 'model', model: 'my-model' };
+    expect(left(chosen)).toMatchObject({ state: 'trying', at: 'runs' });
+    expect(left(chosen, said)).toEqual({ state: 'tried', said: { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412 }], late: ['web'] } });
+    // Back at the window that it was tried beside, all of it holds.
+    expect(left(chosen, { kind: 'context-window', contextWindow: '' }, said)).toEqual(left(said));
+    expect(canStart(left(said))).toBe(false);
+  });
+
+  it('let a start that waited for them go on only with what it was pressed with', () => {
+    const then = after([{ kind: 'opened', kept: KEPT }, ...answered(TWO)]);
+    const same = (...happenings: Happening[]) => isSameStart(then, after(happenings, then));
+    expect([same(), same({ kind: 'effort', effort: 'low' })]).toEqual([true, true]);
+    const others: Happening[] = [{ kind: 'endpoint', endpoint: 'https://HOST/v1' }, { kind: 'key', key: 'k' }, { kind: 'remove-key' }, { kind: 'model', model: 'other' }, { kind: 'context-window', contextWindow: '32768' }];
+    for (const other of others) expect(same(other), other.kind).toBe(false);
+    // What was typed and taken back is nothing else.
+    expect(same({ kind: 'key', key: 'k' }, { kind: 'key', key: '' })).toBe(true);
+  });
+
   it('let a session start without one that failed, and never with too many tools or a text that is none', () => {
     const at = (said: Tried) => after([pasted, ...tried(said)]).tried;
     const failed: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It stopped before it listed its tools.' }] };
@@ -211,7 +246,7 @@ describe('the MCP servers', () => {
   });
 
   it('let a session start without the ones that said nothing, which it would wait for again', () => {
-    const one: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It did not list its tools within 30 seconds.' }], late: ['notes'] };
+    const one: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It did not list its tools within 10 minutes.' }], late: ['notes'] };
     const known = after([pasted, ...tried(one)]);
     expect(entered(known).without).toEqual(['notes']);
     // The block that is typed over it has none that is known.
