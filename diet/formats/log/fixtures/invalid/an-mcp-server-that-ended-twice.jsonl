@@ -1,0 +1,3 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","mcp_servers":[{"name":"notes","program":"notes-mcp","program_version":"1.2.3","titles":["Find a note","add"],"tools":["mcp__notes__find","mcp__notes__add"],"tools_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tools_tokens":412}],"model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tools":["bash","mcp__notes__find","mcp__notes__add"],"version":60}
+{"kind":"mcp.ended","seq":1,"server":"notes","t":5}
+{"kind":"mcp.ended","seq":2,"server":"notes","t":10}

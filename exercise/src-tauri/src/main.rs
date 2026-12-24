@@ -100,7 +100,7 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use sessions::Old;
-use setup::{KEY_FILE, Key, Setup};
+use setup::{KEY_FILE, Key, MCP_FILE, Setup};
 
 /// The webview's origin on macOS and Linux, which the sidecar admits.
 const ORIGIN: &str = "tauri://localhost";
@@ -110,11 +110,13 @@ const ORIGIN: &str = "tauri://localhost";
 const PAGE_HEADER: &str = "Exercise-Page";
 
 /// The commands that count from the setup page alone: what is kept, the system's
-/// folder panel, the models of a server at any address, and a start.
-const OF_THE_SETUP_PAGE: [&str; 4] = [
+/// folder panel, the models of a server at any address, a try of the MCP servers
+/// of a block, which are programs that it names, and a start.
+const OF_THE_SETUP_PAGE: [&str; 5] = [
     "kept_setup",
     "choose_folder",
     "list_models",
+    "try_servers",
     "start_session",
 ];
 
@@ -295,9 +297,12 @@ impl Now {
     /// What the app keeps of the last start, when that was from a setup. That of a
     /// session which goes on names the old one's project folder, and counts once the
     /// session runs: a start that is refused leaves the person's settings as they were.
-    fn kept(&self) -> Option<&Setup> {
+    /// The next start has the servers again that this one was made without.
+    fn kept(&self) -> Option<Setup> {
         let counts = self.started || self.going_on.is_none();
-        self.setup.as_ref().filter(|_| counts)
+        let setup = self.setup.clone().filter(|_| counts)?;
+        let without = Vec::new();
+        Some(Setup { without, ..setup })
     }
 
     /// START has come to a session. What is to be written into settings.json, when it
@@ -600,6 +605,10 @@ struct Held {
 /// app audit, finding 5).
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a start waits for the MCP servers of the session before it, once
+/// that is over. `diet-drive` gives them four seconds to end.
+const SERVERS_WAIT: Duration = Duration::from_secs(6);
+
 /// The `Authorization` value for the drive, when it asks for one: held once
 /// the drive's start has read it, after the window opened.
 struct Credential(Mutex<Option<String>>);
@@ -651,12 +660,14 @@ fn notify(
 }
 
 /// What the setup page opens with: what is kept, with the server that the key
-/// is kept for in the key's place, and whether its Cancel has somewhere to go.
+/// is kept for in the key's place and the names of the MCP servers in the place
+/// of their block, and whether its Cancel has somewhere to go.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn kept_setup(app: AppHandle) -> serde_json::Value {
     let kept = kept(&app);
     let key = config_dir(&app).is_ok_and(|dir| dir.join(KEY_FILE).exists());
+    let servers = setup::server_names(&kept_block(&app).unwrap_or_default());
     let (folder, back, own) = {
         let now = now(&app);
         (now.picked.clone(), now.page.is_some(), now.setup.is_some())
@@ -674,6 +685,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
         "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
+        "servers": servers,
         "back": back,
         "instead": instead,
     })
@@ -735,6 +747,48 @@ async fn ask_models(
     ))
 }
 
+/// What the MCP servers of a block offer, or why one does not start, as
+/// `diet-drive mcp-tools` says it: it starts each of them for the project folder
+/// that the page shows, and ends them. The block is the one that a start would keep:
+/// SERVERS is what the page's field holds, and REMOVED names the kept servers that go.
+/// `CONTEXT_WINDOW` is the one that the page shows, which their tools take a part of.
+#[tauri::command]
+async fn try_servers(
+    app: AppHandle,
+    page: Page,
+    servers: String,
+    removed: Vec<String>,
+    context_window: String,
+) -> serde_json::Value {
+    let window = setup::window(&context_window).ok().flatten();
+    // What is no block goes as it was typed: `diet-drive` says why, and where it breaks.
+    let block = setup::block_of(kept_block(&app).as_deref(), &removed, &servers);
+    ask_servers(&app, &page, (&block.unwrap_or(servers), window))
+        .await
+        .unwrap_or_else(|why| setup::not_tried(&why))
+}
+
+/// [`try_servers`]. The block is in no file yet, so `diet-drive` reads it from its
+/// stdin.
+async fn ask_servers(
+    app: &AppHandle,
+    page: &Page,
+    (block, window): (&str, Option<u64>),
+) -> Result<serde_json::Value, String> {
+    let folder = page.now(app)?.picked.clone();
+    // The person's shell is asked first, away from the thread that others await on.
+    let _ = spawn_blocking(login_shell::env).await;
+    let args = setup::servers_args(folder.as_deref(), window);
+    let (events, mut child) = diet_drive(app, args)?;
+    let _ = child.write(block.as_bytes());
+    // The block ends where the pipe closes.
+    drop(child);
+    let printed = printed(events).await;
+    Ok(setup::servers_answer(
+        printed.first().map_or(&[], Vec::as_slice),
+    ))
+}
+
 /// The lines that a `diet-drive` which answers and exits prints, in its EVENTS.
 async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
@@ -757,6 +811,8 @@ async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
 ///
 /// A sentence for the page to show, when a part is missing or cannot be used,
 /// or cannot be kept.
+// Each is a field of the page, which Tauri hands over by its name.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_session(
     app: AppHandle,
@@ -766,10 +822,13 @@ async fn start_session(
     model: String,
     context_window: String,
     effort: String,
+    servers: String,
+    removed: Vec<String>,
+    without: Option<Vec<String>>,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
-    let setup = Setup::entered(
+    let entered = Setup::entered(
         kept.as_ref(),
         folder,
         &endpoint,
@@ -777,11 +836,15 @@ async fn start_session(
         &context_window,
         &effort,
     )?;
+    let setup = Setup {
+        without: without.unwrap_or_default(),
+        ..entered
+    };
     spawn_blocking(move || {
         if !may_end(&app) {
             return Ok(false);
         }
-        keep(&app, &setup, key.as_deref())?;
+        keep(&app, &setup, (key.as_deref(), &servers, &removed))?;
         begin(&app, Some(setup), None);
         Ok(true)
     })
@@ -973,26 +1036,33 @@ fn try_again(app: AppHandle) {
 /// What the setup page is filled in with: what the session was started from, or
 /// what settings.json holds when the session was started from something else.
 fn kept(app: &AppHandle) -> Option<Setup> {
-    let own = now(app).kept().cloned();
+    let own = now(app).kept();
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
-/// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its
-/// own. A key that was kept for another server is dropped.
-fn keep(app: &AppHandle, setup: &Setup, key: Option<&str>) -> Result<(), String> {
+/// The block of the MCP servers that is kept, when one is.
+fn kept_block(app: &AppHandle) -> Option<String> {
+    std::fs::read_to_string(config_dir(app).ok()?.join(MCP_FILE)).ok()
+}
+
+/// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its own. A
+/// key that was kept for another server is dropped. So are the MCP servers that
+/// REMOVED names, and those of the block SERVERS are kept beside the others.
+fn keep(
+    app: &AppHandle,
+    setup: &Setup,
+    (key, servers, removed): (Option<&str>, &str, &[String]),
+) -> Result<(), String> {
     let dir = config_dir(app)?;
-    let key_file = dir.join(KEY_FILE);
-    let kept = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
-        Key::Kept => Ok(()),
-        Key::Typed(key) => {
-            std::fs::create_dir_all(&dir).and_then(|()| setup::write_private(&key_file, key))
-        }
-        Key::None => match std::fs::remove_file(&key_file) {
-            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
-            _ => Ok(()),
-        },
+    let key = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
+        Key::Kept => None,
+        Key::Typed(key) => Some(key),
+        Key::None => Some(""),
     };
-    kept.and_then(|()| std::fs::create_dir_all(&dir))
+    let block = setup::block_to_keep(kept_block(app).as_deref(), removed, servers)?;
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| key.map_or(Ok(()), |key| setup::replace(&dir.join(KEY_FILE), key)))
+        .and_then(|()| block.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), &text)))
         .and_then(|()| setup::write_private(&dir.join("settings.json"), &setup.settings()))
         .map_err(|why| {
             format!(
@@ -1027,6 +1097,7 @@ fn main() {
             kept_setup,
             choose_folder,
             list_models,
+            try_servers,
             start_session,
             open_settings,
             try_again,
@@ -1194,7 +1265,7 @@ fn another_session(app: &AppHandle, elsewhere: bool) {
     if !may_end(app) {
         return;
     }
-    if elsewhere && let Err(why) = keep(app, &setup, None) {
+    if elsewhere && let Err(why) = keep(app, &setup, (None, "", &[])) {
         app.dialog()
             .message(why)
             .kind(MessageDialogKind::Error)
@@ -1288,7 +1359,17 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     // The window opens at once (the app audit, finding 6), on the shell's own
     // page saying the start; then it shows the drive's page, or why there is
     // none, rather than a stderr no one launched from Finder sees.
-    let first = shell_page(if asks { "setup" } else { "starting" }, &[])?;
+    // What names a drive or a profile, or cannot be read, the start reads.
+    let setup = match named {
+        Ok(Some(Drive::Own(setup))) => Some(setup),
+        _ => None,
+    };
+    let waits = setup.is_some() && kept_block(&handle).is_some();
+    let first = if asks {
+        shell_page("setup", &[])
+    } else {
+        starting_page(waits)
+    }?;
     let first = now(&handle).address(&first);
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(first.into()))
         .title("exercise")
@@ -1329,11 +1410,6 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         now(&handle).open_settings(None);
         return Ok(());
     }
-    // What names a drive or a profile, or cannot be read, the start reads.
-    let setup = match named {
-        Ok(Some(Drive::Own(setup))) => Some(setup),
-        _ => None,
-    };
     let mine = now(&handle).begin(setup.clone(), None);
     drive(&handle, mine, setup);
     Ok(())
@@ -1344,8 +1420,10 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// stopped when that is one. The window says so at once.
 fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
     let shell = app.clone();
+    let waits = setup.is_some() && kept_block(app).is_some();
     show(app, move |now| {
         let mine = now.begin(setup.clone(), going_on);
+        now.page = starting_page(waits).ok();
         drive(&shell, mine, setup);
         now.page.clone()
     });
@@ -1364,7 +1442,7 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
         } else {
             let goes_on_in = now(&app).has_started(mine);
             if let Some(setup) = goes_on_in
-                && let Err(why) = keep(&app, &setup, None)
+                && let Err(why) = keep(&app, &setup, (None, "", &[]))
             {
                 eprintln!("exercise: {why}");
             }
@@ -1419,7 +1497,13 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let shell = app.state::<Shell>();
         let _handover = locked(&shell.handover);
         if let Some(held) = sidecar_held(app) {
+            let at = held.listening.clone();
+            let authorization = held.authorization.clone();
             quit(held, Instant::now() + QUIT_WAIT);
+            if let Some(at) = at {
+                let deadline = Instant::now() + SERVERS_WAIT;
+                until_servers_end(&at, authorization.as_deref(), deadline);
+            }
         }
         if now(app).start != mine {
             return Err("another session has taken this one's place".to_owned());
@@ -1430,9 +1514,14 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
             Drive::Profile(profile) => profile_args(profile, auth.as_ref()),
             Drive::Own(setup) => {
                 let folder = own_folder(app, setup)?;
-                let key = Some(config_dir(app)?.join(KEY_FILE)).filter(|key| key.exists());
+                let dir = config_dir(app)?;
+                let [key, mcp] = [KEY_FILE, MCP_FILE].map(|name| Some(dir.join(name)));
+                let secrets = (
+                    key.as_deref().filter(|key| key.exists()),
+                    mcp.as_deref().filter(|mcp| mcp.exists()),
+                );
                 let resume = now(app).going_on.as_ref().map(Old::log);
-                let args = setup.serve_args(key.as_deref(), ORIGIN, &folder, resume.as_deref());
+                let args = setup.serve_args(secrets, ORIGIN, &folder, resume.as_deref());
                 now(app).folder = Some(folder);
                 args
             }
@@ -1537,6 +1626,12 @@ fn show<R: Runtime>(
 /// The shell's own page KIND (`src/drive/shellPage.ts`), with MORE said to it.
 fn shell_page(kind: &str, more: &[(&str, &str)]) -> Result<String, String> {
     page_with(&[&[("shell", kind)], more].concat())
+}
+
+/// The page that says that a start is under way, and whether it WAITS for MCP servers.
+fn starting_page(waits: bool) -> Result<String, String> {
+    let more = waits.then_some(("servers", "yes"));
+    shell_page("starting", more.as_slice())
 }
 
 /// The page that shows OLD, which says whose session it was and when, why none can
@@ -1906,6 +2001,23 @@ fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool 
     false
 }
 
+/// Wait until the MCP servers of the session at LISTENING have ended too, by
+/// DEADLINE at the latest. That session is over, and the next one may start the
+/// same servers, which may want the same port. When serve no longer listens, they
+/// have ended.
+fn until_servers_end(listening: &str, authorization: Option<&str>, deadline: Instant) {
+    let run = || state_of(listening, authorization).is_some_and(|state| servers_run(&state));
+    while Instant::now() < deadline && run() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether `GET /state` says that an MCP server of the session runs.
+fn servers_run(body: &str) -> bool {
+    let state = serde_json::from_str::<serde_json::Value>(body);
+    state.is_ok_and(|state| state["mcp_servers"].as_u64().is_some_and(|run| run > 0))
+}
+
 /// What the session at LISTENING says that it is doing (`GET /state`), when
 /// serve listens there.
 fn state_of(listening: &str, authorization: Option<&str>) -> Option<String> {
@@ -2035,7 +2147,8 @@ mod tests {
         Auth, Drive, Held, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page,
         Setup, Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive,
         locked, no_server, old_file, old_log, openable, page, profile_args, quit, remote,
-        running_turn, sessions, shell_page, show, status_of, stopped, turn_of,
+        running_turn, sessions, shell_page, show, starting_page, status_of, stopped, turn_of,
+        until_servers_end,
     };
 
     fn setup() -> Setup {
@@ -2046,6 +2159,7 @@ mod tests {
             context_window: None,
             effort: None,
             header_file: None,
+            without: Vec::new(),
         }
     }
 
@@ -2573,8 +2687,12 @@ mod tests {
     #[test]
     fn a_session_that_goes_on_moves_the_settings_once_it_runs() {
         let mut now = Now::default();
-        let mine = now.begin(Some(setup()), None);
-        assert_eq!(now.kept(), Some(&setup()));
+        let without_one = Setup {
+            without: vec!["notes".to_owned()],
+            ..setup()
+        };
+        let mine = now.begin(Some(without_one), None);
+        assert_eq!(now.kept(), Some(setup()), "the next one starts all servers");
         assert_eq!(
             now.has_started(mine),
             None,
@@ -2596,9 +2714,9 @@ mod tests {
         assert_eq!(now.has_started(refused), None, "an earlier start");
         assert_eq!(now.kept(), None);
         assert_eq!(now.has_started(start), Some(there.clone()));
-        assert_eq!(now.kept(), Some(&there));
+        assert_eq!(now.kept(), Some(there.clone()));
         now.fail(start, "it stopped", true);
-        assert_eq!(now.kept(), Some(&there));
+        assert_eq!(now.kept(), Some(there.clone()));
     }
 
     /// With a profile or a `drive` in settings.json there is a server, and still
@@ -2837,11 +2955,15 @@ mod tests {
         Instant::now() + Duration::from_millis(100)
     }
 
+    /// One that is not needed.
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
     /// serve may take an `end` before the session is over, and it refuses one
     /// after. It may also take longer than a request waits for its answer.
     #[test]
     fn a_session_is_over_when_it_says_so_and_not_when_it_takes_the_end() {
-        let later = || Instant::now() + Duration::from_secs(5);
         // Taken, and a call that waits for an answer is not stopped yet.
         let (at, _) = serve(&[TAKEN, RUNNING]);
         assert!(!end(&at, None, soon()));
@@ -2864,6 +2986,28 @@ mod tests {
         let (at, _) = serve(&[TAKEN]);
         assert!(end(&at, None, later()));
         assert!(end(&at, None, later()));
+    }
+
+    /// A start waits until the MCP servers of the session before it have ended: one
+    /// of the next session's may want the same port. It waits for no answer that
+    /// does not come, and not after its deadline.
+    #[test]
+    fn a_start_waits_until_the_servers_before_it_have_ended() {
+        const ONE: &str = "HTTP/1.1 200 OK\r\n\r\n{\"session\":\"ended\",\"mcp_servers\":1}";
+        const NONE: &str = "HTTP/1.1 200 OK\r\n\r\n{\"session\":\"ended\",\"mcp_servers\":0}";
+        for (answers, asks) in [
+            (&[ONE, ONE, NONE, ONE][..], 3),
+            (&[ENDED, ONE], 1),
+            (&[ONE], 1),
+        ] {
+            let (at, asked) = serve(answers);
+            until_servers_end(&at, None, later());
+            assert_eq!(asked.try_iter().count(), asks, "{answers:?}");
+        }
+        let (at, _) = serve(&[ONE, ONE, ONE, ONE, ONE]);
+        let began = Instant::now();
+        until_servers_end(&at, None, soon());
+        assert!(began.elapsed() < Duration::from_secs(4));
     }
 
     /// A sidecar whose session is AT, and which is `sh` with SCRIPT, FILE its `$0`.
@@ -2942,8 +3086,12 @@ mod tests {
     #[test]
     fn the_shells_own_page_says_starting_and_why_a_start_failed() {
         assert_eq!(
-            shell_page("starting", &[]).as_deref(),
+            starting_page(false).as_deref(),
             Ok("index.html?shell=starting")
+        );
+        assert_eq!(
+            starting_page(true).as_deref(),
+            Ok("index.html?shell=starting&servers=yes")
         );
         assert_eq!(
             shell_page("failed", &[("why", "serve exited (code 1)")]).as_deref(),
@@ -3113,6 +3261,7 @@ mod tests {
                 "allow-kept-setup",
                 "allow-choose-folder",
                 "allow-list-models",
+                "allow-try-servers",
                 "allow-start-session",
                 "allow-open-settings",
                 "allow-try-again",

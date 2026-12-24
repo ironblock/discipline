@@ -239,6 +239,8 @@ export type ToolCall = Omit<V0.ToolCallLine, 'reason' | 'approval'> & {
  * `path`: it asks for the bytes by digest and checks them (`files.ts`).
  */
 export type FileRef = V0.RecordedFile;
+/** An MCP server that the session was started with (log v60, #1184): its tools and what they take, or why it did not start. */
+export type McpServer = V0.McpServer;
 
 // ------------------------------------------------------------------ forks, patches, the meditation
 
@@ -387,6 +389,8 @@ export type EarlierLeftOut = V0.EarlierLeftOutLine;
 export type Shell = V0.ShellLine;
 /** How that command ended, and what it printed as the model is told of it. */
 export type ShellEnded = V0.ShellEndedLine;
+/** An MCP server stopped while the session ran (#1184): no call reaches it from here on. */
+export type McpEnded = V0.McpEndedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -449,6 +453,7 @@ export type LogLine =
   | EarlierLeftOut
   | Shell
   | ShellEnded
+  | McpEnded
   | Correction
   | RequestRetried
   | Grade

@@ -6,7 +6,7 @@
 
 import { BACKGROUND_OUTPUT_MOST } from '../drive/log.ts';
 import type { Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
 import { gaugeOf, gaugeSaid } from './gauge.ts';
 import { DEFAULT_EFFORT } from './levels.ts';
@@ -69,6 +69,7 @@ const NOT_RUN: Readonly<Record<string, string>> = {
   unknown_tool: 'there is no such tool',
   denylist: 'it is on the list of what is never run',
   declined: 'you said no',
+  server_gone: 'its server has stopped',
 };
 
 /** How a command that was left running in the background goes on. */
@@ -84,9 +85,11 @@ export const OUTPUT_LIMIT = `${BACKGROUND_OUTPUT_MOST / 1024 ** 3} GB`;
 
 /** What a call did, as its one line says it. */
 export interface Deed {
-  /** What was done, and what to: a command, a path. */
+  /** What was done, and what to: a command, a path. Nothing, where a server's tool was given no short text. */
   readonly did: string;
   readonly what: string;
+  /** The tool of an MCP server that did it, as the server calls it for a person, and the server. */
+  readonly tool?: { readonly title: string; readonly server: string };
   /** What is said after that of how it ended, when there is something to say. */
   readonly ended?: string;
   /** It did not do what it was asked to. */
@@ -105,8 +108,19 @@ export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'
   return Object.hasOwn(WORDS, node.tool) ? false : undefined;
 }
 
+/** How long a text may be that a call was given, to stand in its line. */
+const SHORT = 200;
+
+/** The first short text that a call to a server's tool was given, which most often names what it is about. */
+const aboutOf = ({ args }: Pick<ToolNode, 'args'>): string | undefined =>
+  Object.values(args).find((value): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= SHORT && !value.includes('\n'));
+
 /** What NODE's line says. ASKS: it waits for the person's yes. */
 export function deedOf(node: ToolNode, asks = false): Deed {
+  return node.served ? { ...saidOf(node, asks), tool: node.served } : saidOf(node, asks);
+}
+
+function saidOf(node: ToolNode, asks: boolean): Deed {
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : undefined;
   const file = node.tool === 'edit' ? editOf(node.args) : node.tool === 'write' ? writeOf(node.args) : undefined;
   // A long file may be cut off as it is written, and its path is whole by then.
@@ -114,7 +128,7 @@ export function deedOf(node: ToolNode, asks = false): Deed {
   const said = path ?? (call?.known === true && Object.hasOwn(WORDS, node.tool) ? call.text : undefined);
   const known = said !== undefined;
   const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
-  const what = said ?? node.tool;
+  const what = said ?? (node.served ? (aboutOf(node) ?? '') : node.tool);
   if (asks) return { did: 'Wants to run', what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
@@ -152,9 +166,50 @@ export function deedOf(node: ToolNode, asks = false): Deed {
     default:
   }
   if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
+  const wrong = servedBadly(node);
+  if (wrong !== undefined) return { did: done, what, ended: `it ${wrong}`, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
+}
+
+/**
+ * The words that `diet` puts before an error that a server's tool reports, and how each sentence begins that it gives in the
+ * place of a result that did not come (`diet/src/drive/mcp_servers.rs`). The log does not say in another way that such a
+ * call failed.
+ */
+const REPORTED = /^MCP tool '[^\n]*?' reported an error(?:: |\.$)/;
+const NO_RESULT = '(the MCP server `';
+
+/** That a call to a server's tool failed, as far as what it gave says so. */
+export function servedBadly({ served, output = '' }: Pick<ToolNode, 'served' | 'output'>): string | undefined {
+  if (!served) return undefined;
+  return REPORTED.test(output) ? 'reported an error' : output.startsWith(NO_RESULT) ? 'gave no result' : undefined;
+}
+
+/** How many lines of a failure stand under its line, and how much of them at the most where no command gave it. */
+const FAILURE_SHOWN = 3;
+const FAILURE_LONGEST = 300;
+
+/**
+ * What stands of a failure under its line, from all that the call gave. A command says what went wrong at its end, where the
+ * error stream is. A server's tool says it first, and often in one long line.
+ */
+export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+  const lines = gaveOf(node).split('\n').filter((line) => line.trim() !== '');
+  if (!node.served) return lines.slice(-FAILURE_SHOWN).join('\n');
+  const first = [...lines.slice(0, FAILURE_SHOWN).join('\n')];
+  return first.length > FAILURE_LONGEST || lines.length > FAILURE_SHOWN ? `${first.slice(0, FAILURE_LONGEST).join('').trimEnd()}…` : first.join('');
+}
+
+/**
+ * All that a call gave: its output, and then what it wrote to the error stream. An error of a server's tool stands in the
+ * tool's own words, and what the model is told where no result came is a sentence.
+ */
+export function gaveOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+  let output = node.output;
+  if (node.served && output !== undefined) output = output.startsWith(NO_RESULT) ? asSentence(output.trim().replace(/^\(|\)$/g, '').replaceAll('`', '')) : output.replace(REPORTED, '');
+  return [output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
 }
 
 /** The path that a call names, from where the model has written all of it: its ARGUMENTS may break off anywhere. */
@@ -329,6 +384,25 @@ export function effortChanged(node: EffortNode): readonly [string, string?] {
   }
   const what = `The effort is ${after} from here on.`;
   return node.unread ? [what, 'For the next message, the server may read the whole conversation again.'] : [what];
+}
+
+// ------------------------------------------------------------------ an MCP server that is not there
+
+/** That a server did not start, or has stopped: what that means for the session, and what more is known of it. */
+export function serverGone(server: { readonly name: string; readonly failed: string } | Pick<ServerNode, 'name'>): readonly [string, string] {
+  if ('failed' in server) return [`The MCP server ${server.name} did not start, so the model has none of its tools.`, server.failed];
+  return [`The MCP server ${server.name} has stopped, so the model cannot use its tools any more.`, 'A new session starts it again.'];
+}
+
+/** The servers whose tools the model can use now, by their names. */
+export const serversThere = (servers: Session['servers']): readonly string[] => servers.filter(({ failed, stopped, tools = [] }) => failed === undefined && !stopped && tools.length > 0).map(({ name }) => name);
+
+/** What a server offers and what that takes, in a few words. */
+export function serverOffers(server: Session['servers'][number]): string {
+  if (server.failed !== undefined) return `did not start: ${server.failed}`;
+  const tools = server.tools?.length ?? 0;
+  const offers = tools === 0 ? 'no tools' : `${count(tools)} ${tools === 1 ? 'tool' : 'tools'}, about ${count(server.tools_tokens ?? 0)} tokens in every request`;
+  return server.stopped ? `stopped. It had ${offers}` : offers;
 }
 
 // ------------------------------------------------------------------ what did not reach the model, and what to do next

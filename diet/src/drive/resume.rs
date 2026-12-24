@@ -70,6 +70,8 @@ pub struct Resume {
     /// The directory that the session's commands ran in, when it had tools and
     /// its log says so.
     pub cwd: Option<String>,
+    /// The MCP servers that it was started with (#1184).
+    pub mcp_servers: Vec<log::McpServer>,
     /// The log's sha256.
     pub log_sha256: String,
     /// When its session opened.
@@ -80,6 +82,18 @@ pub struct Resume {
     pub turns: u32,
     /// How many tangents had been opened.
     pub tangents: u64,
+}
+
+impl Resume {
+    /// Size the conversation for a session whose MCP servers add `tokens` to
+    /// each request (#1184). What was measured of it has the tools of the
+    /// earlier session's own servers in it, and not these.
+    pub fn sized_beside(&mut self, tokens: u64) {
+        let theirs = super::mcp_servers::tokens_of(&self.mcp_servers);
+        if let Some((measured, _)) = &mut self.beside.measured {
+            *measured = measured.saturating_add(tokens).saturating_sub(theirs);
+        }
+    }
 }
 
 /// The context window of a session, in tokens, as its log says it; none where
@@ -323,6 +337,7 @@ fn picture_behind(why: &str, lines: &[log::Line], recording: &Path) -> Option<St
 /// What `lines`, a log with its recording in `recording`, leave to go on
 /// from, but for the log's own digest; or why they leave nothing, in one
 /// clause.
+#[allow(clippy::too_many_lines)]
 pub(super) fn left(
     lines: &[log::Line],
     recording: &Path,
@@ -334,6 +349,7 @@ pub(super) fn left(
         resumed_from,
         cwd,
         levers,
+        mcp_servers,
         ..
     }) = lines.first().map(|line| &line.event)
     else {
@@ -403,6 +419,7 @@ pub(super) fn left(
         recorded: recorded(lines),
         worktree_at_start: worktree_at_start(lines, recording),
         cwd: cwd.clone(),
+        mcp_servers: mcp_servers.clone().unwrap_or_default(),
         beside: Beside {
             said,
             answered: Some(standing.answered),
@@ -609,7 +626,7 @@ pub(super) fn worktree_at_start(
 
 /// The text kept as `sha256` in `recording`, when it is there and is those
 /// bytes.
-fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
+pub(super) fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
     let bytes = std::fs::read(recording.join("files").join(sha256)).ok()?;
     (crate::digest::sha256_hex(&bytes) == sha256)
         .then(|| String::from_utf8(bytes).ok())

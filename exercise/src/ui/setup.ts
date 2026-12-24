@@ -1,4 +1,4 @@
-import type { Entered, Kept, Models, Offered } from '../drive/shell.ts';
+import type { Entered, Kept, Models, Offered, Tried } from '../drive/shell.ts';
 
 /**
  * What the setup page's fields hold, and what each thing that happens does to them (`Setup.tsx` draws it). Pure, so
@@ -18,6 +18,13 @@ export interface Fields {
   readonly effort: string;
   /** What the server at `endpoint` has been asked. */
   readonly asked: Asked;
+  /** A block of MCP servers as it was typed or pasted, which adds to the kept ones. */
+  readonly servers: string;
+  /** The names of the servers that are kept, and of those that were removed on this page. */
+  readonly keptServers: readonly string[];
+  readonly removed: readonly string[];
+  /** What came of a try of all of them, in that folder and beside that window. */
+  readonly tried: Trying;
 }
 
 export type Asked =
@@ -27,7 +34,27 @@ export type Asked =
   | { readonly state: 'listed'; readonly models: readonly Offered[] }
   | { readonly state: 'failed'; readonly why: string; readonly kind: string };
 
-export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', typed: false, effort: '', asked: { state: 'not-asked' } };
+export type Trying =
+  | { readonly state: 'not-tried' }
+  /** `ask` is the try under way: what an earlier one says is not heard. */
+  | { readonly state: 'trying'; readonly ask: symbol }
+  | { readonly state: 'tried'; readonly said: Tried };
+
+export const EMPTY: Fields = {
+  folder: null,
+  endpoint: '',
+  key: '',
+  keyFor: null,
+  model: '',
+  contextWindow: '',
+  typed: false,
+  effort: '',
+  asked: { state: 'not-asked' },
+  servers: '',
+  keptServers: [],
+  removed: [],
+  tried: { state: 'not-tried' },
+};
 
 export type Happening =
   | { readonly kind: 'opened'; readonly kept: Kept }
@@ -39,13 +66,34 @@ export type Happening =
   | { readonly kind: 'context-window'; readonly contextWindow: string }
   | { readonly kind: 'effort'; readonly effort: string }
   | { readonly kind: 'asking'; readonly ask: symbol }
-  | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models };
+  | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models }
+  | { readonly kind: 'servers'; readonly servers: string }
+  | { readonly kind: 'remove-server'; readonly name: string }
+  | { readonly kind: 'trying'; readonly ask: symbol }
+  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried };
 
+/** NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. */
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
+  const next = changed(now, happening);
+  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && next.contextWindow === now.contextWindow;
+  return same ? next : { ...next, tried: { state: 'not-tried' } };
+}
+
+function changed(now: Fields, happening: Happening): Fields {
   switch (happening.kind) {
     case 'opened': {
-      const { folder, endpoint, model, contextWindow, effort, keyFor } = happening.kept;
-      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), typed: contextWindow !== null, effort: effort ?? '', keyFor };
+      const { folder, endpoint, model, contextWindow, effort, keyFor, servers } = happening.kept;
+      return {
+        ...EMPTY,
+        folder,
+        endpoint: endpoint ?? '',
+        model: model ?? '',
+        contextWindow: tokens(contextWindow),
+        typed: contextWindow !== null,
+        effort: effort ?? '',
+        keyFor,
+        keptServers: servers,
+      };
     }
     case 'folder':
       return { ...now, folder: happening.folder };
@@ -75,6 +123,15 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
       if (there) return byHand(now) ? listed : modelled(listed, there.id);
       return modelled(listed, said.models.length === 1 ? said.models[0]!.id : '');
     }
+    case 'servers':
+      return { ...now, servers: happening.servers };
+    case 'remove-server':
+      return { ...now, keptServers: now.keptServers.filter((name) => name !== happening.name), removed: [...now.removed, happening.name] };
+    case 'trying':
+      return { ...now, tried: { state: 'trying', ask: happening.ask } };
+    case 'tried':
+      if (now.tried.state !== 'trying' || now.tried.ask !== happening.ask) return now;
+      return { ...now, tried: { state: 'tried', said: happening.said } };
   }
 }
 
@@ -111,6 +168,28 @@ export function keyOf(fields: Fields): string | null {
   return fields.key === '' && fields.keyFor !== null ? null : fields.key;
 }
 
+/** Whether the session is to start with any MCP server. */
+export function hasServers({ servers, keptServers }: Fields): boolean {
+  return servers.trim() !== '' || keptServers.length > 0;
+}
+
+/** Whether a session can start with the servers as a try left them. One that does not start takes nothing with it. */
+export function canStart(tried: Trying): boolean {
+  return tried.state === 'tried' && tried.said.ok && tried.said.crowded === undefined;
+}
+
+/** Whether a person should see what came of the try before a session takes its place: a server did not start, or has a value that nothing fills in. */
+export function worthSeeing(tried: Trying): boolean {
+  return tried.state === 'tried' && tried.said.ok && tried.said.servers.some((server) => 'failed' in server || server.unfilled !== undefined);
+}
+
+/** That nothing fills in the placeholder in a server's block, as another tool may do, and where in the block it stands: at each of PLACES. */
+export function unfilledSays(places: readonly string[]): string {
+  const at = new Intl.ListFormat('en').format(places.map((place) => `\`${place}\``));
+  const [has, fills] = places.length === 1 ? ['a placeholder', 'it in here, so write the value itself there'] : ['placeholders', 'them in here, so write the values themselves there'];
+  return `Its block still has ${has} in ${at}. Nothing fills ${fills}.`;
+}
+
 /** Whether the kept key is for the server at the address in the page. The shell sends it to no other. */
 export function keyIsHere({ endpoint, keyFor }: Fields): boolean {
   return keyFor !== null && URL.canParse(endpoint) && new URL(endpoint).origin === keyFor;
@@ -126,8 +205,9 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
  * word, so it is not passed as one: the session takes its own.
  */
 export function entered(fields: Fields): Entered {
-  const { endpoint, model, contextWindow, effort } = fields;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort };
+  const { endpoint, model, contextWindow, effort, servers, removed } = fields;
+  const late = fields.tried.state === 'tried' && fields.tried.said.ok ? fields.tried.said.late : undefined;
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, servers, removed, ...(late ? { without: late } : {}) };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

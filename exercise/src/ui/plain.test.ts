@@ -4,16 +4,22 @@ import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-g
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
-import type { LogLine } from '../drive/log.ts';
+import type { LogLine, McpServer } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import { refusalOf } from './sets.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
+/** The start of a session with one MCP server, whose first tool has a title of its own. */
+const SERVERS = {
+  version: 60,
+  tools: ['bash', 'mcp__notes__find', 'mcp__notes__add'],
+  mcp_servers: [{ name: 'notes', tools: ['mcp__notes__find', 'mcp__notes__add'], titles: ['Find a note', 'add'], tools_sha256: 'a'.repeat(64), tools_tokens: 1_240 }] as [McpServer],
+};
 /** The one call of a day in which the model makes CALL. */
 const called = (call: Call) => tools(new Day().asks('Go on.').step({ calls: [call] }).session())[0]!;
 /** What its line says. */
@@ -106,6 +112,54 @@ describe('what a call did, in one line', () => {
     const cut = (args: string) => deedOf({ ...called({ name: 'write', args: {}, gave: { outcome: 'cancelled' } }), outcome: 'capped', arguments: args, args: {} });
     expect(cut('{"path":"site/index.html","content":"<!doctype html>\\n<p>The fi')).toEqual({ did: 'Did not write', what: 'site/index.html', ended: 'the answer was cut off before it could run', failed: true });
     expect(cut('{"path":"site/ind')).toMatchObject({ did: 'Did not use', what: 'write' });
+  });
+
+  it('names a server’s tool by what the server calls it for a person, and the server', () => {
+    const said = (name: string, gave?: Call['gave'], args: Call['args'] = { text: 'milk' }) => {
+      const [node] = tools(new Day(SERVERS).asks('Go on.').step({ calls: [{ name, args, ...(gave !== undefined ? { gave } : {}) }] }).session());
+      const { did, tool, what, ended, failed } = deedOf(node!);
+      return [[did, ...(tool ? [tool.title, `in ${tool.server}:`] : []), what, ended].filter((part) => part !== undefined && part !== '').join(' '), failed, gaveOf(node!)];
+    };
+    expect(said('mcp__notes__find')).toEqual(['Using Find a note in notes: milk', false, '']);
+    expect(said('mcp__notes__find', 'Buy milk.')).toEqual(['Used Find a note in notes: milk', false, 'Buy milk.']);
+    // One that has no title has its name.
+    expect(said('mcp__notes__add', 'Done.')).toEqual(['Used add in notes: milk', false, 'Done.']);
+    // What it is about is the first short text that it was given. A long one, or one of several lines, says too much for a line.
+    expect(said('mcp__notes__add', 'Done.', { times: 2, open: true, body: 'Milk.\nBread.', all: 'x'.repeat(201), title: 'Shopping', tag: 'home' })[0]).toBe('Used add in notes: Shopping');
+    for (const args of [{}, { times: 2, text: ' ' }]) expect(said('mcp__notes__add', 'Done.', args)[0]).toBe('Used add in notes:');
+    // What the tool says of its error stands under the line without the words that the model reads before it.
+    expect(said('mcp__notes__find', 'MCP tool \'find\' reported an error: There is no such note.\nTry another word.')).toEqual(['Used Find a note in notes: milk it reported an error', true, 'There is no such note.\nTry another word.']);
+    expect(said('mcp__notes__find', 'MCP tool \'find\' reported an error.')).toEqual(['Used Find a note in notes: milk it reported an error', true, '']);
+    const stopped = '(the MCP server `notes` stopped before it answered this call. What the call was to do may be done, or a part of it.)\n';
+    expect(said('mcp__notes__find', stopped)).toEqual(['Used Find a note in notes: milk it gave no result', true, 'The MCP server notes stopped before it answered this call. What the call was to do may be done, or a part of it.']);
+    expect(said('mcp__notes__find', { outcome: 'refused', reason: 'server_gone' })[0]).toBe('Did not use Find a note in notes: milk its server has stopped');
+    expect(said('mcp__notes__find', { outcome: 'cancelled' })[0]).toBe('Did not finish Find a note in notes: milk the turn was stopped');
+    // A name that no server has is as the model wrote it, and only a server's tool is read for such words.
+    expect(said('mcp__notes__fnd', { outcome: 'refused', reason: 'unknown_tool' })[0]).toBe('Did not use mcp__notes__fnd there is no such tool');
+    expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
+  });
+
+  it('shows of a failure where a command says it, which is at its end, and where a server’s tool does, which is at the beginning', () => {
+    const under = (name: string, gave: Call['gave']) => failureOf(tools(new Day(SERVERS).asks('Go on.').step({ calls: [{ name, args: { command: 'npm test' }, gave: gave! }] }).session())[0]!);
+    const error = (text: string) => under('mcp__notes__add', `MCP tool 'add' reported an error: ${text}`);
+    expect(under('bash', { exit: 1, stdout: 'one\ntwo\n', stderr: '\nthree\nfour\n' })).toBe('two\nthree\nfour');
+    expect(error('You are not signed in.\n\nOpen tickets.test first.')).toBe('You are not signed in.\nOpen tickets.test first.');
+    // As the most used library of such servers says it, where the model gave wrong arguments.
+    expect(error(`Invalid arguments for tool add: ${JSON.stringify([{ code: 'invalid_type', path: ['text'], message: 'Required' }], null, 2)}`)).toBe('Invalid arguments for tool add: [\n  {\n    "code": "invalid_type",…');
+    const long = error(`502 from the gateway: ${'😀'.repeat(400)}`);
+    expect([[...long].length, long.endsWith('😀…')]).toEqual([301, true]);
+  });
+
+  it('says of an MCP server that it is not there and why, and what the others take', () => {
+    expect(serverGone({ name: 'notes', failed: 'It did not list its tools within 30 seconds.' })).toEqual(['The MCP server notes did not start, so the model has none of its tools.', 'It did not list its tools within 30 seconds.']);
+    expect(serverGone({ name: 'notes' })).toEqual(['The MCP server notes has stopped, so the model cannot use its tools any more.', 'A new session starts it again.']);
+    const [notes] = SERVERS.mcp_servers;
+    const gone = { name: 'maps', failed: 'It stopped before it listed its tools.' };
+    expect(serversThere([notes, gone, { ...notes, name: 'web' }, { ...notes, name: 'wiki', stopped: true }, { name: 'bare', tools: [], titles: [], tools_tokens: 0 }])).toEqual(['notes', 'web']);
+    expect(serverOffers(notes)).toBe('2 tools, about 1,240 tokens in every request');
+    expect(serverOffers({ ...notes, stopped: true })).toBe('stopped. It had 2 tools, about 1,240 tokens in every request');
+    expect(serverOffers({ name: 'bare', tools: [], titles: [], tools_tokens: 0 })).toBe('no tools');
+    expect(serverOffers({ name: 'maps', failed: 'The program `maps-mcp` was not found on the PATH.' })).toBe('did not start: The program `maps-mcp` was not found on the PATH.');
   });
 
   it('says how a command in the background goes on, and which run now', () => {

@@ -555,7 +555,10 @@ pub fn estimated_tokens(message: &Message) -> u64 {
 
 /// The most characters a tool result has and still rides whole in a
 /// collapsed step ([`collapsed`]).
-const COLLAPSED_KEEPS_CHARS: usize = 400;
+pub(crate) const COLLAPSED_KEEPS_CHARS: usize = 400;
+
+/// How the line begins that stands for a longer one.
+pub(crate) const READ_ALREADY: &str = "(You have read this output: ";
 
 /// The line a collapsed step carries in a dropped image's place.
 const IMAGE_NOT_KEPT: &str =
@@ -582,13 +585,7 @@ pub fn collapsed(message: &Message) -> Message {
     rides.images.clear();
     let characters = rides.content.chars().count();
     if characters + image.map_or(0, |line| line.len() + 1) > COLLAPSED_KEEPS_CHARS {
-        let lines = rides.content.lines().count();
-        rides.content = format!(
-            "(You have read this output: {} characters, {} {}. It is no longer shown here. The same call shows it again.)",
-            with_separators(characters),
-            with_separators(lines),
-            if lines == 1 { "line" } else { "lines" },
-        );
+        rides.content = read_already(&rides.content, " The same call shows it again.");
     }
     if let Some(line) = image {
         if !rides.content.is_empty() {
@@ -599,8 +596,20 @@ pub fn collapsed(message: &Message) -> Message {
     rides
 }
 
+/// The line that stands for the result `content`: its size, and where it can be
+/// seen again, `there`.
+pub(crate) fn read_already(content: &str, there: &str) -> String {
+    let (characters, lines) = (content.chars().count(), content.lines().count());
+    format!(
+        "{READ_ALREADY}{} characters, {} {}. It is no longer shown here.{there})",
+        with_separators(characters),
+        with_separators(lines),
+        if lines == 1 { "line" } else { "lines" },
+    )
+}
+
 /// `n` with a comma before each group of three digits: `8,527`.
-fn with_separators(n: usize) -> String {
+pub(crate) fn with_separators(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {

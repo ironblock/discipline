@@ -23,12 +23,12 @@ import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
-import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, Status, TurnChanged, useBeside, WhatNext } from './Plain.tsx';
-import { roomMade } from './plain.ts';
+import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TurnChanged, useBeside, WhatNext } from './Plain.tsx';
+import { roomMade, serversThere } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
-import { AssistantMessage, EffortChange, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
+import { AssistantMessage, EffortChange, ModelChange, ServerEnd, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -722,6 +722,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             <div className="ex-stage" ref={stage}>
               <div className="ex-trunk">
                 {session.goesOnFrom ? <GoesOn from={session.goesOnFrom} {...(onReadEarlier ? { onRead: onReadEarlier } : {})} /> : null}
+                {session.servers.map((server) => {
+                  if (server.failed === undefined) return null;
+                  const missing = { ...server, failed: server.failed };
+                  return plain ? <ServerGone key={server.name} server={missing} /> : <ServerEnd key={server.name} server={missing} />;
+                })}
                 {hidden > 0 ? (
                   <button type="button" className={plain ? 'ex-push ex-earlier' : 'ex-trunk__earlier'} onClick={() => setPages((n) => n + 1)}>
                     {plain ? 'Show what came before' : `show ${Math.min(trunkShown, hidden)} earlier blocks (${hidden} not shown)`}
@@ -740,8 +745,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     ) : null}
                     {plain ? null : <SteadySystem node={era.system} />}
                     {plain ? (
-                      era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' && !session.goesOnFrom ? (
-                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} />
+                      // A server that has stopped by then is said over it.
+                      era.index === 0 && era.nodes.every((node) => node.kind === 'server') && session.state === 'awaiting' && !session.goesOnFrom ? (
+                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} />
                       ) : null
                     ) : era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' ? (
                       <p className="ex-hint">
@@ -987,6 +993,8 @@ function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readon
       return <ModelChange node={node} />;
     case 'effort':
       return <EffortChange node={node} />;
+    case 'server':
+      return <ServerEnd server={node} />;
     case 'shell':
       return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {

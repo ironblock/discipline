@@ -12,7 +12,7 @@
  * node waits on, which is what the gaps overlay outlines.
  */
 
-import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
+import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, McpServer, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
 import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST, needsOf } from '../drive/log.ts';
 import { receiptOf } from './receipt.ts';
 import type { Receipt } from './receipt.ts';
@@ -242,6 +242,8 @@ export interface ToolNode extends Provenance {
   readonly id: string;
   readonly turn: number;
   readonly tool: Tool;
+  /** The MCP server whose tool it calls, and what that server calls the tool for a person (log v60, #1184). */
+  readonly served?: { readonly server: string; readonly title: string };
   /** The arguments text as the model wrote it, as far as it has streamed. */
   readonly arguments: string;
   /** The same, read as the JSON object a tool takes; empty while it does not read as one. */
@@ -391,7 +393,26 @@ export interface ShellNode extends Provenance {
   readonly endedAt?: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode> | Folded<EffortNode> | Folded<ShellNode>;
+/** Where an MCP server stopped (log v60, #1184): no call reaches it from here on, and the session does not start it again. */
+export interface ServerNode extends Provenance {
+  readonly kind: 'server';
+  readonly id: string;
+  readonly name: string;
+  readonly exit?: number;
+  /** The last lines that it wrote to its standard error. */
+  readonly said?: string;
+  readonly endedAt: number;
+}
+
+export type TrunkNode =
+  | Folded<UserNode>
+  | Folded<AssistantNode>
+  | Folded<ToolNode>
+  | Folded<SettledNode>
+  | Folded<ModelNode>
+  | Folded<EffortNode>
+  | Folded<ShellNode>
+  | Folded<ServerNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -640,6 +661,8 @@ export interface Session {
   readonly goesOnFrom?: { readonly opened: number; readonly turns: number; /** The model has its notes alone of that one now (#1223). */ readonly notesAlone?: true };
   /** The project folder, as the start line names it. */
   readonly folder?: string;
+  /** The MCP servers that the session was started with (log v60, #1184), and which of them have stopped since. */
+  readonly servers: readonly (McpServer & { readonly stopped?: true })[];
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -882,6 +905,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       tangentsOpened: 0,
       phaseMoves: [],
       eras: [],
+      servers: [],
       gaps: [],
       branches: new Map(),
       waiting: [],
@@ -925,6 +949,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const wrapsAccepted = new Set<number>();
   const reminders = new Map<number, LineOf<'reminded'>>();
   const phaseNotes = new Map<number, LineOf<'phase.noted'>>();
+  // The tools of MCP servers, by the names that the model calls them by, and the servers that have stopped.
+  const served = new Map((start.mcp_servers ?? []).flatMap(({ name, tools = [], titles = [] }) => tools.map((tool, i) => [tool as Tool, { server: name, title: titles[i] ?? tool }] as const)));
+  const stopped = new Set<string>();
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
@@ -1018,7 +1045,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'shell'; shell: number }
     | { kind: 'settled'; line: LineOf<'turn.settled'>; earlierOutputs?: number }
     | { kind: 'model'; line: LineOf<'model.changed'> }
-    | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
+    | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string }
+    | { kind: 'server'; line: LineOf<'mcp.ended'> };
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
     {
@@ -1403,6 +1431,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'background.ended':
         backgroundEnds.set(e.job, e);
         break;
+      case 'mcp.ended':
+        stopped.add(e.server);
+        era().slots.push({ kind: 'server', line: e });
+        break;
       // A call near its timeout (#613): the surface's warning, which the model never sees -- onto the running call.
       case 'timeout.near': {
         const warned = callNamed(e.request, e.call);
@@ -1754,6 +1786,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             id: id(slot.call),
             turn: line?.turn ?? generations.get(c.request)?.request.turn ?? 0,
             tool: line?.name ?? c.name ?? '',
+            ...(served.has(line?.name ?? c.name ?? '') ? { served: served.get(line?.name ?? c.name ?? '')! } : {}),
             arguments: text,
             args: objectOf(text),
             after: id(c.request),
@@ -1880,6 +1913,18 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(to !== undefined ? { to } : {}),
             ...(request !== undefined ? { refused: { ...(said !== undefined ? { said } : {}), ...(slot.by !== undefined ? { by: slot.by } : {}) } } : {}),
             ...(ahead ? { unread: true as const } : {}),
+            endedAt: slot.line.t,
+            ...provenance(slot.line),
+          });
+        }
+        case 'server': {
+          const { server, exit, said } = slot.line;
+          return brand<ServerNode>({
+            kind: 'server',
+            id: id(slot.line.seq),
+            name: server,
+            ...(exit !== undefined ? { exit } : {}),
+            ...(said !== undefined ? { said } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
@@ -2035,6 +2080,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns, ...(notesAloneAfter > 0 ? { notesAlone: true as const } : {}) } } : {}),
     ...(start.cwd !== undefined ? { folder: start.cwd } : {}),
+    servers: (start.mcp_servers ?? []).map((server) => (stopped.has(server.name) ? { ...server, stopped: true as const } : server)),
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',

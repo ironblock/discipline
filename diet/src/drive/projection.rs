@@ -697,6 +697,8 @@ fn walk_of<'a>(
                 phase_document,
                 carried_from,
                 resumed_from,
+                mcp_servers,
+                mcp_results,
                 ..
             },
         ..
@@ -710,12 +712,16 @@ fn walk_of<'a>(
     // phases, and a refill's ground rules close with the phase's moves.
     walk.version = *version;
     let library = (*version >= 38).then(|| phases.clone().unwrap_or_default());
-    walk.tools = tools_of(
-        tools.as_deref().unwrap_or_default(),
-        *bash_timeout_ms,
-        capture_contract_of(levers.as_ref()),
-        library.as_deref(),
-    );
+    walk.tools = servers_tools(mcp_servers.as_deref(), recording).and_then(|theirs| {
+        tools_of(
+            tools.as_deref().unwrap_or_default(),
+            *bash_timeout_ms,
+            capture_contract_of(levers.as_ref()),
+            library.as_deref(),
+            &theirs,
+        )
+    });
+    walk.mcp_results.clone_from(mcp_results);
     walk.template_kwargs = kwargs_of(template_kwargs.as_ref());
     walk.model.clone_from(model);
     // Where its notes ride (#609): in the ask's message, from this build on.
@@ -1307,6 +1313,9 @@ struct Walk<'a> {
     trunk: Vec<Message>,
     /// The session's head, from `session.start`: what a meditation refills from.
     head: Vec<Message>,
+    /// The folder that its start names for what the tools of MCP servers
+    /// returned (#1184).
+    mcp_results: Option<String>,
     /// Each turn's ask.
     asks: BTreeMap<u32, String>,
     /// Each trunk request's turn, by `seq`.
@@ -1471,14 +1480,13 @@ impl Step {
     }
 
     /// The step as a refill that kept it collapsed carries it
-    /// ([`crate::meditation::render::collapsed`]).
-    fn collapse(&mut self) {
-        for shown in self
-            .calls
-            .iter_mut()
-            .filter_map(|(_, shown)| shown.as_mut())
-        {
-            *shown = crate::meditation::render::collapsed(shown);
+    /// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers
+    /// returned being kept in the folder `kept_in`.
+    fn collapse(&mut self, kept_in: Option<&str>) {
+        for (call, shown) in &mut self.calls {
+            if let Some(shown) = shown {
+                *shown = super::mcp_servers::collapsed(&call.name, shown, kept_in);
+            }
         }
     }
 }
@@ -1517,15 +1525,42 @@ fn capture_contract_of(
         .unwrap_or(crate::dogma::capture::DEFAULT)
 }
 
+/// The definitions of the tools of the MCP `servers` that a session was
+/// started with (#1184), as they were offered: kept beside the log by the
+/// digests that its start names.
+fn servers_tools(
+    servers: Option<&[log::McpServer]>,
+    recording: Option<&std::path::Path>,
+) -> Result<Vec<ToolDefinition>, String> {
+    let mut tools = Vec::new();
+    for server in servers.unwrap_or_default() {
+        let Ok(offers) = &server.offers else {
+            continue;
+        };
+        let read = recording
+            .and_then(|dir| super::resume::kept_text(dir, &offers.sha256))
+            .and_then(|text| super::mcp_servers::definitions_in(&text));
+        tools.extend(read.ok_or_else(|| {
+            format!(
+                "the tools of the MCP server `{}`, files/{}, are not kept beside the log",
+                server.name, offers.sha256
+            )
+        })?);
+    }
+    Ok(tools)
+}
+
 /// The tools `session.start` names, as the session declared them (#472):
-/// each name to the definition its requests carried. The head's digest is
-/// the check: a definition that differs from what was sent leaves the head
-/// unverified, never wrongly verified.
+/// each name to the definition its requests carried, those of MCP servers as
+/// `theirs` has them. The head's digest is the check: a definition that
+/// differs from what was sent leaves the head unverified, never wrongly
+/// verified.
 fn tools_of(
     names: &[String],
     bash_timeout_ms: Option<u64>,
     capture_contract: &crate::dogma::capture::CaptureSet,
     phases: Option<&[String]>,
+    theirs: &[ToolDefinition],
 ) -> Result<Vec<ToolDefinition>, String> {
     // Background commands (#614) were on exactly when `task_stop` was
     // declared: `bash` then took `is_background`.
@@ -1564,6 +1599,8 @@ fn tools_of(
                 .find(|tool| tool.name == *name)
             {
                 Ok(tool)
+            } else if let Some(tool) = theirs.iter().find(|tool| tool.name == *name) {
+                Ok(tool.clone())
             } else if let Some(tool) = crate::capture::tools::contract_of(capture_contract)
                 .ok()
                 .map(|contract| crate::capture::tools::definitions(&contract))
@@ -1612,6 +1649,7 @@ fn earlier_bash(tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
 }
 
 impl<'a> Walk<'a> {
+    #[allow(clippy::too_many_lines)]
     fn over(lines: &'a [log::Line], substrate: String, engine: Option<Engine>) -> Self {
         let mut outcome = BTreeMap::new();
         let mut trunk_of = BTreeMap::new();
@@ -1676,6 +1714,7 @@ impl<'a> Walk<'a> {
             asked_elsewhere: BTreeMap::new(),
             trunk: Vec::new(),
             head: Vec::new(),
+            mcp_results: None,
             asks: BTreeMap::new(),
             turn_of: BTreeMap::new(),
             not_taken: BTreeSet::new(),
@@ -2013,6 +2052,7 @@ impl<'a> Walk<'a> {
             | Line::Refused { .. }
             | Line::Progress { .. }
             | Line::BackgroundEnded { .. }
+            | Line::McpEnded { .. }
             | Line::TimeoutNear { .. }
             | Line::ForkSkipped { .. }
             | Line::ForkShadowed { .. }
@@ -2456,7 +2496,7 @@ impl<'a> Walk<'a> {
             // function: every later head carries them so.
             let collapsed = usize::try_from(collapsed).unwrap_or(usize::MAX);
             for step in steps.iter_mut().take(collapsed) {
-                step.collapse();
+                step.collapse(self.mcp_results.as_deref());
             }
         }
         // Every change addressed is the log's `unaddressed: []` and the
@@ -3658,13 +3698,13 @@ mod tests {
         assert_eq!(capture_contract_of(Some(&c2)), &C2);
         let names = ["update_record".to_owned()];
         let rebuilt =
-            tools_of(&names, None, capture_contract_of(Some(&c2)), None).expect("declared");
+            tools_of(&names, None, capture_contract_of(Some(&c2)), None, &[]).expect("declared");
         let sent = crate::capture::tools::definitions(
             &crate::capture::tools::contract_of(&C2).expect("c2"),
         );
         assert_eq!(rebuilt[0], sent[0]);
         assert_ne!(
-            tools_of(&names, None, &C1, None).expect("declared")[0],
+            tools_of(&names, None, &C1, None, &[]).expect("declared")[0],
             sent[0],
             "c1's and c2's update_record differ"
         );
@@ -3741,6 +3781,8 @@ mod tests {
             cwd: None,
             resumed_from: None,
             worktree_start_sha256: None,
+            mcp_servers: None,
+            mcp_results: None,
         }
     }
 
