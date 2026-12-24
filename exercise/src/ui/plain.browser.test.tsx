@@ -498,6 +498,21 @@ test('/pin keeps a fact for the model, and the box says so until the person writ
   await expect.poll(says).toBe('');
 });
 
+test('a / and Enter alone change nothing, and a /refill that comes too early is told what to do first', async () => {
+  const sent: Command[] = [];
+  const dispatch = async (command: Command) => (sent.push(command), { ok: false as const, refused: 'nothing-to-meditate' as const });
+  await session(new Day().log, { composer: { phases: PHASES, tangents: true, slashCommands: async () => ({ commands: [], left_out: [] }), dispatch } });
+  await userEvent.keyboard('/');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(3);
+  await userEvent.keyboard('{Enter}');
+  await expect.element(field()).toHaveValue('/pin ');
+  expect(sent).toEqual([]);
+  await userEvent.clear(field());
+  await userEvent.keyboard('/refill{Enter}');
+  await expect.poll(says).toBe('The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.');
+  expect(sent).toEqual([{ kind: 'meditation' }]);
+});
+
 test('a message that the model never read is in the box again, and the box says why until it goes', async () => {
   const sent = await box('turn');
   await userEvent.keyboard('Use pnpm.{Enter}');

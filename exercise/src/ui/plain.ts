@@ -666,6 +666,9 @@ export interface Next {
 
 const GO_ON: Next = { label: 'Go on', title: 'Sends “Go on.” to the model', command: { kind: 'ask', text: 'Go on.' } };
 
+/** Why the context cannot be rebuilt yet, where the person asks for that. */
+export const NO_NOTES = 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.';
+
 /** The way that leaves the earlier session behind, where the server keeps refusing (#1223). */
 export const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
 

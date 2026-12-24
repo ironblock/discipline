@@ -292,17 +292,18 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   says so when files may be missing from it: while a large project is read for
   the first time, and when it was too large to read whole. A replay lists
   nothing, and neither does a session with no project folder.
-- **`/` in an empty box lists commands.** Three are built in. `/refill` rebuilds
-  the context, as the refill button of the details does. `/pin` and a fact
+- **`/` in an empty box lists commands.** Three are built in. `/pin` and a fact
   pins the fact, as the field of working memory does, and also while a turn
-  runs. `/undo` takes the last turn back. The others are the person's own. They are the Markdown files that
-  OpenCode 2 reads: those under `commands/` or `command/` in the project's
-  `.opencode`, and in `~/.config/opencode` or the folder that
-  `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
-  person sends it with Enter as any message, so they see what goes to the
-  model. The words typed after a command's name stand where its text says
-  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
-  left out has a line under the list that says why.
+  runs. `/undo` takes the last turn back. `/refill` rebuilds the context, as
+  the refill button of the details does. The others are the person's own, and
+  stand before these. They are the Markdown files that OpenCode 2 reads: those
+  under `commands/` or `command/` in the project's `.opencode`, and in
+  `~/.config/opencode` or the folder that `OPENCODE_CONFIG_DIR` names. Enter
+  puts a command's text in the box, and the person sends it with Enter as any
+  message, so they see what goes to the model. The words typed after a
+  command's name stand where its text says `$ARGUMENTS`, or `$1` to `$9`, and
+  otherwise after the text. A file that is left out has a line under the list
+  that says why.
   - **A project's command was written by whoever wrote the project.** It is
     only text, and a person sees it before they send it. The box grows with
     its text, up to a part of the window, and says when it holds more than it

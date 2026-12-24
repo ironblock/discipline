@@ -13,7 +13,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -817,7 +817,7 @@ export function WhatNext({ next, act, onPutBack, undo }: { readonly next: Next; 
     setWhy(undefined);
     const ack = await act(command);
     if (ack.ok) return;
-    setWhy(ack.refused === 'nothing-to-meditate' ? 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.' : asSentence(refusalOf(ack.refused).label));
+    setWhy(ack.refused === 'nothing-to-meditate' ? NO_NOTES : asSentence(refusalOf(ack.refused).label));
   };
   return (
     <p className="ex-next">

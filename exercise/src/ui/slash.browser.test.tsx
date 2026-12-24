@@ -53,7 +53,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill makes room: the model goes on from notes on the older messages', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it', '/refill makes room: the model goes on from notes on the older messages']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);
