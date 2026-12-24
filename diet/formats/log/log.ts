@@ -849,6 +849,7 @@ export type MeditationLine = {
   newest_turn_tokens?: number;
   refilled_anyway?: boolean;
   empty?: boolean;
+  earlier_left_out?: boolean;
   trunk_sha256?: string;
   object_sha256?: string;
   restored_files?: string[];

@@ -40,6 +40,7 @@ import takenBack from '../../../diet/formats/log/fixtures/valid/a-turn-that-was-
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
+import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-its-notes-alone.jsonl?raw';
 import leftOut from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-without-the-end-of-the-one-before.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
@@ -1849,6 +1850,35 @@ export const ServedEarlierEndRefused: Story = {
     const named = () => canvasElement.querySelector<HTMLElement>('.ex-composer__unshown li')!;
     await waitFor(async () => expect(named()).toHaveTextContent('A picture is missing here, because its file is gone. Attach it again if the model needs it.'));
     await expect(contrast(named())).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** `?drive`: the server keeps refusing, and it may be something further back in the earlier session. The turn's end says so
+ * and names the way on (#1223), and the rebuild that takes it says what the model was left. */
+export const ServedEarlierRefusedFurtherBack: Story = {
+  name: '?drive: a turn says that the server keeps refusing something from the earlier session, and what leads on',
+  args: { drive: true, web: posting(commandedTo(14, fromNotes)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-turnend')).toHaveLength(2), { timeout: 5_000 });
+    const notes = [...canvasElement.querySelectorAll<HTMLElement>('.ex-turnend__earlier')];
+    await expect(notes.map((note) => note.textContent)).toEqual([expect.stringMatching(/^The server keeps refusing\. .* \/refill lets the model go on from its 2 notes alone/)]);
+    await expect(contrast(notes[0]!)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** `?drive`: that rebuild. */
+export const ServedFromItsNotesAlone: Story = {
+  name: '?drive: a refill that left the model its notes alone',
+  args: { drive: true, web: posting(commandedTo(22, fromNotes)) },
+  play: async ({ canvasElement }) => {
+    const alone = await waitFor(() => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-meditation__alone');
+      if (!found) throw new Error('the refill does not say it');
+      return found;
+    }, { timeout: 5_000 });
+    await expect(alone.textContent).toBe('the notes alone');
+    await expect(contrast(alone)).toBeGreaterThanOrEqual(4.5);
+    await expect(canvasElement.querySelector('.ex-turnend__earlier')).toBeNull();
   },
 };
 

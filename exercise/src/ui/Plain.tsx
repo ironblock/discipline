@@ -13,7 +13,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -330,10 +330,14 @@ function Thought({ text, live }: { readonly text: string; readonly live: boolean
   );
 }
 
-/** A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost with it. */
+/**
+ * A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost
+ * with it, or that the server may refuse something further back there: with the notes that would be left.
+ */
 function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: AssistantNode | undefined }) {
   const said = node.capped || above?.failure !== undefined;
-  if (said && node.earlierOutputs === undefined) return null;
+  const { earlierOutputs, refusesEarlier } = node;
+  if (said && earlierOutputs === undefined && refusesEarlier === undefined) return null;
   return (
     <div id={node.id} data-id={node.id}>
       {said ? null : (
@@ -341,12 +345,42 @@ function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readon
           {endedBecause(node)}
         </p>
       )}
-      {node.earlierOutputs === undefined ? null : (
+      {earlierOutputs === undefined ? null : (
         <p className="ex-mark" data-lost="" role="note">
-          {earlierGone(node.earlierOutputs)}
+          {earlierGone(earlierOutputs)}
         </p>
       )}
+      {refusesEarlier === undefined ? null : (
+        <>
+          <p className="ex-mark" role="note">
+            {keepsRefusing(refusesEarlier)}
+          </p>
+          {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} alone={refusesEarlier.alone} /> : null}
+        </>
+      )}
     </div>
+  );
+}
+
+/** The NOTES that the model would go on from, or that it has ALONE by now, in one line that opens. */
+function Notes({ notes, alone }: { readonly notes: readonly string[]; readonly alone: true | undefined }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Arrow />
+        <span>
+          {notes.length === 1 ? 'The note' : `The ${notes.length} notes`} that the model {alone ? 'has' : 'would go on from'}
+        </span>
+      </button>
+      {open ? (
+        <div className="ex-under">
+          {notes.map((note, i) => (
+            <pre key={i}>{note}</pre>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -703,24 +737,29 @@ function Undo({ onUndo }: { readonly onUndo: () => Promise<void> }) {
   );
 }
 
-/** After a turn that ended short: what a person is likely to do next, as a button. */
+/** After a turn that ended short: what a person is likely to do next, as buttons. */
 export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack }) {
-  const { ask } = next;
+  const { ask, also } = next;
   const [why, setWhy] = useState<string>();
-  const takes = async () => {
+  const takes = async (command: Command) => {
     setWhy(undefined);
-    const ack = await act(next.command);
+    const ack = await act(command);
     if (ack.ok) return;
     setWhy(ack.refused === 'nothing-to-meditate' ? 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.' : asSentence(refusalOf(ack.refused).label));
   };
   return (
     <p className="ex-next">
-      <button type="button" className="ex-push" title={next.title} {...press(() => void takes())}>
+      <button type="button" className="ex-push" title={next.title} {...press(() => void takes(next.command))}>
         {next.label}
       </button>
       {ask ? (
         <button type="button" className="ex-push" title="Puts your message back in the box" {...press(() => onPutBack(ask))}>
           Change it first
+        </button>
+      ) : null}
+      {also ? (
+        <button type="button" className="ex-push" title={also.title} {...press(() => void takes(also.command))}>
+          {also.label}
         </button>
       ) : null}
       {why !== undefined ? <span role="alert">{why}</span> : null}

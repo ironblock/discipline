@@ -515,6 +515,83 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect([ends(carried), carried.returned]).toEqual([[[1, 2]], []]);
   });
 
+  it('says that the server may refuse something further back in the earlier session, as long as that can be so (v58, #1223)', () => {
+    const settled = (log: readonly LogLine[]) => fold(log).eras.flatMap((era) => era.nodes.flatMap((n) => (n.kind === 'settled' ? [n.refusesEarlier && (n.refusesEarlier.notes?.length ?? 'some')] : [])));
+    /** LOG, and turns TURNS of it that its server ends with STATUS, for REASON. */
+    const refusing = (log: readonly LogLine[], turns: readonly number[], status = 403, reason = 'server'): readonly LogLine[] =>
+      turns.reduce<readonly LogLine[]>((so, turn) => {
+        const [seq, t] = [so.length, so.at(-1)!.t];
+        const lines = [
+          { kind: 'ask', turn, text: 'Once more.' },
+          { kind: 'settlement', from: 'awaiting', to: 'turn' },
+          { kind: 'request', lane: 'trunk', turn },
+          { kind: 'request.failed', request: seq + 2, reason, status, message: 'No.', partial: '' },
+          { kind: 'turn.settled', turn, reason: 'failed' },
+          { kind: 'settlement', from: 'turn', to: 'awaiting' },
+        ];
+        return [...so, ...lines.map((line, i) => ({ seq: seq + i, t, ...line }) as unknown as LogLine)];
+      }, log);
+    const log = logOf('a-session-that-goes-on-from-its-notes-alone.jsonl');
+    const before = log.filter((line) => line.seq < 15);
+    expect(settled(before.slice(0, 9))).toEqual([undefined]);
+    expect(settled(before)).toEqual([undefined, 2]);
+    const [, last] = fold(before).eras[0]!.nodes.filter((n) => n.kind === 'settled');
+    expect(last).toMatchObject({ turn: 3, refusesEarlier: { notes: ['The port is 5182.', 'found = the parser drops a trailing comma\nsee = none\nthen = none'] } });
+    // It is said once, at the last such turn, and a busy server says nothing of it.
+    expect(settled(refusing(before, [4]))).toEqual([undefined, undefined, 2]);
+    expect(settled(refusing(before, [4], 503))).toEqual([undefined, 2, undefined]);
+    expect(settled(refusing(before.slice(0, 9), [3], 503))).toEqual([undefined, undefined]);
+    // One that was too long may go once the context is rebuilt. Where it does not, it counts.
+    const long = (log: readonly LogLine[], turns: readonly number[]) => refusing(log, turns, 400, 'context_overflow');
+    const once = before.slice(0, 9);
+    expect(settled(long(once, [3, 4]))).toEqual([undefined, undefined, undefined]);
+    expect(settled(refusing(long(once, [3]), [4]))).toEqual([undefined, undefined, 2]);
+    const made = { ...log[15]!, seq: 9, at_turn: 2, earlier_left_out: undefined } as unknown as LogLine;
+    expect(settled(long([...once, made], [3]))).toEqual([undefined, 2]);
+    // A note that was taken out is none that the model would go on from.
+    const retired = { seq: 15, t: 75, kind: 'patch', op: 'retire', lane: 'operator', entry: { id: 'user-pin-9', text: 'The port is 5182.', authority: 'operator' } };
+    expect(settled([...before, retired as unknown as LogLine])).toEqual([undefined, 1]);
+    // The server has answered something here, or had begun to: then it is not the earlier session that it refuses.
+    for (const [ends, reason] of [
+      [{ kind: 'response', to_request: 17, text: 'Yes.', finish_reason: 'stop' }, 'final'],
+      [{ kind: 'cancelled', request: 17, partial: 'Ye' }, 'cancelled'],
+    ] as const) {
+      const lines = [{ kind: 'ask', turn: 4, text: 'And?' }, { kind: 'settlement', from: 'awaiting', to: 'turn' }, { kind: 'request', lane: 'trunk', turn: 4 }, ends, { kind: 'turn.settled', turn: 4, reason }, { kind: 'settlement', from: 'turn', to: 'awaiting' }];
+      const heard = [...before, ...lines.map((line, i) => ({ seq: 15 + i, t: 75, ...line }) as unknown as LogLine)];
+      expect(settled(refusing(heard, [5, 6]))).toEqual([undefined, undefined, undefined, undefined]);
+    }
+    // The rebuild that the person asks for leaves the model its notes alone, and an answer shows that it was something else.
+    const rebuilt = fold(log);
+    expect([rebuilt.eras[1]?.meditation?.notesAlone, [...rebuilt.unknown.keys()]]).toEqual([true, []]);
+    expect([fold(before), rebuilt].map((session) => session.goesOnFrom?.notesAlone)).toEqual([undefined, true]);
+    expect(settled(log)).toEqual([undefined, undefined]);
+    expect(settled(refusing(log, [5, 6]))).toEqual([undefined, undefined, undefined, undefined]);
+    // Once it is made, nothing is said until the server refuses after it too: then it may be a note.
+    expect(settled(log.slice(0, 16))).toEqual([undefined, undefined]);
+    const alone = fold(refusing(log.slice(0, 16), [4])).eras.at(-1)!.nodes.find((n) => n.kind === 'settled');
+    expect(alone).toMatchObject({ turn: 4, refusesEarlier: { notes: [expect.any(String), expect.any(String)], alone: true } });
+    expect(last).not.toHaveProperty('refusesEarlier.alone');
+    // Nobody asks for a rebuild in a session that is over.
+    expect(fold(before, { over: true }).eras[0]!.nodes.flatMap((n) => (n.kind === 'settled' ? [n.refusesEarlier] : []))).toEqual([undefined, undefined]);
+    expect(settled([...before, { seq: 15, t: 75, kind: 'settlement', from: 'awaiting', to: 'ended' }])).toEqual([undefined, undefined]);
+    // The end of the earlier session goes first. One that was stopped in its first turn left nothing, unless it had begun
+    // with a refill, and a session of its own has none.
+    const left = logOf('a-session-that-goes-on-without-the-end-of-the-one-before.jsonl').filter((line) => line.seq < 14);
+    expect(settled(left)).toEqual([undefined, undefined]);
+    expect(settled(refusing(left, [4]))).toEqual([undefined, undefined, 0]);
+    const begun = before[0] as LogLine & { readonly resumed_from: object };
+    const from = (resumed_from: object | undefined) => settled([{ ...begun, resumed_from } as LogLine, ...before.slice(1)]);
+    for (const nothing of [{ ...begun.resumed_from, turns: 0 }, undefined]) expect(from(nothing)).toEqual([undefined, undefined]);
+    expect(from({ ...begun.resumed_from, turns: 0, refilled: true })).toEqual([undefined, 2]);
+    // A cut turn that went on here stands with its steps, until the notes go alone. A carried session's log does not tell its
+    // notes.
+    const [start] = logOf('a-carried-session-that-gives-words-back.jsonl');
+    const cut = refusing([start!], [1, 2, 3]).map((line) => (line.seq === 1 ? ({ ...line, resumed_meditation_seq: 9, resumed_turn_steps_kept: 1, resumed_steps_sha256: 'a'.repeat(64) } as unknown as LogLine) : line));
+    const asked = (log: readonly LogLine[]) => fold(log).eras[0]!.nodes.flatMap((n) => (n.kind === 'user' ? [n.outOfContext] : []));
+    expect([asked(cut), settled(cut)]).toEqual([[undefined, 'failed', 'failed'], [undefined, undefined, 'some']]);
+    expect(asked([...cut, { ...log[15]!, seq: cut.length } as LogLine])).toEqual(['failed', 'failed', 'failed']);
+  });
+
   it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
     const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
     expect([...session.unknown.keys()]).toEqual([]);

@@ -2470,6 +2470,7 @@ impl<'a> Walk<'a> {
             unaddressed,
             phase_document,
             turn_steps,
+            earlier_left_out,
             ..
         } = &line.event
         else {
@@ -2529,10 +2530,13 @@ impl<'a> Walk<'a> {
         );
         // The tail the session kept after the refill (#552), cut from the
         // rebuilt trunk by the same function.
-        let turns = self
+        let mut turns = self
             .trunk
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
+        if *earlier_left_out == Some(true) {
+            turns = &[];
+        }
         // Before log v56 it kept whole turns alone. From v58 on it does not
         // count an answer in the session before.
         let before = |taken: &u64| *taken == 0 && self.version >= log::BESIDE_A_CARRY;
@@ -4143,6 +4147,7 @@ mod tests {
             phase_document: None,
             newest_turn_tokens: None,
             refilled_anyway: None,
+            earlier_left_out: None,
             empty: None,
             carry: None,
             summary_tokens: None,
@@ -4206,6 +4211,7 @@ mod tests {
             phase_document: None,
             newest_turn_tokens: None,
             refilled_anyway: None,
+            earlier_left_out: None,
             empty: None,
             carry: None,
             summary_tokens: None,

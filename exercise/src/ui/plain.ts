@@ -353,6 +353,7 @@ export function leftAsItIs({ left, leftMore, commit, allStay }: Pick<UndoneNode,
 export function roomMade(session: Pick<Session, 'eras' | 'goesOnFrom'>, era: number): string {
   const made = session.eras[era]?.meditation;
   const moved = made?.phase && made.phase.from !== made.phase.to ? `The model moved on to ${made.phase.to}. ` : '';
+  if (made?.notesAlone) return `${moved}The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.`;
   if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all of this conversation.`;
   // The notes are what working memory holds, or a summary that the model wrote. There may be neither.
   return made?.summary || (made?.carried?.entries ?? 0) > 0
@@ -460,6 +461,21 @@ export function earlierGone(outputs: number): string {
   return `The model no longer has the last ${last} of the earlier session, because the server refused ${them}. Your next message goes without ${them}.`;
 }
 
+/**
+ * What is said where the server keeps refusing in a session that goes on from an earlier one, and has answered nothing in it
+ * (#1223): what it may refuse, the way on, and what else it can be. The model has that many NOTES, and a log may not tell how
+ * many. ALONE: it has nothing else of the earlier session any more. Both pages say it in these words.
+ */
+export function keepsRefusing({ notes, alone }: NonNullable<SettledNode['refusesEarlier']>): string {
+  const other = 'If the server’s words above speak of a quota or a key, that is the reason';
+  if (alone) return `The server still refuses. It may refuse your message itself, or one of the notes. You can edit a note in the working memory behind Details, and then type /refill. ${other}.`;
+  const refuses = 'The server keeps refusing. It may refuse your message itself, or something from the earlier session.';
+  const readable = 'You can still read the earlier session.';
+  if (notes?.length === 0) return `${refuses} If it is the earlier session, start a new one, because the model has no notes to go on from. ${readable} ${other}, and a new session does not help.`;
+  const its = notes === undefined ? 'its notes' : notes.length === 1 ? 'its one note' : `its ${notes.length} notes`;
+  return `${refuses} If it is the earlier session, /refill lets the model go on from ${its} alone, without the rest of it. ${readable} ${other}, and /refill does not help.`;
+}
+
 /** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
 export function underAnswer(node: Pick<AssistantNode, 'stop' | 'capped' | 'failure' | 'text' | 'outOfContext'>): { readonly says: string; readonly lost: boolean } | undefined {
   const stopped = node.failure ? undefined : stoppedBecause(node);
@@ -498,9 +514,14 @@ export interface Next {
   readonly command: Command;
   /** The message that it sends once more, where it does: a person may want to change it first. */
   readonly ask?: Folded<UserNode>;
+  /** Another way on, which costs more: it comes last. */
+  readonly also?: Pick<Next, 'label' | 'title' | 'command'>;
 }
 
 const GO_ON: Next = { label: 'Go on', title: 'Sends “Go on.” to the model', command: { kind: 'ask', text: 'Go on.' } };
+
+/** The way that leaves the earlier session behind, where the server keeps refusing (#1223). */
+const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
 
 /** The next step after a turn that ended short, while it is the person's turn. None where nothing is wrong, or nothing helps. */
 export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefined {
@@ -511,6 +532,11 @@ export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefin
   const own = nodes.filter((node) => 'turn' in node && node.turn === ask.turn);
   const last = own.findLast((node): node is Folded<AssistantNode> => node.kind === 'assistant');
   const settled = own.findLast((node): node is Folded<SettledNode> => node.kind === 'settled');
+  const files = ask.files?.map((file) => file.sha256) ?? [];
+  const again: Next = { label: 'Ask again', title: 'Sends your last message once more', command: { kind: 'ask', text: ask.text, ...(files.length > 0 ? { files } : {}) }, ask };
+  // From the turn on that says so, a rebuild carries the notes alone. But the server may refuse the message itself, or take it now.
+  const offered = nodes.some((node) => node.kind === 'settled' && node.refusesEarlier && !node.refusesEarlier.alone && node.refusesEarlier.notes?.length !== 0);
+  if (offered) return { ...(ask.outOfContext === undefined ? GO_ON : again), also: FROM_THE_NOTES };
   if (last?.failure?.reason === 'context_overflow' && !session.eras.slice(session.eras.findIndex((era) => era.nodes.includes(last)) + 1).some((era) => era.meditation))
     return { label: 'Make room', title: 'The model goes on from notes on the older messages. Then ask again', command: { kind: 'meditation' } };
   // A turn that ended by itself has no mark at its end. An answer may be cut off where one has none.
@@ -518,7 +544,5 @@ export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefin
   if (settled?.reason === 'api_cap' || settled?.reason === 'stopped' || last?.failure?.reason === 'refusal' || ask.outOfContext === 'rolled-back') return undefined;
   // Where the model has the message, it has the steps that it took on it too, and goes on. Where it does not, whatever the
   // turn ended with, there is nothing to go on from: the message goes again as it was.
-  if (ask.outOfContext === undefined) return GO_ON;
-  const files = ask.files?.map((file) => file.sha256) ?? [];
-  return { label: 'Ask again', title: 'Sends your last message once more', command: { kind: 'ask', text: ask.text, ...(files.length > 0 ? { files } : {}) }, ask };
+  return ask.outOfContext === undefined ? GO_ON : again;
 }

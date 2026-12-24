@@ -507,11 +507,11 @@ fn taken_back_last(lines: &[log::Line]) -> BTreeMap<u64, Said> {
     for line in log::holding(&lines[..at]).iter() {
         match &line.event {
             Event::Ask { text, files, .. } if line.seq == *from => {
-                back.insert(line.seq, as_named(text, files.as_ref()));
+                back.insert(line.seq, as_logged(text, files.as_ref()));
             }
             // It may have been sent before the turn that it joined began.
             Event::Steer { text, files, .. } => {
-                held.insert(line.seq, as_named(text, files.as_ref()));
+                held.insert(line.seq, as_logged(text, files.as_ref()));
             }
             Event::Steered { steer, .. } if line.seq > *from => {
                 back.extend(held.remove(steer).map(|said| (*steer, said)));
@@ -709,8 +709,8 @@ fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
 /// at hand has them itself, as the model was sent them.
 type Said = (String, Vec<(log::RecordedFile, Option<Vec<u8>>)>);
 
-/// What a line names: its `text`, and the `files` that were attached to it.
-fn as_named(text: &str, files: Option<&Vec<log::RecordedFile>>) -> Said {
+/// `text` with the `files` that its line names.
+fn as_logged(text: &str, files: Option<&Vec<log::RecordedFile>>) -> Said {
     let files = files.into_iter().flatten().cloned();
     let files = files.map(|file| (file, None)).collect();
     (text.to_owned(), files)
@@ -789,7 +789,7 @@ impl Words {
         match &line.event {
             Event::SessionStart { version, .. } => self.kept_whole = *version < 56,
             Event::AskReturned { text, files } => {
-                self.given_back.push(as_named(text, files.as_ref()));
+                self.given_back.push(as_logged(text, files.as_ref()));
             }
             Event::EarlierLeftOut {
                 said: Some(said),
@@ -804,7 +804,7 @@ impl Words {
                 }
                 // The line does not say which of them had which file.
                 let mut files = files.as_ref();
-                let said = said.iter().map(|text| as_named(text, files.take()));
+                let said = said.iter().map(|text| as_logged(text, files.take()));
                 self.given_back.extend(said);
             }
             Event::Ask {
@@ -832,7 +832,7 @@ impl Words {
                 let rode = rode.filter(|message| message.role == crate::client::shape::Role::User);
                 if gone == Some(*turn) {
                     let at = steer.unwrap_or(line.seq);
-                    self.unsaid.insert(at, as_named(text, files.as_ref()));
+                    self.unsaid.insert(at, as_logged(text, files.as_ref()));
                     self.rode = rode.map(|message| as_sent(&message)).collect();
                     return;
                 }
@@ -849,7 +849,7 @@ impl Words {
             }
             Event::Steer { text, files, .. } => {
                 self.said_since();
-                self.held.insert(line.seq, as_named(text, files.as_ref()));
+                self.held.insert(line.seq, as_logged(text, files.as_ref()));
             }
             Event::Steered { turn, steer } => {
                 if let Some(said) = self.held.remove(steer) {
@@ -883,6 +883,10 @@ impl Words {
             Event::TurnSettled { .. } => self.settled(),
             // They had said the turn's own words since, which are in the box now.
             Event::TurnUndone { .. } => self.said_since(),
+            Event::Meditation {
+                earlier_left_out: Some(true),
+                ..
+            } => self.said.clear(),
             Event::TangentOpen { at_turn, .. } => self.opened = Some((*at_turn, line.seq)),
             Event::TangentClose { .. } => self.closed(),
             _ => {}

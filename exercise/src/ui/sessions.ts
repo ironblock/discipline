@@ -37,11 +37,11 @@ export function factsOf(session: KeptSession, now: number): readonly string[] {
 const count = (turns: number) => (turns === 1 ? '1 turn' : `${turns} turns`);
 
 /** What a session says that goes on from the one FROM: where it began, what the model has of it, and what this page shows. */
-export function goesOnFrom({ opened, turns }: NonNullable<Session['goesOnFrom']>, now: number): string {
+export function goesOnFrom({ opened, turns, notesAlone }: NonNullable<Session['goesOnFrom']>, now: number): string {
   const began = `This session goes on from an earlier one, which began ${when(opened, now)}`;
   // One that was stopped in its first turn left nothing with the model.
   if (turns === 0) return `${began}. This page shows what came after it.`;
-  return `${began} and had ${count(turns)}. The model has what was said there. This page shows what came after it.`;
+  return `${began} and had ${count(turns)}. The model has ${notesAlone ? 'its notes of that' : 'what was said there'}. This page shows what came after it.`;
 }
 
 /** Whether every word in FIND stands somewhere in what the list says of SESSION. */

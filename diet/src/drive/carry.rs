@@ -141,7 +141,19 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         let sent = crate::client::shape::messages_json(&trunk);
         crate::digest::sha256_hex(sent.as_bytes())
     });
+    // A refill from working memory alone lists nothing that was said before it.
+    let alone = lines.iter().any(|line| {
+        let left_out = matches!(
+            line.event,
+            Event::Meditation {
+                earlier_left_out: Some(true),
+                ..
+            }
+        );
+        line.seq == seq && left_out
+    });
     let beside = super::resume::Beside {
+        said: if alone { Vec::new() } else { beside.said },
         calls: carried_calls(&lines, seq, (&trunk, &riding)),
         ..beside
     };
