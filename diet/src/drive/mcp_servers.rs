@@ -580,13 +580,17 @@ impl Named {
     }
 
     /// Where its block still has a placeholder, such as `${TOKEN}` or
-    /// `${input:token}`: `env.NAME`, `args`, `command` or `cwd`. Nothing fills
-    /// one in here, so the server is started with it as it stands.
+    /// `${input:token}`, or a text that is `<TOKEN>` and nothing else:
+    /// `env.NAME`, `args`, `command` or `cwd`. Nothing fills one in here, so the
+    /// server is started with it as it stands.
     #[must_use]
     pub fn unfilled(&self) -> Vec<String> {
         let holds = |text: &String| {
             let mut after = text.split("${").skip(1);
+            let inside = text.trim().strip_prefix('<');
+            let inside = inside.and_then(|inside| inside.strip_suffix('>'));
             after.any(|after| after.find('}').is_some_and(|end| end > 0))
+                || inside.is_some_and(|name| !name.is_empty() && !name.contains(['<', '>']))
         };
         let environment = self.environment.iter().filter(|(_, value)| holds(value));
         let elsewhere = [
@@ -1735,13 +1739,16 @@ mod tests {
         let servers = block(&json!({
             "docker": {"command": "docker", "args": ["run", "-e", "TOKEN", "--x=${input:x}", "${Y}"],
                 "env": {"TOKEN": "${input:token}", "LEVEL": "info", "HOME_OF": "~/${USER}/x"}},
+            "github": {"command": "gh", "args": ["--key", " <A KEY> "], "env": {"PAT": "<YOUR_TOKEN>"}},
             "local": {"command": "${ROOT}/notes", "cwd": "${workspaceFolder}"},
-            "notes": {"command": "notes", "args": ["$HOME", "${}", "{TOKEN}", "$ {X}"]},
+            "notes": {"command": "notes", "args": ["$HOME", "${}", "{TOKEN}", "$ {X}", "<>",
+                "<b>bold</b>", "a <TOKEN>", "YOUR_TOKEN"]},
         }));
         let places: Vec<Vec<String>> = servers.iter().map(Named::unfilled).collect();
         assert_eq!(places[0], ["env.HOME_OF", "env.TOKEN", "args"]);
-        assert_eq!(places[1], ["command", "cwd"]);
-        assert!(places[2].is_empty(), "{places:?}");
+        assert_eq!(places[1], ["env.PAT", "args"]);
+        assert_eq!(places[2], ["command", "cwd"]);
+        assert!(places[3].is_empty(), "{places:?}");
         let folder = Path::new("/");
         for (program, says) in [
             (
