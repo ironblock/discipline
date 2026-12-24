@@ -1042,6 +1042,9 @@ pub struct Ride {
     /// Whether the server answered the request that carried it, so that it had
     /// taken it all ([`super::refused`]).
     pub answered: bool,
+    /// What the operator said that joined the turn after the refill, by its
+    /// `steer` lines, in order: the last of the messages.
+    pub joined: Vec<u64>,
 }
 
 /// What rode after the trunk the meditation at `seq` refilled, when it cut
@@ -1130,8 +1133,12 @@ pub fn riding(
                 Line::Steer { .. } | Line::Steered { .. } | Line::Notice { .. }
             )
     };
+    let mut since = Vec::new();
     for i in (at + 1..sent_at.unwrap_or(at + 1)).filter(|i| joins(*i)) {
         walk.line(&lines[i])?;
+        if let Line::Steered { steer, .. } = lines[i].event {
+            since.push(steer);
+        }
     }
     let (messages, _) = walk.request_messages(turn);
     let at_trunk = walk.trunk.clone();
@@ -1196,6 +1203,7 @@ pub fn riding(
             prompt: None,
             steps,
             answered: false,
+            joined: since,
         }));
     };
     let answered = walk.outcome.get(&request).is_some_and(|outcome| {
@@ -1220,6 +1228,7 @@ pub fn riding(
             prompt,
             steps,
             answered,
+            joined: since,
         }));
     }
     let contradicted = |request: u64| {
@@ -1260,6 +1269,7 @@ pub fn riding(
         prompt,
         steps,
         answered,
+        joined: since,
     }))
 }
 

@@ -72,8 +72,8 @@ export class Day {
   }
 
   /** What the person says while the turn runs. READ: the model has read it since. */
-  adds(text: string, read = false): this {
-    const steer = this.put({ kind: 'steer', turn: this.#turn, text });
+  adds(text: string, read = false, more: Loose = {}): this {
+    const steer = this.put({ kind: 'steer', turn: this.#turn, text, ...more });
     if (read) this.put({ kind: 'steered', turn: this.#turn, steer });
     return this;
   }

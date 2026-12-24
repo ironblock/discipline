@@ -1,4 +1,5 @@
-//! A call's arguments as they go back to a server: always a JSON object.
+//! A call's arguments as they go back to a server: always a JSON object. And
+//! its name ([`a_name`]).
 //!
 //! The output cap may end an answer in the middle of a call, and a model may
 //! write arguments that are no JSON at all. The log and the conversation keep
@@ -21,6 +22,24 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::str::Chars;
+
+/// The longest name of a tool that `OpenAI` and Anthropic take.
+const LONGEST_NAME: usize = 64;
+
+/// `written`, the name of a call, as every server takes it back: with `_` in
+/// the place of each character but a letter, a digit, `_` and `-`, and no
+/// longer than [`LONGEST_NAME`]. A model may call a tool that is not there,
+/// such as `functions.bash`. The call stays in the conversation, and a server
+/// that holds a name to those rules would refuse every later request.
+#[must_use]
+pub fn a_name(written: &str) -> Cow<'_, str> {
+    let taken = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if written.len() <= LONGEST_NAME && written.chars().all(taken) {
+        return Cow::Borrowed(written);
+    }
+    let mended = written.chars().map(|c| if taken(c) { c } else { '_' });
+    Cow::Owned(mended.take(LONGEST_NAME).collect())
+}
 
 /// `written`, where it is a JSON object: byte for byte, so that no
 /// conversation that a server could read changes. Else as much of it as can be
@@ -134,14 +153,14 @@ mod tests {
     use super::super::{anthropic, compatible, wire};
     use super::*;
 
-    /// Each kind of server is sent the object, in the head and in the last
-    /// message alike.
+    /// Each kind of server is sent the object, and the name that it takes, in
+    /// the head and in the last message alike.
     #[test]
-    fn every_request_carries_the_arguments_as_an_object() {
+    fn every_request_carries_a_call_as_a_strict_server_takes_it() {
         let mut said = Message::new(Role::Assistant, "");
         said.tool_calls = vec![ToolCall {
             id: "call-1".to_owned(),
-            name: "write".to_owned(),
+            name: "functions.write".to_owned(),
             arguments: r#"{"path":"a.txt","content":"half"#.to_owned(),
         }];
         let limit = std::time::Duration::from_secs(1);
@@ -169,8 +188,10 @@ mod tests {
             wire::compatible_body(&shape, (compatible::Takes::default(), None)),
         ] {
             for message in of(&body)["messages"].as_array().expect("messages") {
-                let sent = &message["tool_calls"][0]["function"]["arguments"];
-                assert_eq!(of(sent.as_str().expect("a text")), read, "{body}");
+                let sent = &message["tool_calls"][0]["function"];
+                let arguments = sent["arguments"].as_str().expect("a text");
+                assert_eq!(of(arguments), read, "{body}");
+                assert_eq!(sent["name"], "functions_write", "{body}");
             }
         }
         let body = anthropic::body(&shape, &anthropic::Options::default()).expect("a body");
@@ -179,6 +200,33 @@ mod tests {
             .expect("blocks")
         {
             assert_eq!(block["input"], read, "{body}");
+            assert_eq!(block["name"], "functions_write", "{body}");
+        }
+    }
+
+    /// A name that every server takes goes back byte for byte. In any other,
+    /// `_` stands in the place of each character that is not taken, and it ends
+    /// after the longest.
+    #[test]
+    fn a_name_goes_back_as_every_server_takes_it() {
+        let longest = "a".repeat(LONGEST_NAME);
+        for written in [
+            "bash",
+            "mcp__chrome-devtools__take_snapshot",
+            "B2",
+            &longest,
+        ] {
+            assert!(matches!(a_name(written), Cow::Borrowed(same) if same == written));
+        }
+        for (written, sent) in [
+            ("functions.bash", "functions_bash"),
+            ("bash ", "bash_"),
+            ("bash\n{\"command\"", "bash___command_"),
+            ("\u{e9}crire:\u{1f600}", "_crire__"),
+            (&format!("{longest}b"), &longest),
+            (&"\u{e9}".repeat(65), &"_".repeat(LONGEST_NAME)),
+        ] {
+            assert_eq!(a_name(written), sent, "{written}");
         }
     }
 

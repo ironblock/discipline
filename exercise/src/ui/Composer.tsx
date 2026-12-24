@@ -3,14 +3,15 @@ import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, 
 import { flushSync } from 'react-dom';
 
 import { read } from '../drive/files.ts';
+import type { FileSource } from '../drive/files.ts';
 import type { FileRef } from '../drive/log.ts';
 import type { PhaseDocument, PhaseEvidence, Returned, SessionState } from '../session/fold.ts';
 import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
-import { FilesContext } from './Files.tsx';
+import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
-import { asSentence } from './plain.ts';
+import { asSentence, noPicture, picturesGiven } from './plain.ts';
 import type { Undoable } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen, UndoQuestion } from './PlainBox.tsx';
@@ -25,6 +26,7 @@ import { CONFIRM_AFTER_MS, composes, sends } from './typing.ts';
 import { useCompletion } from './useCompletion.ts';
 import { useSlash } from './useSlash.ts';
 import type { Meant } from './useSlash.ts';
+import { within } from './within.ts';
 import './panel.css';
 import './composer.css';
 
@@ -104,6 +106,18 @@ interface Attached {
   readonly url: string;
 }
 
+/** A picture of the box that the page has no bytes of: the drive holds them by its digest. */
+type Named = Pick<Attached, 'sha256' | 'name'>;
+
+/** One that could not be read back: GONE where the drive does not hold it, and why in the page's own terms. */
+interface Unshown extends Named {
+  readonly why: string;
+  readonly gone: boolean;
+}
+
+/** What the box calls one that came back: the log names no file of the person's. */
+const RETURNED = 'returned image';
+
 /** What the input says about the session, so a busy drive never looks like a stuck input. */
 const STATE_LINE: Readonly<Record<SessionState, string>> = {
   connecting: 'connecting…',
@@ -144,6 +158,9 @@ const PLAINLY: Readonly<Record<Meant['does'], (name: string) => string>> = {
   undoes: () => 'Enter takes back your last message, and what the model did after it.',
 };
 
+/** A SENTENCE as the state line behind Details has it, between others. */
+const inLine = (sentence: string) => sentence.charAt(0).toLowerCase() + sentence.slice(1, -1);
+
 /** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
 const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
 
@@ -173,6 +190,38 @@ function storeDraft(draft: string): void {
   } catch {
     // No session storage here: the draft lives as long as the page.
   }
+}
+
+/** Where the pictures of the draft are kept with it. */
+const PICTURES_KEY = 'exercise.composer.pictures';
+
+/** The pictures that a reload left, or none. */
+function storedPictures(): readonly Named[] {
+  try {
+    return JSON.parse(sessionStorage.getItem(PICTURES_KEY) ?? '[]') as readonly Named[];
+  } catch {
+    return [];
+  }
+}
+
+/** Keep PICTURES for the next reload; none is nothing to keep. */
+function storePictures(pictures: readonly Named[]): void {
+  try {
+    if (pictures.length === 0) sessionStorage.removeItem(PICTURES_KEY);
+    else sessionStorage.setItem(PICTURES_KEY, JSON.stringify(pictures.map(({ sha256, name }) => ({ sha256, name }))));
+  } catch {
+    // No session storage here: they live as long as the page, as the draft does.
+  }
+}
+
+/** How long a message waits for the pictures that are read back from the drive. Then the box says that they are missing, and it can go without them. */
+const READ_BACK_WITHIN_MS = 5_000;
+
+/** PICTURE's bytes from SOURCE, or why there are none by then. */
+async function bytesOf(picture: Named, source: FileSource | undefined) {
+  if (!source) return { kind: 'unreadable' } as const;
+  const answer = await within(READ_BACK_WITHIN_MS, new AbortController(), (signal) => read(picture, source, signal)).catch(() => undefined);
+  return answer ?? ({ kind: 'unreachable', why: 'the drive did not answer' } as const);
 }
 
 /** How long an armed cancel waits for its second Esc before it lets go. */
@@ -225,15 +274,36 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   // The pictures of what was sent that way, by its `steer` line: they come back with it.
   const handed = useRef(new Map<number, readonly Attached[]>());
   const [sent, setSent] = useState(0);
-  // A picture that an earlier session gave back: the drive holds it, for the next ask to name.
+  // A picture that came back, or that the box had before the page was loaded again: the drive holds it, for the next ask
+  // to name. The ask waits for it as it does for an upload, but not for good. One that cannot be read back is named in
+  // the box, until something is sent or it is attached again.
   const source = useContext(FilesContext);
-  const shown = async (file: FileRef) => {
-    const picture = source && (await read(file, source));
-    if (picture?.kind !== 'shown') return;
-    const url = URL.createObjectURL(new Blob([picture.bytes as Uint8Array<ArrayBuffer>], { type: file.media_type }));
-    urls.current.add(url);
-    setAttached((now) => (now.some((a) => a.sha256 === file.sha256) ? now : [...now, { sha256: file.sha256, name: 'returned image', url }]));
+  const [reading, setReading] = useState(storedPictures);
+  const [unshown, setUnshown] = useState<readonly Unshown[]>([]);
+  const onTheWay = uploading > 0 || reading.length > 0;
+  const readBack = async (named: readonly Named[]) => {
+    const pictures = named.filter(({ sha256 }, at) => named.findIndex((one) => one.sha256 === sha256) === at);
+    if (pictures.length === 0) return;
+    const other = ({ sha256 }: Named) => pictures.every((picture) => picture.sha256 !== sha256);
+    setReading((now) => [...now.filter(other), ...pictures]);
+    const answers = await Promise.all(pictures.map((picture) => bytesOf(picture, source)));
+    const here: Attached[] = [];
+    const not: Unshown[] = [];
+    for (const [at, { sha256, name }] of pictures.entries()) {
+      const answer = answers[at]!;
+      if (answer.kind === 'shown') {
+        const url = URL.createObjectURL(new Blob([answer.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
+        urls.current.add(url);
+        here.push({ sha256, name, url });
+      } else not.push({ sha256, name, why: said(answer, { sha256 }), gone: answer.kind === 'not-found' });
+    }
+    setReading((now) => now.filter(other));
+    setAttached((now) => [...now, ...here.filter(({ sha256 }) => now.every((a) => a.sha256 !== sha256))]);
+    setUnshown((now) => [...now.filter(other), ...not]);
   };
+  // The draft outlives the page, and so do its pictures.
+  useEffect(() => void readBack(storedPictures()), []);
+  useEffect(() => storePictures([...attached, ...reading, ...unshown]), [attached, reading, unshown]);
   // What came back unsent goes back in the box, ahead of what was typed since. The log says so a line at a time, so one
   // that comes back next goes after those that did just before it, which still head the box.
   const box = useRef(draft);
@@ -256,11 +326,18 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     }
     const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
     if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
-    for (const file of back.flatMap(({ given }) => given?.files ?? [])) void shown(file);
+    // Of the others this page has no picture: an earlier session gave them back, or it was loaded since they were sent.
+    const files = back.flatMap(({ steer, given, files = given?.files ?? [] }) => (handed.current.has(steer) ? [] : files));
+    void readBack(files.map(({ sha256 }) => ({ sha256, name: RETURNED })));
   }, [returned, sent]);
   // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
   const given = returned.flatMap(({ text, given }) => (given ? [text] : []));
   const headed = headedByGiven(draft, given);
+  // A picture of theirs may have come without words.
+  const pictures = attached.filter(({ sha256 }) => returned.some((back) => back.given?.files.some((file) => file.sha256 === sha256))).length;
+  // This session had the file of one that came back, so it is gone. Any other was attached in another session.
+  const cameBack = returned.flatMap(({ given, files = given?.files ?? [] }) => files.map(({ sha256 }) => sha256));
+  const lost = unshown.map(({ sha256, name, why, gone }) => ({ sha256, why, says: noPicture(!gone ? 'unread' : cameBack.includes(sha256) ? 'gone' : 'elsewhere', name === RETURNED ? undefined : name) }));
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -304,7 +381,10 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
         }
         const url = URL.createObjectURL(file);
         urls.current.add(url);
-        setAttached((now) => (now.some((a) => a.sha256 === taken.sha256) ? now : [...now, { sha256: taken.sha256, name: file.name || 'pasted image', url }]));
+        const name = file.name || 'pasted image';
+        setAttached((now) => (now.some((a) => a.sha256 === taken.sha256) ? now : [...now, { sha256: taken.sha256, name, url }]));
+        // It is there for one that is missing, and for no other: two pasted pictures have one name.
+        setUnshown((now) => now.filter((_, at) => at !== now.findIndex((lost) => lost.sha256 === taken.sha256 || lost.name === name)));
         setRefusal(undefined);
       } finally {
         setUploading((n) => n - 1);
@@ -367,7 +447,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
     if (shell) return runInShell();
-    if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
+    if (!dispatch || !(idle || steering) || draft.trim() === '' || onTheWay || sending.current) return;
     // The second half of a double click or a double press, before the text that the first one put here could be read.
     if (slash.justPut(draft, CONFIRM_AFTER_MS)) return;
     if (draft.startsWith('/')) {
@@ -392,6 +472,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     answer(ack);
     if (ack.ok) {
       taken();
+      setUnshown([]);
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
@@ -506,10 +587,14 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     if (!ack.ok) return;
     const before = undid.current;
     const untouched = before !== undefined && box.current === asMessage(before.text);
-    if (untouched) detach(before.files.map((file) => file.sha256));
+    if (untouched) {
+      const pictures = before.files.map(({ sha256 }) => sha256);
+      detach(pictures);
+      setUnshown((now) => now.filter(({ sha256 }) => !pictures.includes(sha256)));
+    }
     const rest = untouched || JUST_UNDO.test(box.current) ? '' : box.current;
     if (rest !== box.current || !inBox(rest, undo.text)) setDraft(asMessage([undo.text, rest].filter((part) => part.trim() !== '').join('\n\n')));
-    for (const file of undo.files) void shown(file);
+    void readBack(undo.files.map(({ sha256 }) => ({ sha256, name: RETURNED })));
     undid.current = undo;
     setNote('The model no longer has this. You can change it and send it.');
     focus.bring();
@@ -532,7 +617,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     undo: () => takeBack(),
     put: (text, files) => {
       if (!inBox(box.current, text)) setDraft(asMessage([text, box.current].filter((part) => part.trim() !== '').join('\n\n')));
-      for (const file of files) void shown(file);
+      void readBack(files.map(({ sha256 }) => ({ sha256, name: RETURNED })));
       focus.bring();
     },
   }));
@@ -657,7 +742,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (command) return PLAINLY[command.does](command.name);
       if (note !== undefined) return note;
       if (headed) return 'The first part is from the earlier session, and the model does not have it.';
-      return allGiven(draft, given) ? 'This is from the earlier session, and the model does not have it.' : undefined;
+      if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
+      return pictures > 0 ? picturesGiven(pictures) : undefined;
     };
     return (
       <form
@@ -701,6 +787,11 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                 ))}
               </ul>
             ) : null}
+            {lost.map(({ sha256, why, says }) => (
+              <p key={sha256} className="ex-mark" data-lost="" title={why}>
+                {says}
+              </p>
+            ))}
             {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
             <textarea
               {...field}
@@ -728,8 +819,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                 type="submit"
                 shape="send"
                 label={shell ? 'Run' : 'Send'}
-                title={shell ? 'Run it in the project folder' : uploading > 0 ? 'The picture is still on its way' : steering ? 'Send: the model gets it after the step that it is on' : 'Send'}
-                disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
+                title={shell ? 'Run it in the project folder' : onTheWay ? 'The picture is still on its way' : steering ? 'Send: the model gets it after the step that it is on' : 'Send'}
+                disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || onTheWay}
               />
             </div>
           </div>
@@ -828,6 +919,15 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
           ))}
         </ul>
       ) : null}
+      {lost.length > 0 ? (
+        <ul className="ex-composer__unshown" aria-label="pictures that did not come back">
+          {lost.map(({ sha256, why, says }) => (
+            <li key={sha256} title={why}>
+              {says}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
       <textarea {...field} className="ex-composer__input" placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''} rows={2} />
       <div className="ex-composer__bar">
@@ -846,6 +946,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                       : list.found.keys
                     : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : copying ? COPYING_LINE : steering ? STEER_LINE : STATE_LINE[state]))}
           {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
+          {pictures > 0 && !headed && !allGiven(draft, given) ? ` · ${inLine(picturesGiven(pictures))}` : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
@@ -943,8 +1044,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
           type="submit"
           className="ex-composer__send"
           hidden={running && !steering && !shell}
-          disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
-          title={shell ? 'it runs in the project folder, under what the model’s own commands run under' : uploading > 0 ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
+          disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || onTheWay}
+          title={shell ? 'it runs in the project folder, under what the model’s own commands run under' : onTheWay ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
         >
           {shell ? 'run' : steering ? (state === 'turn' ? 'send after this step' : 'send next') : scoping ? 'send as scope answer' : 'send'}
         </button>

@@ -533,6 +533,17 @@ describe('HttpTransport: a tool call’s file, by digest (#372)', () => {
     await expect(serving(503).transport.file(sha)).resolves.toEqual({ kind: 'unreachable', why: 'the drive is at its connection limit, or down (503)' });
   });
 
+  it('ends a read that nobody waits for any more, by its signal', async () => {
+    const stop = new AbortController();
+    const web: Web = {
+      EventSource: class extends FakeSource {},
+      fetch: (_, init) => new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new Error('aborted')))),
+    };
+    const read = new HttpTransport('', web).file(sha, stop.signal);
+    stop.abort();
+    await expect(read).resolves.toMatchObject({ kind: 'unreachable' });
+  });
+
   it('never asks for what is not a digest', async () => {
     const { transport, asked } = serving(200, 'x');
     await expect(transport.file('../../etc/passwd')).resolves.toEqual({ kind: 'not-found' });

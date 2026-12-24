@@ -42,7 +42,7 @@ use super::super::resume::{self, Before};
 use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn};
 use super::super::{attach, background, shell, tool_loop};
 use super::{CommandKind, Event, Logged, Refusal, Rejected, Session, Shared, State, line_of};
-use crate::client::shape::RequestShape;
+use crate::client::shape::{Message, RequestShape};
 use crate::client::stream::{Cancel, Streaming};
 use crate::formats::log;
 use crate::object::OPERATOR;
@@ -122,7 +122,7 @@ mark! {
     // What came from the session before, which a refusal can take out (#1214).
     said_before: Vec<(u32, String)>,
     answered_before: Option<bool>,
-    rode: Vec<String>,
+    rode: Vec<Message>,
     resumed_notes: Vec<String>,
     resumed_at: usize,
     // What waits to be told, or to be answered.

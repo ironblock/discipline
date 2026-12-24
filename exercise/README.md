@@ -175,9 +175,14 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     line that says whether the model still has all of the conversation. How
     full the context is stands at the top from three quarters on. While the
     page has no connection, it says why. The box keeps what is typed then, also
-    before the first connection.
-  - **Nothing on it moves by itself.** What is new comes in at the end, and
-    whoever scrolls up stays where they went, on either page. What
+    before the first connection. It keeps its words and its pictures when the
+    page is loaded again. What an earlier session gives back stands in the box
+    with its pictures, and the box says that the model does not have it. Where
+    a picture cannot be there, the box says which one is missing and why: its
+    file is gone, or it was attached in another session.
+  - **Nothing on it moves by itself.** What is new comes in at the end.
+    Whoever scrolls up stays where they went, and what a person opens at the
+    end stays where they pressed it, on either page. What
     the model does now, and for how long, stands in a row over the box, and
     the row keeps its height when it is empty. A call has its line once it
     runs. While the model still writes it, the row says so, with the name of

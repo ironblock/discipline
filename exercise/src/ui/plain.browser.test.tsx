@@ -9,13 +9,16 @@ import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-start
 import messages from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import { App } from '../App.tsx';
+import { sha256 } from '../drive/files.ts';
+import type { FileSource } from '../drive/files.ts';
 import type { EventSourceLike, Web } from '../drive/http.ts';
 import type { LogLine } from '../drive/log.ts';
+import { png } from '../drive/png.ts';
 import { placed } from '../drive/recorded.ts';
 import { REPLAY_ONLY } from '../drive/replay-only.ts';
 import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { nativeShell } from '../drive/shell.ts';
-import type { Ack, Command, Prompt, Refusal } from '../drive/transport.ts';
+import type { Ack, Command, Prompt, Refusal, Uploaded } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import type { Returned, SessionState } from '../session/fold.ts';
 import { PHASE_PROPOSED, PHASE_RULED_CONTINUE } from '../drive/served/phase-proposal.ts';
@@ -73,13 +76,13 @@ async function session(log: readonly LogLine[], more: Partial<SessionViewProps> 
   return sent;
 }
 
-/** The page of a session that goes on as a drive's does: DAY so far, and what each command DOES to it. What it posts, and a way to show what the log says now. */
-async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, { ok: true }>> | void): Promise<{ readonly sent: Command[]; readonly show: () => Promise<unknown> }> {
+/** The page of a session that goes on as a drive's does: DAY so far, what each command DOES to it, and the PICTURES that it takes and holds. What it posts, and a way to show what the log says now. */
+async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, { ok: true }>> | void, pictures?: Album): Promise<{ readonly sent: Command[]; readonly show: () => Promise<unknown> }> {
   const sent: Command[] = [];
   const here = root;
   // What it says once its test has ended is drawn nowhere, and never on the page of the next one.
   const show = async () => {
-    if (root === here) await session(day.log, { composer: { phases: PHASES, tangents: true, dispatch } });
+    if (root === here) await session(day.log, { composer: { phases: PHASES, tangents: true, dispatch, ...(pictures ? { upload: pictures.upload } : {}) }, ...(pictures ? { files: pictures.files } : {}) });
   };
   const dispatch = async (command: Command) => {
     sent.push(command);
@@ -94,15 +97,48 @@ async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, {
 
 /** What a drive does with a message, one that is said meanwhile, and a stop. */
 const asDriven = (day: Day) => (command: Command) => {
-  if (command.kind === 'ask') day.asks(command.text);
+  const files = 'files' in command && command.files ? { files: command.files.map((digest) => ({ ...SCENE_REF, path: `files/${digest}`, sha256: digest })) } : {};
+  if (command.kind === 'ask') day.asks(command.text, files);
   if (command.kind === 'steer') {
-    day.adds(command.text);
+    day.adds(command.text, false, files);
     return { answer: { steer: day.log.at(-1)!.seq } };
   }
   if (command.kind !== 'cancel') return;
   for (const line of day.session().waiting) day.put({ kind: 'steer.returned', steer: line.steer });
   day.ends('cancelled');
 };
+
+/** The pictures that a session's drive holds: the scene, and each that it is sent. */
+interface Album {
+  readonly files: FileSource;
+  readonly upload: (bytes: Uint8Array) => Promise<Uploaded>;
+}
+function album(): Album {
+  const holds = new Map([[SCENE_REF.sha256, SCENE_PNG]]);
+  return {
+    files: async (digest) => (holds.has(digest) ? { kind: 'bytes', bytes: holds.get(digest)! } : { kind: 'not-found' }),
+    upload: async (bytes) => {
+      const digest = await sha256(bytes);
+      holds.set(digest, bytes);
+      return { ok: true, sha256: digest, bytes: bytes.length };
+    },
+  };
+}
+
+/** The page of DAY's session is loaded, again where one was there before: the tab keeps what it kept. */
+function load(day: Day, pictures: Album) {
+  act(() => root?.unmount());
+  root = createRoot(host);
+  return live(day, asDriven(day), pictures);
+}
+
+/** A small picture called NAME, of its own SHADE. */
+const shot = (name: string, shade: number) => new File([png(8, 6, () => [shade, 90, 160]) as Uint8Array<ArrayBuffer>], name, { type: 'image/png' });
+/** The person attaches FILES to what they write. */
+const attach = (...files: readonly File[]) => userEvent.upload(document.querySelector<HTMLInputElement>('.ex-box input[type="file"]')!, [...files]);
+/** What the pictures in the box are called, in their order; and what it says of those that are missing there. */
+const inTheBox = () => [...document.querySelectorAll('.ex-box__files img')].map((picture) => picture.getAttribute('alt'));
+const missing = () => [...document.querySelectorAll('.ex-box .ex-mark[data-lost]')].map((mark) => mark.textContent);
 
 /** The box alone, in STATE, on a drive that refuses what REFUSES says: what it posts. */
 async function box(state: SessionState, { refuses, returned = [] }: { readonly refuses?: (command: Command) => Refusal | undefined; readonly returned?: readonly Returned[] } = {}): Promise<Command[]> {
@@ -415,6 +451,14 @@ test('the box says what Enter does with a command, and why one was not taken', a
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'meditation' });
 });
 
+test('a message that names a picture where there is none stays in the box, and the box says why', async () => {
+  const sent = await box('awaiting', { refuses: () => 'missing' });
+  await userEvent.keyboard('Make it like mock.png.{Enter}');
+  await expect.poll(says).toBe('Not taken: the message names a picture by its path, and there is no such file.');
+  await expect.element(field()).toHaveValue('Make it like mock.png.');
+  expect(sent).toEqual([{ kind: 'ask', text: 'Make it like mock.png.' }]);
+});
+
 test('/pin keeps a fact for the model, and the box says so until the person writes on', async () => {
   const sent = await box('awaiting');
   await userEvent.keyboard('/pin Use pnpm.');
@@ -632,7 +676,8 @@ test('Undo goes from under a turn as the next one begins, and nothing that stand
 test('what the person had said while the turn ran comes back with it, and so does a picture', async () => {
   const files = [SCENE_REF];
   const day = new Day().asks('What is this?', { files }).adds('Be brief.', true).step({ says: 'A scene.' }).ends();
-  const file = async () => ({ kind: 'bytes' as const, bytes: SCENE_PNG });
+  let there = true;
+  const file = async () => (there ? { kind: 'bytes' as const, bytes: SCENE_PNG } : { kind: 'not-found' as const });
   const sent: Command[] = [];
   const dispatch = async (command: Command) => (sent.push(command), command.kind === 'undo' ? (day.undoes(), { ok: true as const }) : { ok: true as const });
   const at = () => session(day.log, { files: file, composer: { phases: PHASES, tangents: true, upload: async () => ({ ok: false, refused: 'not-a-png' }), dispatch } });
@@ -645,14 +690,18 @@ test('what the person had said while the turn ran comes back with it, and so doe
   await userEvent.click(page.getByRole('button', { name: 'Send' }));
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text: 'What is this?\n\nBe brief.', files: [SCENE_REF.sha256] });
   // With the words of a later turn its picture leaves the box too.
-  turnOf(day, 'Something else.').asks('And this?', { files }).step({ says: 'The same.' }).ends();
-  await at();
-  for (const [text, pictures] of [['And this?', 1], ['Something else.', 0]] as const) {
-    await settle(CONFIRM_AFTER_MS);
-    await userEvent.click(undoButton());
-    await expect.element(field()).toHaveValue(text);
-    await expect.poll(() => document.querySelectorAll('.ex-box__files img').length).toBe(pictures);
+  // And so does the mark of one that cannot be read back.
+  for (const lost of [0, 1]) {
+    there = lost === 0;
+    turnOf(day, 'Something else.').asks('And this?', { files }).step({ says: 'The same.' }).ends();
     await at();
+    for (const [text, pictures] of [['And this?', 1], ['Something else.', 0]] as const) {
+      await settle(CONFIRM_AFTER_MS);
+      await userEvent.click(undoButton());
+      await expect.element(field()).toHaveValue(text);
+      await expect.poll(() => [document.querySelectorAll('.ex-box__files img').length, missing().length]).toEqual(lost === 0 ? [pictures, 0] : [0, pictures]);
+      await at();
+    }
   }
 });
 
@@ -680,6 +729,117 @@ test('a file that a command changed opens to its lines, and one whose lines are 
   await userEvent.click(file('a.ts'));
   await userEvent.click(file('logo.png'));
   await expect.poll(() => document.querySelector('.ex-came .ex-mark')?.textContent).toBe('What changed in it cannot be shown here.');
+});
+
+test('a page that is loaded again has the pictures of its draft, by their names and in their order', async () => {
+  const [day, pictures] = [flag(), album()];
+  await load(day, pictures);
+  await attach(shot('mock.png', 30), shot('now.png', 60));
+  await expect.poll(inTheBox).toEqual(['mock.png', 'now.png']);
+  await userEvent.click(field());
+  await userEvent.keyboard('Make it like the first.');
+  await load(day, pictures);
+  await expect.element(field()).toHaveValue('Make it like the first.');
+  await expect.poll(inTheBox).toEqual(['mock.png', 'now.png']);
+  // One that the person takes out stays out.
+  await userEvent.click(page.getByRole('button', { name: 'remove now.png' }));
+  const { sent } = await load(day, pictures);
+  await expect.poll(inTheBox).toEqual(['mock.png']);
+  await userEvent.keyboard('{Enter}');
+  const digest = await sha256(new Uint8Array(await shot('mock.png', 30).arrayBuffer()));
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Make it like the first.', files: [digest] }]);
+  // What was sent is in the box no longer.
+  await load(day, pictures);
+  await settle();
+  expect([inTheBox(), missing()]).toEqual([[], []]);
+});
+
+test('a message that comes back has its pictures, also on a page that was loaded since it was sent or since it came back', async () => {
+  const [day, pictures] = [flag(4), album()];
+  await load(day, pictures);
+  await attach(shot('mock.png', 30));
+  await expect.poll(inTheBox).toEqual(['mock.png']);
+  await userEvent.click(field());
+  await userEvent.keyboard('Like this.{Enter}');
+  await expect.poll(inTheBox).toEqual([]);
+  await load(day, pictures);
+  await userEvent.click(page.getByRole('button', { name: 'Stop', exact: true }));
+  for (const loaded of [false, true]) {
+    if (loaded) await load(day, pictures);
+    await expect.element(field()).toHaveValue('Like this.');
+    await expect.poll(inTheBox).toEqual(['returned image']);
+  }
+});
+
+test('a message that is changed first has its pictures, also on a page that is loaded again', async () => {
+  const day = flag().asks('Make it like this.', { files: [SCENE_REF] }).fails('server', 'out of memory').ends('failed');
+  const pictures = album();
+  await load(day, pictures);
+  await userEvent.click(page.getByRole('button', { name: 'Change it first' }));
+  for (const loaded of [false, true]) {
+    if (loaded) await load(day, pictures);
+    await expect.element(field()).toHaveValue('Make it like this.');
+    await expect.poll(inTheBox).toEqual(['returned image']);
+  }
+});
+
+test('a message waits for a picture that is read back, but not for a drive that never answers', async () => {
+  const asked: { readonly answer: () => void; readonly signal: AbortSignal | undefined }[] = [];
+  const files: FileSource = (_, signal) => new Promise((resolve) => asked.push({ answer: () => resolve({ kind: 'bytes', bytes: SCENE_PNG }), signal }));
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  /** The page is loaded with a draft that has a picture, and an Enter that comes before the drive has answered sends nothing. */
+  const waiting = async () => {
+    sessionStorage.setItem('exercise.composer.draft', 'Like this.');
+    sessionStorage.setItem('exercise.composer.pictures', JSON.stringify([{ sha256: SCENE_REF.sha256, name: 'mock.png' }]));
+    const { sent } = await load(flag(), { ...album(), files });
+    await expect.element(send).toBeDisabled();
+    await userEvent.click(field());
+    await userEvent.keyboard('{Enter}');
+    await settle();
+    expect(sent).toEqual([]);
+    return sent;
+  };
+  const answered = await waiting();
+  asked.at(-1)!.answer();
+  await expect.poll(inTheBox).toEqual(['mock.png']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => answered).toEqual([{ kind: 'ask', text: 'Like this.', files: [SCENE_REF.sha256] }]);
+  const without = await waiting();
+  await expect.poll(missing, { timeout: 8_000 }).toEqual(['The picture “mock.png” is missing here, because its file cannot be read. Attach it again if the model needs it.']);
+  expect(asked.at(-1)!.signal?.aborted).toBe(true);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => without).toEqual([{ kind: 'ask', text: 'Like this.' }]);
+  await expect.poll(missing).toEqual([]);
+});
+
+test('a draft that goes along to another session says which of its pictures that one does not have', async () => {
+  const [day, pictures] = [flag(), album()];
+  await load(day, pictures);
+  // Two pictures from the clipboard have one name.
+  await attach(shot('image.png', 30), shot('image.png', 60));
+  await expect.poll(inTheBox).toEqual(['image.png', 'image.png']);
+  await userEvent.click(field());
+  await userEvent.keyboard('Like this.');
+  const mark = 'The picture “image.png” is missing here, because this session does not have it. Attach it again if the model needs it.';
+  const another = async () => {
+    const { sent } = await load(new Day({ opened: 1790000009000 }), album());
+    await expect.element(field()).toHaveValue('Like this.');
+    await expect.poll(missing).toEqual([mark, mark]);
+    return sent;
+  };
+  await another();
+  // In their own session they are there again.
+  await load(day, pictures);
+  await expect.poll(inTheBox).toEqual(['image.png', 'image.png']);
+  expect(missing()).toEqual([]);
+  // In the other one the person attaches one of them again, copied anew since, and the other is missing still.
+  const sent = await another();
+  await attach(shot('image.png', 31));
+  await expect.poll(inTheBox).toEqual(['image.png']);
+  expect(missing()).toEqual([mark]);
+  await userEvent.click(field());
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Like this.', files: [expect.any(String)] }]);
 });
 
 test('the keyboard opens the details and closes them: the draft stays, the block that is read stays where it is, and the choice is kept', async () => {
@@ -869,6 +1029,70 @@ test('the scrollbar in someone’s hand leaves the end at once, and back at the 
   window.dispatchEvent(new PointerEvent('pointerup'));
 });
 
+/** A session some windows long, whose last thing so far is a command that printed twenty lines. */
+const ranAtTheEnd = () => flag().asks('Go on.').step({ says: 'A line of the answer.\n\n'.repeat(60), calls: [{ name: 'bash', args: { command: 'npm test' }, gave: Array.from({ length: 20 }, (_, i) => `ok ${i + 1}`).join('\n') }] });
+const topOf = (el: Element) => Math.round(el.getBoundingClientRect().top);
+
+test.each([
+  ['the plain page', false, '.ex-did > .ex-line'],
+  ['the details', true, '.ex-block--tool .ex-more'],
+])('what a person opens at the end of %s stays where they pressed it, and closed there the page goes on with its end', async (_, details, selector) => {
+  const day = ranAtTheEnd();
+  await session(day.log);
+  if (details) await userEvent.click(document.querySelector('[data-details]')!);
+  await expect.poll(overTheEnd).toBe(0);
+  const opens = [...document.querySelectorAll(selector)].at(-1)!;
+  // With the details open, the button stands under what it opens.
+  const block = opens.closest('.ex-trunk__node')!;
+  const at = topOf(block);
+  await userEvent.click(opens);
+  await settle();
+  expect(opens.getAttribute('aria-expanded')).toBe('true');
+  expect(overTheEnd()).toBeGreaterThan(100);
+  expect(topOf(block)).toBe(at);
+  await userEvent.click(opens);
+  await expect.poll(overTheEnd).toBe(0);
+  await session(day.step({ says: 'One more line.\n\n'.repeat(6), calls: [] }).log);
+  await expect.poll(overTheEnd).toBe(0);
+});
+
+test('someone who reads what they opened at the end is left there as the model writes on, and is taken to what they send', async () => {
+  const day = ranAtTheEnd();
+  const { show } = await live(day, asDriven(day));
+  await expect.poll(overTheEnd).toBe(0);
+  const line = [...document.querySelectorAll('.ex-did > .ex-line')].at(-1)!;
+  const at = topOf(line);
+  // By the keyboard too.
+  (line as HTMLElement).focus({ preventScroll: true });
+  await userEvent.keyboard('{Enter}');
+  day.step({ says: 'One more line.\n\n'.repeat(6) }).ends();
+  await show();
+  await settle();
+  expect(topOf(line)).toBe(at);
+  expect(overTheEnd()).toBeGreaterThan(200);
+  await userEvent.click(field());
+  await userEvent.keyboard('And now?{Enter}');
+  await expect.poll(() => document.querySelectorAll('.ex-said').length).toBe(day.log.filter((line) => line.kind === 'ask').length);
+  await expect.poll(overTheEnd).toBe(0);
+});
+
+test('someone who had scrolled up, and opens something there, is left there also when they send something', async () => {
+  const day = ranAtTheEnd().step({ says: 'More of the answer.\n\n'.repeat(60) }).ends();
+  await live(day, asDriven(day));
+  await expect.poll(overTheEnd).toBe(0);
+  await scroll(-1000);
+  const line = [...document.querySelectorAll('.ex-did > .ex-line')].at(-1)!;
+  line.scrollIntoView({ block: 'center' });
+  await frame();
+  const at = topOf(line);
+  await userEvent.click(line);
+  await userEvent.click(field());
+  await userEvent.keyboard('And now?{Enter}');
+  await expect.poll(() => day.log.at(-1)!.kind).toBe('settlement');
+  await settle();
+  expect(topOf(line)).toBe(at);
+});
+
 test('when the connection drops, the page says so where it says what goes on, and nothing moves, now or when it is back', async () => {
   const day = flag();
   await session(day.log);
@@ -923,6 +1147,14 @@ test('a long draft is shown whole on whichever page it is looked at', async () =
     await act(async () => document.querySelector<HTMLElement>('[data-details]')!.click());
     expect(whole(), document.querySelector('textarea')!.className).toBe(true);
   }
+});
+
+test('the box names a missing picture inside a narrow window, however long its name is', async () => {
+  await page.viewport(400, 700);
+  sessionStorage.setItem('exercise.composer.pictures', JSON.stringify([{ sha256: 'f'.repeat(64), name: `${'a'.repeat(64)}.png` }]));
+  await load(flag(), album());
+  await expect.poll(missing).toHaveLength(1);
+  expect(document.documentElement.scrollWidth).toBe(400);
 });
 
 test('a picture stays in its message in a narrow window', async () => {

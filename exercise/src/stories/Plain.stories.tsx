@@ -16,7 +16,7 @@ import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import tooLong from '../../../diet/formats/log/fixtures/valid/a-context-overflow.jsonl?raw';
 import timedOut from '../../../diet/formats/log/fixtures/valid/a-v7-call-its-timeout-ended.jsonl?raw';
-import type { LogLine } from '../drive/log.ts';
+import type { FileRef, LogLine } from '../drive/log.ts';
 import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { PHASE_PROPOSED, PHASE_PROPOSED_WITH_MEMORY } from '../drive/served/phase-proposal.ts';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
@@ -818,6 +818,48 @@ export const GoesOnOverADraft: Story = {
     await plainly(canvasElement);
   },
   beforeEach: () => sessionStorage.setItem('exercise.composer.draft', 'Never npm.'),
+};
+
+/** The session that goes on, and TEXT with PICTURES that the earlier one gave back to it. */
+const cameBack = (text: string, pictures: readonly FileRef[]) => () => {
+  const [start] = linesOf(goesOn);
+  return fold([start!, respelled({ seq: 1, t: 5, kind: 'ask.returned', text, files: pictures } as unknown as LogLine)]);
+};
+const GONE_REF = { ...SCENE_REF, sha256: 'a'.repeat(64) };
+
+/** A message comes back with its pictures. The file of one is gone by now, so the box says that it is missing. */
+export const PicturesCameBack: Story = {
+  name: 'a message of the earlier session is in the box again, with its picture, and one whose file is gone is named',
+  args: { session: cameBack('Now make it look like this.', [SCENE_REF, GONE_REF]), files: async (sha256) => (sha256 === SCENE_REF.sha256 ? { kind: 'bytes', bytes: SCENE_PNG } : { kind: 'not-found' }) },
+  play: async ({ canvasElement }) => {
+    const box = within(canvasElement.querySelector<HTMLElement>('.ex-box')!);
+    await waitFor(async () => expect(box.getByRole('img', { name: 'returned image' })).toBeVisible());
+    await expect(box.getByRole('textbox', { name: 'your ask' })).toHaveValue('Now make it look like this.');
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This is from the earlier session, and the model does not have it.');
+    const missing = box.getByText('A picture is missing here, because its file is gone. Attach it again if the model needs it.');
+    await expect(missing).toHaveAttribute('title', `there was a picture here, and its file is missing: ${GONE_REF.sha256}`);
+    await plainly(canvasElement);
+    // The next message takes the picture along, and says no more of the other.
+    sent.length = 0;
+    await userEvent.click(box.getByRole('button', { name: 'Send' }));
+    await expect(sent).toEqual([{ kind: 'ask', text: 'Now make it look like this.', files: [SCENE_REF.sha256] }]);
+    await waitFor(async () => expect(missing).not.toBeInTheDocument());
+  },
+};
+
+/** A picture that was sent without words is back too, and waits for words of the person's. */
+export const APictureCameBack: Story = {
+  name: 'a picture of the earlier session that was sent without words is in the box again',
+  args: { session: cameBack('', [SCENE_REF]), files },
+  play: async ({ canvasElement }) => {
+    const box = within(canvasElement.querySelector<HTMLElement>('.ex-box')!);
+    await waitFor(async () => expect(box.getByRole('img', { name: 'returned image' })).toBeVisible());
+    const says = () => canvasElement.querySelector('.ex-box__says')?.textContent;
+    await expect(says()).toBe('The picture is from the earlier session, and the model does not have it.');
+    await plainly(canvasElement);
+    await userEvent.click(box.getByRole('button', { name: 'remove returned image' }));
+    await expect(says()).toBe('');
+  },
 };
 
 /** Another server refuses what the earlier session ended with, and does so twice. That leaves the conversation then. This page does not show it, so the end of the turn says so. */
