@@ -9,7 +9,7 @@ import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { DEFAULT_EFFORT } from './levels.ts';
 import { FileResults } from './Files.tsx';
-import { earlierGone, serverGone } from './plain.ts';
+import { earlierGone, keepsRefusing, serverGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
@@ -444,11 +444,12 @@ export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
       <span className="ex-turnend__rule" aria-hidden="true" />
     </div>
   );
-  if (node.earlierOutputs === undefined) return end;
+  const says = node.earlierOutputs !== undefined ? earlierGone(node.earlierOutputs) : node.refusesEarlier && keepsRefusing(node.refusesEarlier);
+  if (says === undefined) return end;
   return (
     <>
       {end}
-      <p className="ex-turnend__earlier">{earlierGone(node.earlierOutputs)}</p>
+      <p className="ex-turnend__earlier">{says}</p>
     </>
   );
 }

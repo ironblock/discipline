@@ -178,7 +178,10 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     output, the page says how much was printed. A command in the background
     that was stopped for that says so. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
-    room when the conversation is too long. A rebuild of the context is one
+    room when the conversation is too long. When the server keeps refusing
+    in a session that goes on from an earlier one, a last button lets the
+    model go on from its notes alone, which can be read first. A rebuild of
+    the context is one
     line that says whether the model still has all of the conversation. An MCP
     server that did not start is named at the top, and one that stops is named
     where that happened, each with the last lines that it wrote. How
