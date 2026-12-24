@@ -1615,6 +1615,10 @@ mod tests {
             );
             assert_eq!(whole_text(&ran), Err(said));
         }
+        ran.stdout_bytes = 13;
+        ran.missing = Some(crate::isolation::Missing::End);
+        let said = whole_text(&ran).expect_err("its end may be missing");
+        assert!(said.contains("its end was not read in time"), "{said}");
         let _ = std::fs::remove_dir_all(&tree);
     }
 

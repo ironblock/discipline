@@ -544,6 +544,18 @@ pub struct Ran {
     pub stdout_spill: Option<std::sync::Arc<Spill>>,
     /// The same, of standard error.
     pub stderr_spill: Option<std::sync::Arc<Spill>>,
+    /// What of its output is not here, though its spills do not tell.
+    pub missing: Option<Missing>,
+}
+
+/// A part of a call's output that was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The middle of a stream: it was longer than what a call holds in memory,
+    /// and no file could be made for it.
+    Middle,
+    /// The end, as far as is known: it was not read in time ([`READ_WITHIN`]).
+    End,
 }
 
 impl Ran {
@@ -559,9 +571,12 @@ impl Ran {
     /// # Errors
     ///
     /// When it is not here whole: its spill cannot be read, holds the beginning
-    /// alone ([`SPILLED`]), or could not be made. An `edit` would write what
-    /// there is back as the whole file.
+    /// alone ([`SPILLED`]), or could not be made, or its end was not read. An
+    /// `edit` would write what there is back as the whole file.
     pub fn whole_stdout(&self) -> std::io::Result<Vec<u8>> {
+        if self.missing == Some(Missing::End) {
+            return Err(std::io::Error::other("its end was not read in time"));
+        }
         let held = u64::try_from(self.raw_stdout.len()).unwrap_or(u64::MAX);
         let holds = self.stdout_spill.as_ref().map_or(held, |spill| spill.holds);
         if holds < self.stdout_bytes {
@@ -619,6 +634,9 @@ impl Ran {
             if !self.stderr.ends_with('\n') {
                 out.push('\n');
             }
+        }
+        if self.missing == Some(Missing::End) {
+            out.push_str("(The end of this output may be missing: it was not read in time.)\n");
         }
         // Only where a denial means one thing. `absent_or_outside` is
         // ambiguous by construction -- a path the policy did not bind and a
@@ -921,6 +939,7 @@ impl Confinement {
                 raw_stdout: Vec::new(),
                 stdout_spill: None,
                 stderr_spill: None,
+                missing: None,
             },
             child,
         ))
@@ -966,6 +985,7 @@ impl Confinement {
                 raw_stdout: Vec::new(),
                 stdout_spill: None,
                 stderr_spill: None,
+                missing: None,
             }));
         }
         let Some((program, rest)) = confined.split_first() else {
@@ -1051,6 +1071,12 @@ impl Confinement {
             stderr_bytes: output.stderr.total,
             cancelled: output.cancelled,
             timed_out: output.timed_out,
+            missing: if output.stdout.cut || output.stderr.cut {
+                Some(Missing::End)
+            } else {
+                let gap = output.stdout.gap() + output.stderr.gap();
+                (gap > 0).then_some(Missing::Middle)
+            },
             raw_stdout: output.stdout.bytes,
             stdout_spill: output.stdout.spill,
             stderr_spill: output.stderr.spill,
@@ -1321,6 +1347,7 @@ impl Held {
         // No mark came after this.
         let last = std::mem::take(&mut self.last);
         self.push(&last);
+        let head = self.head.len();
         let mut bytes = std::mem::take(&mut self.head);
         bytes.extend_from_slice(&std::mem::take(&mut self.tail));
         let spill = self
@@ -1329,8 +1356,10 @@ impl Held {
             .map(|Spilling { path, holds, .. }| std::sync::Arc::new(Spill { path, holds }));
         Stream {
             bytes,
+            head,
             total: std::mem::take(&mut self.total),
             spill,
+            cut: false,
         }
     }
 }
@@ -1340,10 +1369,26 @@ impl Held {
 struct Stream {
     /// Whole, or -- spilled -- its head and tail.
     bytes: Vec<u8>,
+    /// How many of those are the head.
+    head: usize,
     /// How many bytes it printed.
     total: u64,
     /// Its file, when it passed [`HELD`].
     spill: Option<std::sync::Arc<Spill>>,
+    /// Whether its end may be missing: it was not read in time.
+    cut: bool,
+}
+
+impl Stream {
+    /// How many bytes are missing after its head, where no file could be made
+    /// for them.
+    fn gap(&self) -> u64 {
+        let held = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        if self.spill.is_some() {
+            return 0;
+        }
+        self.total.saturating_sub(held)
+    }
 }
 
 /// One of a call's output streams, read on a thread of its own while the
@@ -1486,26 +1531,30 @@ impl Drained {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stream();
-        match &so_far.spill {
-            Some(spill) => {
-                if let Ok(mut whole) = std::fs::File::open(&spill.path) {
-                    let _ = std::io::copy(&mut whole, &mut file);
-                }
-                if spill.holds < so_far.total {
-                    let missing = crate::drive::output::missing(so_far.total, spill.holds);
-                    let _ = file.write_all(missing.as_bytes());
-                }
+        if let Some(spill) = &so_far.spill {
+            if let Ok(mut whole) = std::fs::File::open(&spill.path) {
+                let _ = std::io::copy(&mut whole, &mut file);
             }
-            None => {
-                let _ = file.write_all(&so_far.bytes);
+            if spill.holds < so_far.total {
+                let missing = crate::drive::output::missing(so_far.total, spill.holds);
+                let _ = file.write_all(missing.as_bytes());
             }
+        } else {
+            let (head, tail) = so_far.bytes.split_at(so_far.head);
+            let _ = file.write_all(head);
+            if so_far.gap() > 0 {
+                let left_out = crate::drive::output::left_out(so_far.gap());
+                let _ = file.write_all(left_out.as_bytes());
+            }
+            let _ = file.write_all(tail);
         }
         *sink = Some(file);
         so_far
     }
 
     /// What was read, once the stream ended, or by `until`, whichever comes
-    /// first. Nothing read after is kept.
+    /// first. Nothing read after is kept. It is cut, unless all that the leader
+    /// printed was read by then.
     fn taken(self, until: Instant) -> Stream {
         // The stream's end closes this. It tells once before, and nobody may
         // have heard that.
@@ -1513,13 +1562,19 @@ impl Drained {
             let left = until.saturating_duration_since(Instant::now());
             self.reached.recv_timeout(left)
         };
-        let _ = ended().and_then(|()| ended());
+        let told = ended();
+        let read = self.read || told != Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        let _ = told.and_then(|()| ended());
         self.keeping
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        self.held
+        let mut held = self
+            .held
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stream()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Stream {
+            cut: !read,
+            ..held.stream()
+        }
     }
 }
 
@@ -1857,7 +1912,30 @@ mod tests {
         let taken = drained.taken(std::time::Instant::now());
         assert_eq!(taken.bytes, printed.concat());
         assert_eq!(taken.total, 8192 - 5);
+        assert!(!taken.cut);
         drop(call);
+    }
+
+    /// An output that is given up before all of it was read says so, and one
+    /// that was read in time does not.
+    #[test]
+    fn an_output_that_was_not_read_in_time_is_cut() {
+        use std::io::Write as _;
+        let (mut drained, mut call) = piped();
+        let sink = std::sync::Arc::clone(&drained.sink);
+        let late = sink.lock().expect("the sink");
+        call.write_all(b"printed").expect("printed");
+        drained.mark();
+        assert!(!drained.was_read());
+        assert!(drained.taken(std::time::Instant::now()).cut);
+        drop((late, call));
+        // Its end is heard of here first.
+        let (mut drained, mut call) = piped();
+        call.write_all(b"printed").expect("printed");
+        drained.mark();
+        drop(call);
+        let taken = drained.taken(std::time::Instant::now() + PATIENCE);
+        assert_eq!((&taken.bytes[..], taken.cut), (&b"printed"[..], false));
     }
 
     /// A stream that is read as a call's is, and the end that the call holds.
@@ -5259,6 +5337,7 @@ for _ in range(20000):
             raw_stdout: Vec::new(),
             stdout_spill: None,
             stderr_spill: None,
+            missing: None,
         }
     }
 
@@ -5581,17 +5660,16 @@ for _ in range(20000):
     }
 
     /// A call that is moved to the background takes its output along. Where its
-    /// own file had come to its limit, the job's file says what is missing.
+    /// own file had come to its limit, or none could be made, the job's file
+    /// says what is missing.
     #[test]
-    fn a_promoted_calls_file_says_what_its_spill_did_not_hold() {
+    fn a_promoted_calls_file_says_what_was_not_kept() {
         use std::io::Write as _;
         let ground = Ground::make("promoted-cut");
-        let (drained, mut call) = piped();
         let path = ground.tree.join("spill");
         std::fs::write(&path, "first").expect("a spill");
-        *drained.held.lock().expect("held") = super::Held {
+        let ended = super::Held {
             total: 3 << 30,
-            over: true,
             spill: Some(super::Spilling {
                 file: std::fs::File::open(&path).expect("a file"),
                 path,
@@ -5599,14 +5677,33 @@ for _ in range(20000):
             }),
             ..super::Held::default()
         };
-        let job = ground.tree.join("job");
-        drained.redirect(std::fs::File::create(&job).expect("a file"));
-        call.write_all(b"after").expect("printed");
-        let said = "first\n... [The rest is missing: 3 GB were printed here, and only the first \
-                    5 bytes are kept.] ...\nafter";
-        assert!(comes_true(
-            || std::fs::read_to_string(&job).is_ok_and(|job| job == said)
-        ));
+        let without = super::Held {
+            head: b"first".to_vec(),
+            tail: b"last".to_vec(),
+            total: 5_000_009,
+            ..super::Held::default()
+        };
+        for (held, said) in [
+            (
+                ended,
+                "first\n... [The rest is missing: 3 GB were printed here, and only the first \
+                 5 bytes are kept.] ...\nafter",
+            ),
+            (
+                without,
+                "first\n... [4.7 MB are missing here, because there was no room to keep them.] \
+                 ...\nlastafter",
+            ),
+        ] {
+            let (drained, mut call) = piped();
+            *drained.held.lock().expect("held") = super::Held { over: true, ..held };
+            let job = ground.tree.join("job");
+            drained.redirect(std::fs::File::create(&job).expect("a file"));
+            call.write_all(b"after").expect("printed");
+            assert!(comes_true(
+                || std::fs::read_to_string(&job).is_ok_and(|job| job == said)
+            ));
+        }
     }
 
     /// A process that was killed leaves its spill files. The next start removes

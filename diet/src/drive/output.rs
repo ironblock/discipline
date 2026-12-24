@@ -74,7 +74,8 @@ pub enum Kept<'a> {
         /// How many bytes were printed.
         printed: u64,
     },
-    /// Saved nowhere: the session keeps no recording.
+    /// Saved nowhere: the session keeps no recording, or the call was stopped,
+    /// or it does not have all of its output.
     Nowhere,
 }
 
@@ -101,6 +102,14 @@ pub fn missing(printed: u64, holds: u64) -> String {
         size(printed),
         size(holds)
     )
+}
+
+/// The line that stands in a file in the place of `bytes` of a stream that
+/// could not be kept.
+#[must_use]
+pub fn left_out(bytes: u64) -> String {
+    let missing = size(bytes);
+    format!("\n... [{missing} are missing here, because there was no room to keep them.] ...\n")
 }
 
 /// How the cap's notice opens.

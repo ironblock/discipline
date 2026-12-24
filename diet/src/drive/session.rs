@@ -9678,6 +9678,10 @@ fn shown_ran(
 ) -> String {
     use super::attach::Part;
     use super::output::{self, Kept, OutputCap};
+    // What is here is not all of it, so it is not kept as the full output.
+    if ran.missing.is_some() {
+        return shown_unkept(tools, before, ran);
+    }
     let seen = format!("{before}{}", ran.as_the_model_sees_it());
     if !ran.spilled() {
         return shown_capped(tools, &seen, files);
@@ -9739,6 +9743,19 @@ fn shown_ran(
         files.push(file);
     }
     shown
+}
+
+/// What the model is shown of a command's output, `before` it, where that is
+/// kept nowhere: under the session's cap, or with the cap off the default,
+/// where the call does not hold all of it.
+fn shown_unkept(tools: &Tools, before: &str, ran: &crate::isolation::Ran) -> String {
+    use super::output::{self, Kept, OutputCap};
+    let seen = format!("{before}{}", ran.as_the_model_sees_it());
+    let cap = match tools.output_cap {
+        OutputCap::Keep if ran.spilled() || ran.missing.is_some() => OutputCap::DEFAULT,
+        cap => cap,
+    };
+    output::capped(&tools.shown_roots.text(&seen), cap, Kept::Nowhere)
 }
 
 /// A standard tool's call (#557), to its line and what the model is shown:
@@ -11112,8 +11129,8 @@ fn one_call<S: Streaming>(
             line.isolation = Some(isolation_word(ran.isolation));
             line.network = Some(network_word(ran.network));
             // What it printed before the cancel, then the cancel's result
-            // (#575).
-            let printed = ran.as_the_model_sees_it();
+            // (#575). It is capped as any output, and its line names no file.
+            let printed = shown_unkept(tools, "", &ran);
             let shown = if printed.is_empty() {
                 CANCELLED_CALL.to_owned()
             } else {
@@ -26631,6 +26648,66 @@ pub(in crate::drive) mod tests {
             reads_whole(&session);
         }
         tidy(&[&tree, &recording]);
+    }
+
+    /// What a call has of its output, where that is not all of it, is not kept
+    /// as the full output, and the model is told.
+    #[test]
+    fn an_output_that_is_not_all_there_is_not_called_the_full_output() {
+        use crate::isolation::Missing;
+        const CUT: &str = "(The end of this output may be missing: it was not read in time.)\n";
+        let (tree, recording) = (scratch("not-all"), scratch("not-all-recording"));
+        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        tools.recording = Some(recording.clone());
+        tools.output_cap = crate::drive::output::OutputCap::Capped {
+            max_lines: 10,
+            max_bytes: 1_000,
+        };
+        let mut ran = tools
+            .confinement
+            .run(&tools.policy, &tree, &tool_loop::argv_of("seq 3000"))
+            .expect("it ran");
+        for (missing, end) in [(Missing::End, CUT), (Missing::Middle, "")] {
+            ran.missing = Some(missing);
+            let mut files = Vec::new();
+            let shown = super::shown_ran(&tools, "", &ran, &mut files);
+            assert!(shown.contains("The full output was not saved."), "{shown}");
+            assert!(files.is_empty() && shown.len() < 2_000, "{shown}");
+            assert!(shown.ends_with(&format!("2999\n3000\n{end}")), "{shown}");
+        }
+        // A short one is shown as it is.
+        (ran.stdout, ran.missing) = ("a line\n".to_owned(), Some(Missing::End));
+        let shown = super::shown_ran(&tools, "", &ran, &mut Vec::new());
+        assert_eq!(shown, format!("a line\n{CUT}"));
+        tidy(&[&tree, &recording]);
+    }
+
+    /// A stopped call enters the conversation capped, as any other does: the
+    /// next message must not begin with a rebuild for it.
+    #[test]
+    fn what_a_stopped_call_printed_is_capped() {
+        let tree = scratch("stopped-much");
+        let session = Session::open_looping(
+            Canned::new([vec![bash("call-1", "seq 100000; touch running; sleep 600")]]),
+            looping(),
+            None,
+            tools(
+                Confinement::Unconfined,
+                &tree,
+                &["touch", "seq", "sleep"],
+                None,
+                Decider::Decline,
+            ),
+        );
+        session.ask("work", None).expect("accepted");
+        wait_for_file(&tree.join("running"));
+        session.cancel(1, None).expect("the turn is in flight");
+        wait_until(&session, "the turn to settle", settled);
+        let shown = &session.trunk()[3].content;
+        assert!(shown.len() < 60_000, "{} bytes", shown.len());
+        assert!(shown.contains("The full output was not saved."));
+        assert!(shown.ends_with(&format!("99999\n100000\n\n{CANCELLED_CALL}")));
+        tidy(&[&tree]);
     }
 
     /// Of an output too long for a file the recording holds the beginning, with a
