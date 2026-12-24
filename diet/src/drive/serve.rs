@@ -40,6 +40,13 @@
 //!   is with `{"kind": "change-effort", "effort": <level>}`, which asks for
 //!   another level of effort from the next request on, or for the server's own
 //!   default where it names no `effort`.
+//! * `{"kind": "undo", "turn": <turn>}` takes the last turn back, and the files
+//!   that it changed ([`Session::undo`], #1180). It answers `{"undone": <seq>}`,
+//!   the line that says what became of them. A refusal of it that says
+//!   `not-rebuilt` says `why` too. One that says `asks-first` says what the
+//!   operator has to know before ([`stands_in_the_way`]). The command goes through once
+//!   it has `files`, which says what they want of the files that a command may not
+//!   have changed alone: `back`, or `leave`.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -80,9 +87,10 @@
 //!   name; a digest that `GET /files/<sha256>` does not answer refuses the
 //!   ask `400`. That route answers the bytes as `image/png` -- an upload's, or
 //!   any picture's that the recording holds, as one attached by path or one
-//!   from the session that this one goes on from -- or `404`. A word of the
-//!   ask that ends in `.png` and names no file attaches nothing: the ask goes
-//!   as it stands, and its answer names the word,
+//!   from the session that this one goes on from -- or `404`. The changed
+//!   lines that a `files.changed` line names (#1180) it answers as JSON. A word
+//!   of the ask that ends in `.png` and names no file attaches nothing: the ask
+//!   goes as it stands, and its answer names the word,
 //!   `"no_such_file": [<word>, ...]`.
 //!
 //! # Who may drive it
@@ -126,7 +134,8 @@ use std::time::{Duration, Instant};
 use super::attach::{self, Attaching, Unattachable, Upload};
 use super::paths::Paths;
 use super::session::{
-    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
+    CommandKind, Forking, GapEnd, IdleGap, InTheWay, Logged, Refusal, Rejected, Said, Session,
+    Settlement, Wants,
 };
 use super::tool_loop::{Decision, Prompt};
 use crate::client::stream::Streaming;
@@ -959,11 +968,6 @@ impl<S: Streaming + 'static> Serving<S> {
                 unreachable!("the status is an object");
             };
             let idle = status.get("idle") == Some(&Value::Boolean(true));
-            if until.is_none()
-                && let Some(Value::Integer(last)) = status.get("last_seq")
-            {
-                next = u64::try_from(*last).unwrap_or(0) + 1;
-            }
             let done = matched.is_some() || (until.is_none() && idle);
             let now = Instant::now();
             if done || now >= deadline || self.stopping.load(Ordering::SeqCst) {
@@ -973,9 +977,12 @@ impl<S: Streaming + 'static> Serving<S> {
                 }
                 return respond(stream, 200, &Value::Object(status));
             }
-            let _ = self
-                .session
-                .wait_from(next, (deadline - now).min(self.config.heartbeat));
+            let patience = (deadline - now).min(self.config.heartbeat);
+            if until.is_none() {
+                self.session.wait_until_idle(patience);
+            } else {
+                let _ = self.session.wait_from(next, patience);
+            }
         }
     }
 
@@ -1092,11 +1099,19 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
-    /// `GET /files/<sha256>`: a picture's bytes ([`Self::picture`]), or `404`.
+    /// `GET /files/<sha256>`: a picture's bytes ([`Self::picture`]), else the changed
+    /// lines of a turn's files, or `404`.
     fn file(&self, stream: &mut TcpStream, request: &Request) {
         let digest = request.path.strip_prefix("/files/").unwrap_or_default();
-        match self.picture(digest) {
-            Some(picture) => respond_bytes(stream, attach::MEDIA_TYPE, &picture.bytes),
+        if let Some(picture) = self.picture(digest) {
+            return respond_bytes(stream, attach::MEDIA_TYPE, &picture.bytes);
+        }
+        let recording = self.config.attaching.recording.as_deref();
+        let lines = recording
+            .filter(|_| self.session.names_changed_lines(digest))
+            .and_then(|recording| attach::recorded_as_is(recording, digest));
+        match lines {
+            Some(bytes) => respond_bytes(stream, "application/json", &bytes),
             None => respond(stream, 404, &empty()),
         }
     }
@@ -1447,6 +1462,14 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
+            Command::Undo(turn, wants) => match self.session.undo(turn, wants) {
+                Ok(seq) => (200, BTreeMap::from([("undone".to_owned(), integer(seq))])),
+                Err((rejection, way)) => {
+                    let (status, mut body) = rejected(rejection);
+                    body.extend(way.into_iter().flat_map(stands_in_the_way));
+                    (status, body)
+                }
+            },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -1601,6 +1624,8 @@ enum Command {
     Shell(String),
     /// Stop the one whose `shell` line this is.
     StopShell(u64),
+    /// Take this turn back, the last one (#1180).
+    Undo(u32, Option<Wants>),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1738,10 +1763,22 @@ impl Command {
                 Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::StopShell),
                 _ => None,
             },
-            CommandKind::Cancel => match object.get("turn") {
-                Some(Value::Integer(turn)) => u32::try_from(*turn).ok().map(Self::Cancel),
-                _ => None,
-            },
+            CommandKind::Cancel | CommandKind::Undo => {
+                let turn = match object.get("turn") {
+                    Some(Value::Integer(turn)) => u32::try_from(*turn).ok()?,
+                    _ => return None,
+                };
+                let wants = match object.get("files") {
+                    None => None,
+                    Some(Value::String(files)) if files == "back" => Some(Wants::Back),
+                    Some(Value::String(files)) if files == "leave" => Some(Wants::Leave),
+                    Some(_) => return None,
+                };
+                Some(match kind {
+                    CommandKind::Undo => Self::Undo(turn, wants),
+                    _ => Self::Cancel(turn),
+                })
+            }
             CommandKind::DeclareMeditation => match object.get("phase") {
                 None => Some(Self::DeclareMeditation(None)),
                 Some(Value::String(to)) => Some(Self::DeclareMeditation(Some(to.clone()))),
@@ -2032,6 +2069,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // Nor does a command of the operator's own, or a stop of one.
         CommandKind::Shell => &["kind", "command"],
         CommandKind::StopShell => &["kind", "shell"],
+        // Nor does an undo: the gap that it comes in leaves with the turn.
+        CommandKind::Undo => &["kind", "turn", "files"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -2518,6 +2557,36 @@ fn respond_with(stream: &mut TcpStream, status: u16, headers: &str, body: &Value
     let _ = stream.write_all(reply.as_bytes());
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// What the refusal of an undo says beside its tag (#1180). With `not-rebuilt` that
+/// is `why`. With `asks-first` it is what the operator has to know before: that the
+/// files `by_command` would go back, and that they may have saved one of them while a
+/// command ran; or that no file can go back. `all_stay` says why in a sentence, where
+/// that is one reason for all. `left` names each that is known, with its own `why`
+/// where it is not. `more` counts the ones that have no name here.
+fn stands_in_the_way(way: InTheWay) -> BTreeMap<String, Value> {
+    let (mut out, more) = match way {
+        InTheWay::NotRebuilt(why) => (vec![("why", Value::String(why))], None),
+        InTheWay::ByCommand(files, more) => {
+            let files = files.into_iter().map(Value::String).collect();
+            (vec![("by_command", Value::Array(files))], more)
+        }
+        InTheWay::NoFile(files) => {
+            let left = files.left.into_iter().map(|file| {
+                let why = file.why.map(|why| ("why", why.tag().to_owned()));
+                let said = [("path", file.path)].into_iter().chain(why);
+                let said = said.map(|(key, text)| (key.to_owned(), Value::String(text)));
+                Value::Object(said.collect())
+            });
+            let left = ("left", Value::Array(left.collect()));
+            let why = files.all_stay.map(|why| ("all_stay", Value::String(why)));
+            (why.into_iter().chain([left]).collect(), files.left_more)
+        }
+    };
+    out.extend(more.map(|more| ("more", integer(more))));
+    let named = out.into_iter().map(|(key, value)| (key.to_owned(), value));
+    named.collect()
 }
 
 /// A keep the operator made before (#1021): refused `restates`, naming the
@@ -4074,6 +4143,89 @@ mod tests {
         ] {
             assert_eq!(read(refused), None, "{refused}");
         }
+    }
+
+    /// An `undo` names a turn, and what the operator wants of the files, and nothing
+    /// else (#1180). It is answered with its line, or with why it is refused.
+    #[test]
+    fn an_undo_names_its_turn_and_is_answered_with_its_line() {
+        let (session, server) = serve(Canned::new([deltas(&["Yes."])]), quick());
+        for bad in [
+            r#"{"kind":"undo"}"#,
+            r#"{"kind":"undo","turn":"1"}"#,
+            r#"{"kind":"undo","turn":-1}"#,
+            r#"{"kind":"undo","turn":1,"files":"some"}"#,
+            r#"{"kind":"undo","turn":1,"files":true}"#,
+        ] {
+            assert_eq!(status(&post(&server, bad, "")), 400, "{bad}");
+        }
+        let stray = post(&server, r#"{"kind":"undo","turn":1,"idle_gap":{}}"#, "");
+        assert_eq!(body(&stray), r#"{"stray_keys":["idle_gap"]}"#);
+        for (files, wants) in [
+            ("", None),
+            (r#","files":"back""#, Some(Wants::Back)),
+            (r#","files":"leave""#, Some(Wants::Leave)),
+        ] {
+            let object = json::line(&format!(r#"{{"kind":"undo","turn":1{files}}}"#));
+            let posted = Command::from_object(&object.expect("an object"));
+            let command = posted.map(|posted| posted.command);
+            let Some(Command::Undo(1, said)) = command else {
+                panic!("no undo of turn 1: {files}");
+            };
+            assert_eq!(said, wants);
+        }
+        let undo = r#"{"kind":"undo","turn":1}"#;
+        let refused = post(&server, undo, "");
+        assert_eq!(status(&refused), 409, "{refused}");
+        assert_eq!(body(&refused), r#"{"refused":"nothing-to-undo"}"#);
+        assert_eq!(
+            status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
+            200
+        );
+        wait_until(&session, "the turn to settle", settled);
+        let undone = post(&server, undo, "");
+        assert_eq!(status(&undone), 200, "{undone}");
+        let last = session.events_from(0).last().map(|logged| logged.seq);
+        let said: serde_json::Value = serde_json::from_str(body(&undone)).expect("an object");
+        assert_eq!(said, serde_json::json!({"undone": last}));
+    }
+
+    /// What an undo asks first stands beside its tag: the files that the operator may
+    /// have saved, or that no file can go back and why, for all of them or for each.
+    #[test]
+    fn what_stands_in_the_way_of_an_undo_is_said_beside_its_tag() {
+        use crate::formats::log;
+        let said = |way| {
+            let mut body = String::new();
+            json::render(&Value::Object(stands_in_the_way(way)), &mut body);
+            serde_json::from_str::<serde_json::Value>(&body).expect("an object")
+        };
+        let files = || vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(
+            said(InTheWay::ByCommand(files(), Some(3))),
+            serde_json::json!({"by_command": ["a", "b"], "more": 3})
+        );
+        let left = |path, why| log::LeftFile { path, why };
+        let no_file = |all_stay: Option<&str>, own| {
+            InTheWay::NoFile(Box::new(log::UndoneFiles {
+                all_stay: all_stay.map(str::to_owned),
+                left: files().into_iter().map(|path| left(path, own)).collect(),
+                ..log::UndoneFiles::default()
+            }))
+        };
+        assert_eq!(
+            said(no_file(Some("It is late."), None)),
+            serde_json::json!({"all_stay": "It is late.", "left": [{"path": "a"}, {"path": "b"}]})
+        );
+        let ignored = |path| serde_json::json!({"path": path, "why": "ignored"});
+        assert_eq!(
+            said(no_file(None, Some(log::FileStays::Ignored))),
+            serde_json::json!({"left": [ignored("a"), ignored("b")]})
+        );
+        assert_eq!(
+            said(InTheWay::NotRebuilt("it is lost".to_owned())),
+            serde_json::json!({"why": "it is lost"})
+        );
     }
 
     /// A session that is not on the operator's own server keeps the effort that
@@ -6424,6 +6576,11 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
         assert!(head.contains("Content-Type: image/png\r\n"), "{head}");
         assert_eq!(tail, bytes.as_slice());
+        // A text that the recording keeps is served only where a line names it as
+        // the changed lines of a turn (#1180).
+        let text = attach::kept_whole(&recording, b"{}", "application/json").expect("kept");
+        let refused = get_file(&server, &text.sha256);
+        assert!(refused.starts_with(b"HTTP/1.1 404 "), "{refused:?}");
 
         let reply = post(
             &server,

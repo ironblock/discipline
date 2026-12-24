@@ -9,8 +9,9 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
+import type { TurnChanges } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 import { refusalOf } from './sets.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -195,6 +196,16 @@ describe('what goes on now', () => {
     expect(doingOf(session, session.now)).toEqual({ says: 'Working', since: 4_000 });
   });
 
+  it('is the first copy of the project’s files, for as long as a call waits for it', () => {
+    const day = new Day().asks('Run it.').step({ calls: [{ name: 'bash', args: { command: 'npm test' } }] });
+    const waits = { kind: 'files.awaited', request: day.log.findLast((line) => line.kind === 'request')!.seq, call: 'call-1' };
+    const did = () => deedOf(nodes(day.session()).findLast((node) => node.kind === 'tool') as ToolNode).did;
+    day.put(waits);
+    expect([now(day), did()]).toEqual(['Copying the project’s files first, so that this turn can be taken back', 'Waiting to run']);
+    day.put({ ...waits, wait_ms: 4_012 });
+    expect([now(day), did()]).toEqual(['Working', 'Running']);
+  });
+
   it('is of the turn that runs, whatever an earlier one left open', () => {
     const day = new Day().asks('Write it.').step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/slow.rs', content: 'x\n'.repeat(20) } }] });
     expect(now(day)).toBe('Writing src/slow.rs, 21 lines');
@@ -270,7 +281,7 @@ describe('what goes on now', () => {
 describe('what a turn changed', () => {
   it('stands at the end of each turn that is over, with its own files', () => {
     const day = flag().asks('Now the README.').step({ calls: [{ name: 'edit', args: { file_path: 'README.md', old_string: 'x', new_string: 'y\nz' }, gave: EDITED('README.md') }] });
-    const paths = () => [...changedByTurn(day.session()).values()].map((changes) => changes.map(({ path }) => path));
+    const paths = () => [...changedByTurn(day.session()).values()].map(({ changes }) => changes.map(({ path }) => path));
     expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs']]);
     day.step({ says: 'Done.' }).ends();
     expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs'], ['README.md']]);
@@ -279,9 +290,78 @@ describe('what a turn changed', () => {
   });
 
   it('counts its lines, and does not where a call does not say them all', () => {
-    const [changes] = changedByTurn(flag().session()).values();
-    expect(linesOf(changes!)).toEqual({ added: 22, removed: 0 });
-    expect(linesOf([{ ...changes![0]!, overwritten: true }])).toBeUndefined();
+    const [{ changes }] = [...changedByTurn(flag().session()).values()] as [TurnChanges];
+    expect(linesOf(changes)).toEqual({ added: 22, removed: 0 });
+    expect(linesOf([{ ...changes[0]!, overwritten: true }])).toBeUndefined();
+    expect(linesOf([{ ...changes[0]!, uncounted: true }])).toBeUndefined();
+  });
+
+  it('is what the log says once it says it, also of a turn whose files only a command changed', () => {
+    const day = new Day().asks('Format it.').step({ calls: [{ name: 'bash', args: { command: 'npm run format' }, gave: '' }] }).step({ says: 'Done.' }).ends();
+    expect(changedByTurn(day.session()).size).toBe(0);
+    day.changes([{ path: 'a.ts', added: 1, removed: 1 }], { more: 1_203 });
+    const [came] = changedByTurn(day.session()).values();
+    expect([came!.changes.length, came!.more]).toEqual([1, 1_203]);
+  });
+});
+
+describe('what an undo takes back', () => {
+  it('is the last turn, with all that the person had said in it, while nothing works', () => {
+    expect(undoableIn(new Day().session())).toBeUndefined();
+    const day = flag(2).adds('Also be brief.', true);
+    expect(undoableIn(day.session()), 'the model works').toBeUndefined();
+    day.step({ says: 'Done.' }).ends();
+    const session = day.session();
+    expect(undoableIn(session)).toMatchObject({ turn: 1, last: nodes(session).at(-1)!.id });
+    expect(undoableIn(session)!.text).toMatch(/^Add a --json flag .* as the default\.\n\nAlso be brief\.$/);
+    day.asks('Now the README.').step({ says: 'Done.' }).ends();
+    // A command of their own stands under the turn, and is not of it.
+    day.put({ kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
+    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', again: false });
+    // After an undo it is one more, until they ask something new.
+    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, again: true });
+    expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
+    expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
+  });
+
+  it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command or a server’s tool ran', () => {
+    const undone = (day: Day) => nodes(day.undoes().session()).findLast((node) => node.kind === 'undone')!;
+    const bash = { name: 'bash', args: { command: 'npm test' }, gave: '12 passed' };
+    const day = new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] });
+    expect(undone(new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] }).step({ says: 'They pass.' }).ends())).toMatchObject({ answer: 'They pass.', ran: true });
+    day.put({ kind: 'cancelled', request: day.put({ kind: 'request', lane: 'trunk', turn: 1 }), partial: 'They all' });
+    expect(undone(day.ends('cancelled'))).toMatchObject({ answer: 'They all', ran: true });
+    const add = { name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' };
+    expect(undone(new Day(SERVERS).asks('Note it.').step({ calls: [add] }).step({ says: 'It is noted.' }).ends())).toMatchObject({ ran: true });
+    expect(undone(new Day().asks('Test it.').fails('http', 'It is busy.').ends('failed'))).toMatchObject({ answer: '', ran: false });
+  });
+
+  it('leaves files that a person must know of, each with why, and the others by their number', () => {
+    const none = { left: [], leftMore: 0 };
+    const left = (...whys: string[]) => whys.map((why, i) => ({ path: `${i}.ts`, why })) as never;
+    expect(leftAsItIs(none)).toEqual([]);
+    expect(leftAsItIs({ ...none, left: left('changed-since', 'ignored') })).toEqual(['0.ts stays as it is, because it was changed after the turn.', '1.ts stays as it is, because git ignores it, so there is no copy of what it was.']);
+    expect(leftAsItIs({ ...none, left: left('changed-meanwhile') })).toEqual(['0.ts stays as it is, because you or another program changed it too while the turn ran.']);
+    expect(leftAsItIs({ ...none, left: left('older', 'older', 'older', 'older') }).at(-1)).toBe('1 more file stays as it is.');
+    expect(leftAsItIs({ left: left('older', 'older', 'older', 'older'), leftMore: 1_000 }).at(-1)).toBe('1,001 more files stay as they are.');
+    // The ones that they wanted to stay are nothing to warn them of, and have a sentence of their own.
+    const asked = { left: left('as-asked', 'ignored', 'as-asked'), leftMore: 0 };
+    expect(leftAsItIs(asked)).toEqual(['1.ts stays as it is, because git ignores it, so there is no copy of what it was.']);
+    expect([asked, { ...asked, leftMore: 98 }, { ...none, left: left('as-asked') }, { ...none, left: left('ignored') }].map(leftAsAsked)).toEqual(['2 files stay as they are, as you asked.', '100 files stay as they are, as you asked.', '0.ts stays as it is, as you asked.', undefined]);
+    expect(leftAsItIs({ ...asked, leftMore: 98 })).toHaveLength(1);
+    expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The turn’s commits stay, and the last one is abcdef0.']);
+    // Where one reason holds for all, they are named all the same, as far as they are known.
+    const [allStay, all] = ['There is no git here.', (n: number) => Array.from({ length: n }, (_, i) => ({ path: `${i}.ts` })) as never];
+    const said = ([0, 1, 3, 4] as const).map((n) => leftAsItIs({ left: all(n), leftMore: 0, allStay })).concat([leftAsItIs({ left: all(1), leftMore: 1_000, allStay })]);
+    expect(said).toEqual([
+      ['The files stay as the turn left them. There is no git here.'],
+      ['0.ts stays as the turn left it. There is no git here.'],
+      ['0.ts, 1.ts and 2.ts stay as the turn left them. There is no git here.'],
+      ['0.ts, 1.ts, 2.ts and 1 more stay as the turn left them. There is no git here.'],
+      ['0.ts and 1,000 more stay as the turn left them. There is no git here.'],
+    ]);
+    // A word that a later diet has is not hidden.
+    expect(leftAsItIs({ ...none, left: left('of-a-new-kind') })).toEqual(['0.ts stays as it is, because of-a-new-kind.']);
   });
 });
 

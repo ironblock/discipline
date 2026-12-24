@@ -1,0 +1,5 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"my-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"version":59}
+{"kind":"ask","seq":1,"t":5,"text":"Start the dev server.","turn":1}
+{"from":"awaiting","kind":"settlement","seq":2,"t":10,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":3,"t":15,"turn":1}
+{"from":1,"kind":"turn.undone","seq":4,"t":20,"turn":1}

@@ -135,7 +135,8 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::client::vocabulary;
@@ -993,7 +994,9 @@ impl Confinement {
         };
 
         let (mut child, printed) = spawned(|| {
-            let (stdout, stderr) = (std::io::pipe()?, std::io::pipe()?);
+            // No other program starts before these are private ([`started`]).
+            let pipes = || Ok::<_, std::io::Error>((std::io::pipe()?, std::io::pipe()?));
+            let (stdout, stderr) = one_at_a_time(pipes)?;
             let mut command = Command::new(program);
             // Only the variables the policy names, on every backend (#29,
             // planning 5981606817). Before this the command inherited the
@@ -1224,7 +1227,7 @@ pub fn remove_left_behind(dir: &Path) {
         mcp_servers::DIR_NAMED,
     ];
     remove_kept(dir, &named, |process, path| {
-        let asked = seatbelt::kill().args(["-0", "--", process]).output();
+        let asked = said_by(seatbelt::kill().args(["-0", "--", process]));
         let runs = asked.is_ok_and(|asked| asked.status.success());
         !runs && !background::runs_in(path)
     });
@@ -1665,8 +1668,7 @@ fn collected(
                 (limit.warn)();
             }
             if ran >= limit.after {
-                let target = format!("-{group}");
-                let _ = seatbelt::kill().args(["-TERM", "--", &target]).output();
+                seatbelt::term_group(group);
                 let grace = Instant::now() + TERM_GRACE;
                 let mut ended = child.try_wait()?;
                 while ended.is_none() && Instant::now() < grace {
@@ -1797,6 +1799,30 @@ fn spawned<T>(spawn: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     }
 }
 
+/// Starts `command`, while this program starts no other. macOS makes a pipe, and is
+/// told only then that no other program is to have it. One that starts in between
+/// has it for as long as it runs. Whoever reads what the first one says to its end
+/// would wait for that long: a git, for a server that the operator had started.
+pub(crate) fn started(command: &mut Command) -> std::io::Result<Child> {
+    one_at_a_time(|| command.spawn())
+}
+
+/// What `does` gives, while nobody else is here.
+pub(crate) fn one_at_a_time<T>(does: impl FnOnce() -> T) -> T {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    does()
+}
+
+/// What `command` has said once it is over, [`started`] with nothing to read.
+pub(crate) fn said_by(command: &mut Command) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    started(command)?.wait_with_output()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1821,6 +1847,82 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    /// No program starts while another one is being started: no command, and nothing
+    /// that a session reads to its end. The other one could run on and hold that
+    /// open, and the session would wait for as long.
+    #[test]
+    fn programs_start_one_at_a_time() {
+        use crate::drive::{attach, background, mcp_link, tool_loop};
+        let ground = Ground::make("one-at-a-time");
+        let (tree, file) = (&ground.tree, ground.outside.join("secret"));
+        let (open, policy) = (Confinement::Unconfined, Policy::unconfined());
+        let mut ended = process::Command::new("true");
+        let mut ended = seatbelt::spawn_leading_a_group(&mut ended).expect("it starts");
+        ended.wait().expect("it ends");
+        let group = ended.id();
+        let left = tree.join(format!("diet-output-{group}-0"));
+        fs::write(&left, "").expect("a file");
+        let places: [(&str, &dyn Fn()); 11] = [
+            // The next one waits for its pipes already, whether this waits or not.
+            ("a command's start", &|| {
+                let mut leads = process::Command::new("true");
+                let leads = seatbelt::spawn_leading_a_group(&mut leads);
+                leads.expect("it starts").wait().expect("it ends");
+            }),
+            ("a command", &|| {
+                let ran = open.run(&policy, tree, &argv(&["true"]));
+                assert_eq!(ran.expect("it ran").exit, Some(0));
+            }),
+            ("a git", &|| {
+                assert!(tool_loop::git_reading(tree, &["--version"]).is_some());
+            }),
+            ("an alias", &|| {
+                assert_eq!(tool_loop::git_alias(tree, "none"), None);
+            }),
+            ("a reference", &|| {
+                assert!(tool_loop::porcelain(tree).starts_with("git status failed"));
+            }),
+            ("a group", &|| assert!(!background::group_runs(group))),
+            ("a timeout", &|| seatbelt::term_group(group)),
+            ("the runner", &|| {
+                let runner = Seatbelt::at(PathBuf::from("/usr/bin/true"));
+                runner.validated(&policy).expect("it runs");
+            }),
+            ("a killed process", &|| {
+                super::remove_left_behind(tree);
+                assert!(!left.exists());
+            }),
+            ("an MCP server", &|| {
+                let server = mcp_link::Link::open(process::Command::new("true"));
+                server.expect("it starts").until_ended();
+            }),
+            ("an attachment", &|| {
+                let read = attach::confined(&open, &policy, tree, &file, PATIENCE);
+                assert_eq!(read.expect("it is read"), b"s3cret\n");
+            }),
+        ];
+        let mut early = Vec::new();
+        for (place, starts) in places {
+            let over = std::sync::atomic::AtomicBool::new(false);
+            let (begins, begun) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    super::one_at_a_time(|| {
+                        begins.send(()).expect("the test waits");
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        over.store(true, std::sync::atomic::Ordering::SeqCst);
+                    });
+                });
+                begun.recv().expect("the first one starts");
+                starts();
+                if !over.load(std::sync::atomic::Ordering::SeqCst) {
+                    early.push(place);
+                }
+            });
+        }
+        assert_eq!(early, [""; 0], "these did not wait");
     }
 
     /// A worktree, and a sibling directory the policy does not bind.

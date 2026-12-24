@@ -12,8 +12,8 @@
  * node waits on, which is what the gaps overlay outlines.
  */
 
-import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, McpServer, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
-import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST, needsOf } from '../drive/log.ts';
+import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, McpServer, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, TakenBack, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
+import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST, heldAndTakenBack, holding, needsOf } from '../drive/log.ts';
 import { receiptOf } from './receipt.ts';
 import type { Receipt } from './receipt.ts';
 import { respelled } from '../drive/spelling.ts';
@@ -301,6 +301,8 @@ export interface ToolNode extends Provenance {
   readonly ruled?: { readonly choice: string; readonly to: string };
   /** Running, it is near its timeout (log v7's `timeout.near`, #613): its timeout, and when the warning came. */
   readonly nearTimeout?: { readonly timeoutMs: number; readonly at: number };
+  /** It has not begun: it waits for the first copy of the project's files (log v59's `files.awaited`, #1180). */
+  readonly copying?: true;
   /** The timeout that ended it (log v7's `timeout_ms`, #613): such a command has no exit status. */
   readonly timedOutMs?: number;
   /** The policy it failed under: the Seatbelt profile's sha256. */
@@ -404,6 +406,39 @@ export interface ServerNode extends Provenance {
   readonly endedAt: number;
 }
 
+/**
+ * A turn that the operator took back (#1180), where it stood: the model has nothing of it. It names no turn, since the
+ * next one has its number.
+ */
+export interface UndoneNode extends Provenance {
+  readonly kind: 'undone';
+  /** Its `turn.undone` line. */
+  readonly id: string;
+  /** What they had said in it, and the files that they had attached. */
+  readonly text: string;
+  readonly files?: readonly FileRef[];
+  /** The last thing that the model said in it, as far as it came. Empty where it said nothing. */
+  readonly answer: string;
+  /** Whether a command of the model's or a server's tool ran in it: git's ignored files that it changed are not known. */
+  readonly ran: boolean;
+  /** The files that are again as they were before it, and the ones that stay as they are, each with why; and how many more of each. */
+  readonly back: readonly string[];
+  readonly backMore: number;
+  readonly left: NonNullable<LineOf<'turn.undone'>['left']>;
+  readonly leftMore: number;
+  /** The commit that it left the project at, where that is another than before: a commit of its own, or another branch. It stays there. */
+  readonly commit?: string;
+  /** The folder that holds what the turn had written, where the undo changed it or took it away. */
+  readonly keptIn?: string;
+  /** Whether it holds something that the person may have saved, while a command or a server's tool ran. They were told of the folder then. */
+  readonly mayBeTheirs: boolean;
+  /** Why every file stays as it is, where none went back. */
+  readonly allStay?: string;
+  /** The commands that it had left running, and that the undo stopped. */
+  readonly stopped: readonly string[];
+  readonly endedAt: number;
+}
+
 export type TrunkNode =
   | Folded<UserNode>
   | Folded<AssistantNode>
@@ -412,7 +447,8 @@ export type TrunkNode =
   | Folded<ModelNode>
   | Folded<EffortNode>
   | Folded<ShellNode>
-  | Folded<ServerNode>;
+  | Folded<ServerNode>
+  | Folded<UndoneNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -686,6 +722,8 @@ export interface Session {
   /** The phases the logged graph allows a meditation to move to from the current one (#563): none without a graph. */
   readonly phaseMoves: readonly string[];
   readonly eras: readonly Era[];
+  /** The files that each turn changed, whoever wrote them, by the turn (log v59, #1180): of one with no such line, its calls say what they can. */
+  readonly filesChanged: ReadonlyMap<number, LineOf<'files.changed'>>;
   /** Branches keyed by the trunk node they came from. */
   readonly branches: ReadonlyMap<string, readonly Folded<BranchNode>[]>;
   readonly memory: readonly Folded<MemoryEntry>[];
@@ -888,8 +926,9 @@ function unended(g: Generation): Omit<Generation, 'endedAt'> {
  * without an end was cut off when its program stopped, and it is drawn so, not as if it still ran.
  */
 export function fold(written: readonly LogLine[], { over = false }: { readonly over?: boolean } = {}): Session {
-  // A v7 log, or a recording, says `seam` where this vocabulary says `meditation` (#583).
-  const lines = written.map(respelled);
+  // A v7 log, or a recording, says `seam` where this vocabulary says `meditation` (#583). A turn that was taken back is
+  // not folded (#1180). Where it stood is one node, that says so.
+  const { held: lines, takenBack } = heldAndTakenBack(written.map(respelled));
   const overAt = over ? (lines.at(-1)?.t ?? 0) : undefined;
   const start = lines.find((e): e is LineOf<'session.start'> => e.kind === 'session.start');
   if (!start) {
@@ -907,6 +946,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       eras: [],
       servers: [],
       gaps: [],
+      filesChanged: new Map(),
       branches: new Map(),
       waiting: [],
       returned: [],
@@ -914,7 +954,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       keepsMemory: false,
       occupancy: [],
       now: 0,
-      events: lines.length,
+      events: written.length,
       unknown: new Map(),
       receipt: { ...receiptOf(lines), liveEntries: 0 },
     };
@@ -956,8 +996,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
   // Each call, keyed by the `seq` of its first fragment (or of its line, where none streamed); found by its request and
-  // index. `near` is the warning that it is near its timeout (#613).
-  type Call = { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; line?: LineOf<'tool_call'> };
+  // index. `near` is the warning that it is near its timeout (#613), and `copying` that it waits for the files (#1180).
+  type Call = { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; copying?: boolean; line?: LineOf<'tool_call'> };
   const calls = new Map<number, Call>();
   const callAt = new Map<string, number>();
   // The calls of each answer, in order, by its request. To look for each call among all of the session's took a quarter of
@@ -1046,7 +1086,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'settled'; line: LineOf<'turn.settled'>; earlierOutputs?: number }
     | { kind: 'model'; line: LineOf<'model.changed'> }
     | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string }
-    | { kind: 'server'; line: LineOf<'mcp.ended'> };
+    | { kind: 'server'; line: LineOf<'mcp.ended'> }
+    | ({ kind: 'undone' } & TakenBack);
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
     {
@@ -1089,8 +1130,15 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The state as the log says it, when it says it (`diet` logs every move; a script logs only the end).
   let settledTo: LineOf<'settlement'>['to'] | undefined;
   let queuedFork: { readonly question: string; readonly t: number } | undefined;
+  const filesChanged = new Map<number, LineOf<'files.changed'>>();
+  // The turns that were taken back and stood before the line SEQ.
+  let drawn = 0;
+  const undoneBefore = (seq: number) => {
+    for (; takenBack[drawn] !== undefined && takenBack[drawn]!.undone.from < seq; drawn += 1) era().slots.push({ kind: 'undone', ...takenBack[drawn]! });
+  };
 
   for (const e of lines) {
+    undoneBefore(e.seq);
     switch (e.kind) {
       case 'session.start':
         version = e.version;
@@ -1362,7 +1410,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             state: 'live',
             ...base,
             ...(e.op !== 'add' && e.op !== 'supersede' ? { op: e.op } : {}),
-            ...(e.tangent !== undefined ? { tangent: e.tangent } : {}),
+            // One made in a tangent that an undo has taken back since is in none.
+            ...(e.tangent !== undefined && e.tangent === openTangent ? { tangent: e.tangent } : {}),
             ...(e.lane !== undefined ? { lane: e.lane } : {}),
             ...(source !== undefined ? { source } : {}),
             ...(e.entry.pinned === true ? { pinned: true as const } : {}),
@@ -1415,6 +1464,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (shell) shell.end = e;
         break;
       }
+      case 'files.changed':
+        filesChanged.set(e.turn, e);
+        break;
+      // It is drawn where its turn stood.
+      case 'turn.undone':
+        break;
       case 'notice':
         if (e.shell !== undefined) {
           const message = joined ?? asks.get(e.turn)?.seq;
@@ -1439,6 +1494,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'timeout.near': {
         const warned = callNamed(e.request, e.call);
         if (warned) warned.near = e;
+        break;
+      }
+      // A call that waits for the first copy of the project's files (#1180), and the same call once it waits no more.
+      case 'files.awaited': {
+        const waits = callNamed(e.request, e.call);
+        if (waits) waits.copying = e.wait_ms === undefined;
         break;
       }
       // A fork screened out of its gap (#611): no branch to draw; folded into no node yet.
@@ -1795,6 +1856,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             startedAt,
             running: line === undefined && cutOff === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
             ...(line === undefined && c.near ? { nearTimeout: { timeoutMs: c.near.timeout_ms, at: c.near.t } } : {}),
+            ...(line === undefined && c.copying === true ? { copying: true as const } : {}),
             ...(line !== undefined ? {} : cutOff ? { outcome: 'capped', endedAt: cutOff.t } : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : unanswered.has(slot.call) ? { writing: true as const } : notBegun.has(slot.call) ? { waiting: true as const } : {}),
             ...(line
               ? {
@@ -1927,6 +1989,29 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(said !== undefined ? { said } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
+          });
+        }
+        case 'undone': {
+          const { undone, said, answer, ran, mayBeTheirs } = slot;
+          const files = said.flatMap((own) => own.files ?? []);
+          return brand<UndoneNode>({
+            kind: 'undone',
+            id: id(undone.seq),
+            text: said.map(({ text }) => text).join('\n\n'),
+            ...(files.length > 0 ? { files } : {}),
+            answer,
+            ran,
+            mayBeTheirs,
+            back: undone.back ?? [],
+            backMore: undone.back_more ?? 0,
+            left: undone.left ?? [],
+            leftMore: undone.left_more ?? 0,
+            ...(undone.commit !== undefined ? { commit: undone.commit } : {}),
+            ...(undone.kept_in !== undefined ? { keptIn: undone.kept_in } : {}),
+            ...(undone.all_stay !== undefined ? { allStay: undone.all_stay } : {}),
+            stopped: undone.stopped ?? [],
+            endedAt: undone.t,
+            ...provenance(undone, ...said),
           });
         }
       }
@@ -2105,12 +2190,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       : {}),
     phaseMoves: (start.phase_transitions ?? []).filter((move) => move.from === phase).map((move) => move.to),
     eras: builtEras,
+    filesChanged,
     branches,
     memory,
     keepsMemory: start.fork_delivery !== undefined,
     occupancy,
     now: lines.at(-1)?.t ?? 0,
-    events: lines.length,
+    events: written.length,
     unknown,
     receipt: { ...receiptOf(lines), liveEntries: memory.filter((m) => m.state === 'live').length },
   };
@@ -2163,7 +2249,7 @@ function foldOnto(session: Session, log: readonly LogLine[], few: readonly LogLi
     ...session,
     ...(onTrunk ? { eras: [...session.eras.slice(0, -1), { ...era, nodes }] } : {}),
     ...(beside ? { branches } : {}),
-    ...(counting ? { receipt: { ...receiptOf(few.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
+    ...(counting ? { receipt: { ...receiptOf(holding(few.map(respelled))), liveEntries: session.receipt.liveEntries } } : {}),
     now: last.t,
     events: log.length,
   };

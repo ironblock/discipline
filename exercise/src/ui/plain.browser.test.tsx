@@ -18,12 +18,12 @@ import { placed } from '../drive/recorded.ts';
 import { REPLAY_ONLY } from '../drive/replay-only.ts';
 import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { nativeShell } from '../drive/shell.ts';
-import type { Ack, Command, Prompt, Refusal, Uploaded } from '../drive/transport.ts';
+import type { Ack, AsksFirst, Command, Prompt, Refusal, Uploaded } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import type { Returned, SessionState } from '../session/fold.ts';
 import { PHASE_PROPOSED, PHASE_RULED_CONTINUE } from '../drive/served/phase-proposal.ts';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
-import { Day, flag, MADE } from '../stories/day.ts';
+import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import '../theme/tokens.css';
 import '../theme/themes/index.ts';
 import { Composer } from './Composer.tsx';
@@ -97,7 +97,7 @@ async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, {
 
 /** What a drive does with a message, one that is said meanwhile, and a stop. */
 const asDriven = (day: Day) => (command: Command) => {
-  const files = 'files' in command && command.files ? { files: command.files.map((digest) => ({ ...SCENE_REF, path: `files/${digest}`, sha256: digest })) } : {};
+  const files = 'files' in command && command.kind !== 'undo' && command.files ? { files: command.files.map((digest) => ({ ...SCENE_REF, path: `files/${digest}`, sha256: digest })) } : {};
   if (command.kind === 'ask') day.asks(command.text, files);
   if (command.kind === 'steer') {
     day.adds(command.text, false, files);
@@ -509,6 +509,426 @@ test('a message that the model never read is in the box again, and the box says 
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text: 'Use pnpm.' });
   await expect.poll(says).toBe('');
+});
+
+/** What a drive does with an undo, also: the files that went back, and the ones that stay. */
+const alsoUndoes = (day: Day, more: Record<string, unknown> = {}) => (command: Command) => {
+  if (command.kind === 'undo') day.undoes(more);
+  else return asDriven(day)(command);
+};
+const undoButton = (name = 'Undo') => page.getByRole('button', { name, exact: true });
+/** The same after an undo, until something new is asked. */
+const TOO = 'Undo this turn too';
+/** A turn in which the person says ASKS, and the model answers. */
+const turnOf = (day: Day, asks: string) => day.asks(asks).step({ says: 'Done.' }).ends();
+
+test('Undo under the last turn takes it back: the words are in the box, to be changed and sent, and a line says what became of the files', async () => {
+  const day = turnOf(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 5, removed: 0 }]), 'Now rename it.').changes([{ path: 'a.ts', added: 1, removed: 1 }, { path: 'b.ts', added: 2, removed: 0 }]);
+  const { sent } = await live(day, alsoUndoes(day, { back: ['a.ts', 'b.ts'], left: [{ path: '.env', why: 'ignored' }] }));
+  // It stands beside the files of that turn, under it and under no other.
+  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 lines taken outUndo']);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(field()).toHaveValue('Now rename it.');
+  await expect.element(field()).toHaveFocus();
+  expect(says()).toBe('The model no longer has this. You can change it and send it.');
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-line')?.textContent).toBe('You took backNow rename it.2 files are as before');
+  expect(document.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('.env stays as it is, because git ignores it, so there is no copy of what it was.');
+  expect([...document.querySelectorAll('.ex-said')].map((said) => said.textContent)).toEqual(['Add a flag.']);
+  await userEvent.keyboard(' To --json.');
+  expect(says()).toBe('');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'ask', text: 'Now rename it. To --json.' }]);
+  // The model works now, and there is nothing to press.
+  await expect.element(undoButton()).not.toBeInTheDocument();
+});
+
+test('another undo takes the turn before that, and its words take the place of the later ones, unless the person changed those', async () => {
+  const day = turnOf(turnOf(turnOf(new Day(), 'One.'), 'Two.'), 'Three.');
+  const { sent } = await live(day, alsoUndoes(day));
+  const goesBack = async (to: string, named?: string) => {
+    await settle(CONFIRM_AFTER_MS);
+    await userEvent.click(undoButton(named));
+    await expect.element(field()).toHaveValue(to);
+  };
+  await goesBack('Three.');
+  await goesBack('Two.', TOO);
+  await userEvent.keyboard(' And a half.');
+  await goesBack('One.\n\nTwo. And a half.', TOO);
+  expect(sent).toEqual([3, 2, 1].map((turn) => ({ kind: 'undo', turn })));
+  await expect.poll(() => [...document.querySelectorAll('.ex-undone .ex-line__what')].map((line) => line.textContent)).toEqual(['One.', 'Two.', 'Three.']);
+  await expect.element(undoButton(TOO)).not.toBeInTheDocument();
+  // What left the box is in the line of its turn, and goes back from there.
+  await userEvent.click(page.getByRole('button', { name: /^You took back Three/ }));
+  await userEvent.click(page.getByRole('button', { name: 'Put it back in the box' }));
+  await expect.element(field()).toHaveValue('Three.\n\nOne.\n\nTwo. And a half.');
+  // Something new was asked: the next undo is a first one again.
+  await session(turnOf(day, 'Four.').log);
+  await expect.element(undoButton()).toBeVisible();
+  // A page that draws nothing for a while, as one in the background does, has it right too.
+  await session(turnOf(day, 'Five.').undoes().log);
+  await expect.element(undoButton(TOO)).toBeVisible();
+});
+
+test('a second press on Undo, fast or slow, takes no second turn before a person could see that the first is gone', async () => {
+  const day = turnOf(turnOf(new Day(), 'One.'), 'Two.');
+  const { sent } = await live(day, alsoUndoes(day));
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.dblClick(undoButton());
+  await expect.poll(() => document.querySelectorAll('.ex-undone').length).toBe(1);
+  await userEvent.click(undoButton(TOO));
+  await settle(CONFIRM_AFTER_MS);
+  expect(sent).toEqual([{ kind: 'undo', turn: 2 }]);
+  await userEvent.click(undoButton(TOO));
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'undo', turn: 1 });
+});
+
+/** The page of DAY on a drive that answers when the test says so. */
+async function asking(day: Day) {
+  const sent: Command[] = [];
+  let answers: (ack: Ack) => void = () => {};
+  const composer = { phases: PHASES, tangents: true, slashCommands: async () => ({ commands: [], left_out: [] }), dispatch: (command: Command) => (sent.push(command), new Promise<Ack>((resolve) => (answers = resolve))) };
+  const at = () => session(day.log, { composer });
+  await at();
+  const undone = (asks?: AsksFirst) => answers(asks ? { ok: false, refused: 'asks-first', asks } : { ok: true });
+  /** The person presses Undo, and the drive ASKS first. */
+  const press = async (asks: AsksFirst) => {
+    await settle(CONFIRM_AFTER_MS);
+    await userEvent.click(undoButton());
+    undone(asks);
+    await settle(CONFIRM_AFTER_MS);
+  };
+  return { sent, at, undone, press, question: page.getByRole('alertdialog') };
+}
+const COMMAND = { name: 'bash', args: { command: 'npm run format' }, gave: '' };
+/** A turn whose command changed PATHS. */
+const formatted = (...paths: string[]) =>
+  new Day().asks('Format it.').step({ calls: [COMMAND] }).step({ says: 'Done.' }).ends().changes(paths.map((path) => ({ path, added: 1, removed: 1, by_command: true })));
+const FEW: AsksFirst = { byCommand: ['a.ts'], more: 0 };
+
+test('what the drive asks before an undo stands over the box, and Cancel and Esc leave everything', async () => {
+  const day = formatted();
+  const { sent, at, undone, press, question } = await asking(day);
+  await press({ byCommand: Array.from({ length: 7 }, (_, i) => `b-${i}.ts`), more: 2 });
+  await expect.element(question).toHaveAccessibleName('undo the last turn');
+  await expect.element(question).toHaveAccessibleDescription(/^These files changed while a command or a tool ran: b-0\.ts .* and 4 more If you saved something in one of them then, .* Files that git ignores, such as \.env or node_modules, are not looked at\. They stay as they are\.$/);
+  expect([...document.querySelectorAll('.ex-question li')].map((file) => file.textContent)).toEqual(['b-0.ts', 'b-1.ts', 'b-2.ts', 'b-3.ts', 'b-4.ts', 'and 4 more']);
+  expect([...document.querySelectorAll('.ex-question button')].map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Undo, but leave these files', 'Cancel']);
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(field()).toHaveFocus();
+  // The command asks the same, and the keyboard is at the question then. After a no it is out of the box.
+  await userEvent.keyboard('/undo{Enter}');
+  undone(FEW);
+  await expect.element(question).toHaveFocus();
+  // It is at no answer yet, so whoever begins to type now presses none. Tab goes to the first of them.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.keyboard('And then the tests.{Enter}');
+  await expect.element(question).toBeVisible();
+  expect(sent).toHaveLength(2);
+  await userEvent.keyboard('{Tab}');
+  await expect.element(page.getByRole('button', { name: 'Undo the turn' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(field()).toHaveValue('');
+  await expect.element(field()).toHaveFocus();
+  // Whoever writes on while the drive looks is not taken away from the box: a space would answer the question.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await userEvent.keyboard('And then');
+  undone(FEW);
+  await expect.element(question).toBeVisible();
+  await userEvent.keyboard(' the tests.');
+  await expect.element(field()).toHaveValue('And then the tests.');
+  // A question that another turn has made pointless goes, and does not come back. Nor does one come for a turn that is not the last now.
+  day.asks('Go on.');
+  await at();
+  await expect.element(question).not.toBeInTheDocument();
+  day.step({ says: 'Done.' }).ends().undoes();
+  await at();
+  await expect.element(undoButton(TOO)).toBeVisible();
+  await expect.element(question).not.toBeInTheDocument();
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton(TOO));
+  day.asks('Go on.');
+  await at();
+  undone(FEW);
+  await settle(50);
+  await expect.element(question).not.toBeInTheDocument();
+  expect(sent).toEqual(Array.from({ length: 4 }, () => ({ kind: 'undo', turn: 1 })));
+});
+
+test('a yes takes the turn back, and until the drive has answered the question says that it is at work', async () => {
+  const day = formatted('a.ts');
+  const { sent, at, undone, press, question } = await asking(day);
+  await press(FEW);
+  await userEvent.click(page.getByRole('button', { name: 'Undo the turn' }));
+  await expect.element(page.getByRole('button', { name: 'Undoing the turn…' })).toBeDisabled();
+  expect(says()).toBe('Undoing the turn…');
+  await userEvent.keyboard('{Escape}');
+  day.undoes({ back: ['a.ts'], kept_in: '~/logs/undone-1-1', stopped: ['npm run dev -- --port 5190\n'] });
+  await at();
+  await expect.element(question).toBeVisible();
+  undone();
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(field()).toHaveValue('Format it.');
+  expect(sent).toEqual([{ kind: 'undo', turn: 1 }, { kind: 'undo', turn: 1, files: 'back' }]);
+  // The question had promised the folder, so nobody has to open the line for it.
+  const marks = [...document.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent);
+  expect(marks).toEqual(['The undo stopped a command that still ran in the background: npm run dev -- --port 5190', 'What the turn had written is in this folder: ~/logs/undone-1-1']);
+  // The line of the turn opens to its answer too, and says what an undo does not look at.
+  await userEvent.click(page.getByRole('button', { name: /^You took back/ }));
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toMatch(/^Format it\.Done\.The model has nothing of this turn\..*As before the turn:a\.tsFiles that git ignores, such as \.env or node_modules, are not looked at\./);
+});
+
+test('the files that a command changed can stay while the turn goes, and then the folder of the copies is in the opened line', async () => {
+  const day = formatted('a.ts');
+  const { sent, at, undone, press } = await asking(day);
+  await press(FEW);
+  await userEvent.click(page.getByRole('button', { name: 'Undo, but leave this file' }));
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'undo', turn: 1, files: 'leave' });
+  day.undoes({ back: ['b.ts'], left: [{ path: 'a.ts', why: 'as-asked' }], kept_in: '~/logs/undone-1-1' });
+  await at();
+  undone();
+  const marks = () => [...document.querySelectorAll<HTMLElement>('.ex-undone > .ex-mark')];
+  await expect.poll(() => marks().map((mark) => mark.textContent)).toEqual(['a.ts stays as it is, as you asked.']);
+  expect(marks().some((mark) => mark.dataset['lost'] !== undefined), 'nothing to warn of').toBe(false);
+  await userEvent.click(page.getByRole('button', { name: /^You took back/ }));
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toContain('What the turn had written is in this folder:~/logs/undone-1-1Not as before the turn:a.ts, because you asked for that');
+});
+
+test('where no file can go back, the question is whether the conversation goes alone, and the files are named', async () => {
+  const day = turnOf(new Day(), 'Set the port.');
+  const { sent, at, undone, press, question } = await asking(day);
+  await press({ left: [{ path: '.env', why: 'ignored' }, { path: 'a.ts', why: 'changed-since' }], more: 0 });
+  await expect.element(question).toHaveAccessibleName('take back only the conversation');
+  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back..env stays as it is, because git ignores it, so there is no copy of what it wasa.ts stays as it is, because it was changed after the turnTake back the conversationCancel');
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  await press({ left: [{ path: 'a.ts' }], more: 3, allStay: 'The turn switched the project to another branch, other.' });
+  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back. The turn switched the project to another branch, other. These files stay as they are:a.tsand 3 moreTake back the conversationCancel');
+  await userEvent.click(page.getByRole('button', { name: 'Take back the conversation' }));
+  await expect.element(page.getByRole('button', { name: 'Taking back the conversation…' })).toBeDisabled();
+  expect(sent.at(-1)).toEqual({ kind: 'undo', turn: 1, files: 'leave' });
+  // The files are named after it too.
+  day.undoes({ all_stay: 'The turn switched the project to another branch, other.', left: ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((path) => ({ path })), left_more: 3 });
+  await at();
+  undone();
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('a.ts, b.ts, c.ts and 4 more stay as the turn left them. The turn switched the project to another branch, other.');
+  await userEvent.click(page.getByRole('button', { name: /^You took back/ }));
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toContain('Not as before the turn:a.tsb.tsc.tsd.ts3 more');
+});
+
+/** Does IN a window of WIDTH what the test is about, and gives it its size back. */
+async function inWindow(width: number, does: () => Promise<void>) {
+  const was = [window.innerWidth, window.innerHeight] as const;
+  await page.viewport(width, 780);
+  try {
+    await does();
+  } finally {
+    await page.viewport(...was);
+  }
+}
+
+test('in a narrow window a long path or a long name breaks in the question, and pushes no answer out of it', async () => {
+  await inWindow(390, async () => {
+    const { press } = await asking(formatted());
+    const within = (el: Element) => {
+      const { left, right } = el.getBoundingClientRect();
+      return left >= 0 && right <= 390;
+    };
+    const wide = () => [...document.querySelectorAll('.ex-question :is(button, code, p)')].filter((el) => !within(el)).map((el) => el.textContent);
+    await press({ left: [], more: 0, allStay: `The turn switched the project to another branch, ${'a'.repeat(90)}.` });
+    expect(wide(), 'a long name of a branch').toEqual([]);
+    await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+    await press({ byCommand: [`services/${'customer-account/src/main/java/com/example/'.repeat(3)}CustomerAccountServiceImplTest.java`], more: 0 });
+    expect(wide(), 'a long path').toEqual([]);
+    expect(document.documentElement.scrollWidth).toBe(390);
+  });
+});
+
+test('what the box says stands between its buttons and moves nothing, and where there is no room for it there it has a row over them', async () => {
+  // The name of the model is as long as they come.
+  const model = 'mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit';
+  const picking = { list: async () => [model, 'another'].map((id) => ({ id, context: 131_072 })), change: async () => ({ ok: true as const }), effort: async () => ({ ok: true as const }) };
+  // In a session whose model cannot be changed its name is no button, and its hint has all of it.
+  for (const [width, picks] of [[1100, true], [640, true], [390, true], [340, true], [390, false]] as const) {
+    await inWindow(width, async () => {
+      const day = new Day({ model }).asks('Add a flag.').step({ says: 'Done.' }).ends();
+      const dispatch = async (command: Command) => (command.kind === 'undo' && day.undoes(), { ok: true as const });
+      const at = () => session(day.log, { ...(picks ? { picking } : {}), composer: { phases: PHASES, tangents: true, upload: album().upload, dispatch } });
+      await at();
+      const of = (part: string) => document.querySelector<HTMLElement>(`.ex-box ${part}`)!;
+      const rect = (part: string) => of(part).getBoundingClientRect();
+      const [bar, name, send] = [() => rect('.ex-box__bar').height, () => rect('.ex-header__model'), () => rect('[aria-label="Send"]')];
+      if (picks) await expect.element(page.getByRole('button', { name: `${model}: change the model` })).toBeVisible();
+      else expect(of('.ex-header__model').title).toBe(model);
+      expect(of('.ex-header__model').scrollWidth, 'it gives way').toBeGreaterThan(name().width);
+      expect(bar(), 'one row').toBe(32);
+      const place = send().left;
+      // In a narrow box it has all the room beside the buttons, up to its most.
+      if (width < 600) expect(name().width > 127 || name().left - rect('[aria-label="Attach a picture"]').right < 12).toBe(true);
+      await settle(CONFIRM_AFTER_MS);
+      await userEvent.click(undoButton());
+      await at();
+      await expect.poll(says).toBe('The model no longer has this. You can change it and send it.');
+      const note = rect('.ex-box__says');
+      if (width < 600) {
+        expect([note.width, note.bottom <= send().top]).toEqual([rect('.ex-box__bar').width, true]);
+        expect(bar(), 'as much more as the note needs').toBeLessThan(32 + note.height + 8);
+      } else {
+        // On a wide page nothing moves. Between the two, how many lines it has depends on the system's font, and the row
+        // is as tall as they are.
+        if (width === 1100) expect(bar(), 'one row still').toBe(32);
+        else expect(bar(), 'no taller than the note').toBeLessThan(Math.max(32, note.height) + 1);
+        expect(note.width).toBeGreaterThan(100);
+      }
+      // The name and the button that sends stand in one row, inside the box, and the button is as far from its side as before.
+      expect(Math.abs(send().top + send().height / 2 - name().top - name().height / 2)).toBeLessThan(4);
+      expect(send().left).toBeCloseTo(place);
+      expect(send().right).toBeLessThanOrEqual(rect('.ex-box__field').right);
+    });
+    act(() => root?.unmount());
+    root = createRoot(host);
+  }
+});
+
+test('Undo says that it is at work until the drive has answered, and why it was not taken', async () => {
+  let answers: (ack: Ack) => void = () => {};
+  const dispatch = () => new Promise<Ack>((resolve) => (answers = resolve));
+  await session(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 1, removed: 1 }]).log, { composer: { phases: PHASES, tangents: true, dispatch } });
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(page.getByRole('button', { name: 'Undoing…' })).toBeDisabled();
+  expect(says()).toBe('Undoing the turn…');
+  answers({ ok: false, refused: 'in-flight' });
+  await expect.element(undoButton()).toBeEnabled();
+  await expect.poll(says).toMatch(/^Not taken: /);
+});
+
+test('/undo does what the button does, and the box says why it does not', async () => {
+  const day = turnOf(new Day(), 'Add a flag.');
+  const slashCommands = async () => ({ commands: [], left_out: [] });
+  const sent: Command[] = [];
+  const at = async (more: Partial<SessionViewProps['composer']> = {}) => session(day.log, { composer: { phases: PHASES, tangents: true, slashCommands, dispatch: async (command) => (sent.push(command), { ok: true }), ...more } });
+  await at();
+  await userEvent.keyboard('/und');
+  await expect.poll(() => document.querySelector('[role="option"]')?.textContent).toBe('/undo takes back your last message, and what the model did after it');
+  await userEvent.keyboard('o{Escape}');
+  await expect.poll(says).toBe('Enter takes back your last message, and what the model did after it.');
+  await userEvent.keyboard(' it{Enter}');
+  await expect.poll(says).toBe('Not taken: /undo takes no words after it.');
+  await userEvent.keyboard('{Backspace}{Backspace}{Backspace}{Enter}');
+  await expect.element(field()).toHaveValue('Add a flag.');
+  expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+  day.undoes();
+  await at();
+  await userEvent.clear(field());
+  await userEvent.keyboard('/undo{Enter}');
+  await expect.poll(says).toBe('Not taken: there is no turn of this session to take back.');
+  day.asks('Go on.');
+  await at();
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('Not taken: the model still works. Stop it first.');
+  day.step({ says: 'Done.' }).ends();
+  await at({ dispatch: async () => ({ ok: false, refused: 'tangent-open' }) });
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('Not taken: a tangent is open -- end it first.');
+  // What was refused stays in the box.
+  await expect.element(field()).toHaveValue('/undo');
+  expect(sent).toHaveLength(1);
+});
+
+test('Undo goes from under a turn as the next one begins, and nothing that stands under it moves', async () => {
+  const shell = { kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' };
+  for (const changes of [[], [{ path: 'a.ts', added: 1, removed: 1 }]]) {
+    const day = turnOf(new Day(), 'Add a flag.').changes(changes);
+    const own = day.put(shell);
+    day.put({ kind: 'shell.ended', shell: own, outcome: 'exited', exit: 0, shown: 'a.ts' });
+    await session(day.log);
+    const at = () => ['.ex-answer', `[data-id="${own}"]`].map((of) => document.querySelector(of)!.getBoundingClientRect().top + window.scrollY);
+    const was = at();
+    await expect.element(undoButton()).toBeVisible();
+    // It covers nothing: not the button that copies the answer, whatever that one says, and not the command under it.
+    const { left, top, width, height } = undoButton().element().getBoundingClientRect();
+    const copies = page.getByRole('button', { name: 'Copy' }).first().element();
+    // Where the two are in one row, the other one is seen too, wherever the pointer is.
+    await userEvent.hover(field());
+    expect(getComputedStyle(copies.parentElement!).opacity).toBe(changes.length === 0 ? '1' : '0');
+    const copy = copies.getBoundingClientRect();
+    // That one is where it is under every answer: its word begins where the answer does, but for a border that is not seen.
+    expect(copy.left + parseFloat(getComputedStyle(copies).paddingLeft) - document.querySelector('.ex-answer')!.getBoundingClientRect().left).toBeLessThan(1.5);
+    copies.textContent = 'not copied';
+    if (changes.length === 0) {
+      expect(left + parseFloat(getComputedStyle(undoButton().element()).paddingLeft)).toBeGreaterThan(copies.getBoundingClientRect().right);
+      expect([top, height], 'on one line').toEqual([copy.top, copy.height]);
+    }
+    copies.textContent = 'Copy';
+    expect(document.elementFromPoint(left + width / 2, top + height / 2)?.textContent).toBe('Undo');
+    day.asks('Now the tests.');
+    await session(day.log);
+    await expect.element(undoButton()).not.toBeInTheDocument();
+    expect(at()).toEqual(was);
+    act(() => root?.unmount());
+    root = createRoot(host);
+  }
+});
+
+test('what the person had said while the turn ran comes back with it, and so does a picture', async () => {
+  const files = [SCENE_REF];
+  const day = new Day().asks('What is this?', { files }).adds('Be brief.', true).step({ says: 'A scene.' }).ends();
+  let there = true;
+  const file = async () => (there ? { kind: 'bytes' as const, bytes: SCENE_PNG } : { kind: 'not-found' as const });
+  const sent: Command[] = [];
+  const dispatch = async (command: Command) => (sent.push(command), command.kind === 'undo' ? (day.undoes(), { ok: true as const }) : { ok: true as const });
+  const at = () => session(day.log, { files: file, composer: { phases: PHASES, tangents: true, upload: async () => ({ ok: false, refused: 'not-a-png' }), dispatch } });
+  await at();
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(field()).toHaveValue('What is this?\n\nBe brief.');
+  await expect.poll(() => document.querySelectorAll('.ex-box__files img').length).toBe(1);
+  await at();
+  await userEvent.click(page.getByRole('button', { name: 'Send' }));
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text: 'What is this?\n\nBe brief.', files: [SCENE_REF.sha256] });
+  // With the words of a later turn its picture leaves the box too.
+  // And so does the mark of one that cannot be read back.
+  for (const lost of [0, 1]) {
+    there = lost === 0;
+    turnOf(day, 'Something else.').asks('And this?', { files }).step({ says: 'The same.' }).ends();
+    await at();
+    for (const [text, pictures, named] of [['And this?', 1, 'Undo'], ['Something else.', 0, TOO]] as const) {
+      await settle(CONFIRM_AFTER_MS);
+      await userEvent.click(undoButton(named));
+      await expect.element(field()).toHaveValue(text);
+      await expect.poll(() => [document.querySelectorAll('.ex-box__files img').length, missing().length]).toEqual(lost === 0 ? [pictures, 0] : [0, pictures]);
+      await at();
+    }
+  }
+});
+
+test('a file that a command changed opens to its lines, and one whose lines are not here says so', async () => {
+  const lines = new TextEncoder().encode(JSON.stringify({ 'a.ts': '@@ -8,2 +8,3 @@\n before\n+const json = true;\n after\n', 'other.ts': '' }));
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', lines))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const edit = { name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y\nz' }, gave: EDITED('a.ts') };
+  const day = new Day().asks('Format it.').step({ calls: [edit, { name: 'bash', args: { command: 'npm run format' }, gave: '' }] }).step({ says: 'Done.' }).ends();
+  const files = async (sha256: string) => (sha256 === digest ? { kind: 'bytes' as const, bytes: lines } : { kind: 'not-found' as const });
+  const row = () => document.querySelector('.ex-came__row')?.textContent;
+  await session(day.log, { files });
+  expect(row()).toBe('Changed 1 file+2 −12 lines added, 1 lines taken outUndo');
+  // The log names them all a moment after the turn is over.
+  day.changes([{ path: 'a.ts', added: 1, removed: 0 }], { lines_sha256: digest });
+  await session(day.log, { files });
+  expect(row()).toBe('Changed 1 file+1 1 lines added, 0 lines taken outUndo');
+  day.undoes().asks('Format it.').step({ calls: [edit] }).step({ says: 'Done.' }).ends();
+  day.changes([{ path: 'a.ts', added: 1, removed: 0 }, { path: 'logo.png' }, { path: 'old.ts', change: 'gone', added: 0, removed: 4 }], { lines_sha256: digest });
+  await session(day.log, { files });
+  await userEvent.click(page.getByRole('button', { name: /^Changed 3 files/ }));
+  const file = (name: string) => [...document.querySelectorAll<HTMLElement>('.ex-came li > .ex-line')].find((line) => line.textContent?.startsWith(name))!;
+  expect(['a.ts', 'logo.png', 'old.ts'].map((name) => file(name).textContent)).toEqual(['a.ts+1 1 lines added, 0 lines taken out', 'logo.png', 'old.tsdeleted −40 lines added, 4 lines taken out']);
+  await userEvent.click(file('a.ts'));
+  await expect.poll(() => [...document.querySelectorAll('.ex-diff > *')].map((row) => row.textContent)).toEqual(['… 7 unchanged lines', ' before', '+added: const json = true;', ' after']);
+  await userEvent.click(file('a.ts'));
+  await userEvent.click(file('logo.png'));
+  await expect.poll(() => document.querySelector('.ex-came .ex-mark')?.textContent).toBe('What changed in it cannot be shown here.');
 });
 
 test('a page that is loaded again has the pictures of its draft, by their names and in their order', async () => {
@@ -1015,7 +1435,9 @@ test('the button that copies an answer lies on nothing that comes under it, and 
     const { left, width, top, height, bottom } = copy.getBoundingClientRect();
     expect(bottom, part).toBeLessThanOrEqual(next.getBoundingClientRect().top);
     const pressed = () => document.elementFromPoint(left + width / 2, top + height / 2);
-    expect(pressed(), part).not.toBe(copy);
+    // It is always seen where Undo stands beside it.
+    const seen = copy.closest('.ex-trunk__node')!.querySelector(':scope > .ex-came[data-alone]') !== null;
+    expect(pressed() === copy, part).toBe(seen);
     await userEvent.hover(copy.closest('.ex-answer')!);
     expect(pressed(), part).toBe(copy);
     await userEvent.hover(field());
@@ -1038,7 +1460,7 @@ test('the list of changed files lies over the box, and its last line can be read
   const { left, width, bottom } = panel.getBoundingClientRect();
   expect(bottom).toBeLessThanOrEqual(window.innerHeight);
   expect(panel.scrollWidth).toBe(panel.clientWidth);
-  const last = panel.lastElementChild!.getBoundingClientRect();
+  const last = [...panel.querySelectorAll('li')].at(-1)!.getBoundingClientRect();
   expect(document.elementFromPoint(left + width / 2, last.top + last.height / 2)?.closest('.ex-top__panel')).toBe(panel);
 });
 

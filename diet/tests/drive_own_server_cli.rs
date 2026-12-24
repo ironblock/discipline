@@ -2458,8 +2458,12 @@ fn a_drive_server_goes_on_with_an_earlier_session_from_where_it_stopped() {
         let said = String::from_utf8_lossy(&checked.stdout);
         assert_eq!(checked.status.code(), Some(0), "{check}: {said}");
     }
-    // Both are listed, the newest first, and it says where it goes on from.
+    // Both are listed, the newest first, and it says where it goes on from. The
+    // copies of the files go that a killed one left there.
+    let left = desk.kept.0.join("undo-copies-7.git");
+    std::fs::create_dir_all(left.join("objects")).expect("a folder");
     let listed = printed(&desk, &["sessions", &desk.kept.0.to_string_lossy()]);
+    assert!(!left.exists());
     let facts: Vec<Value> = listed
         .iter()
         .map(|line| json!([line["ask"], line["turns"], line["resumes"]]))

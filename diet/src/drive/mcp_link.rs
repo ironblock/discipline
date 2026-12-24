@@ -212,8 +212,9 @@ impl Drop for Link {
 }
 
 impl Link {
-    /// Start the server that `command` runs. Two are not started at the same
-    /// time: on macOS each could keep the other's input open.
+    /// Start the server that `command` runs, while this program starts no other
+    /// ([`crate::isolation::started`]): on macOS each could keep the other's
+    /// input open.
     ///
     /// # Errors
     ///
@@ -225,11 +226,11 @@ impl Link {
             // A group of its own, so that what ends the drive's ends no guard.
             command.process_group(0);
         }
-        let mut process = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let mut process = crate::isolation::started(&mut command)?;
         let missing = || std::io::Error::other("a pipe to it is missing");
         let mut input = process.stdin.take().ok_or_else(missing)?;
         let output = process.stdout.take().ok_or_else(missing)?;

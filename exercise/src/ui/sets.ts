@@ -330,6 +330,10 @@ export const refusalOf = registry<Refusal>({
   'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
   // A change of effort (#1182).
   'effort-fixed': { label: 'not taken: this session keeps the effort it started with', level: 'quiet' },
+  // An undo (#1180).
+  'nothing-to-undo': { label: 'not taken: there is no turn of this session to take back', level: 'quiet' },
+  'asks-first': { label: 'not taken yet: the drive asks first what is to become of the files', level: 'quiet' },
+  'not-rebuilt': { label: 'not taken: the session’s log does not say how the conversation stood before that turn', level: 'warn' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
   'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },

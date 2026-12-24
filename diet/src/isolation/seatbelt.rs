@@ -544,11 +544,9 @@ impl Seatbelt {
                 said: "nothing was composed".to_owned(),
             });
         };
-        let output =
-            super::output_of(|| Command::new(program).args(rest).output()).map_err(|why| {
-                Unavailable::ProfileRefused {
-                    said: format!("{program} could not be run: {why}"),
-                }
+        let output = super::output_of(|| super::said_by(Command::new(program).args(rest)))
+            .map_err(|why| Unavailable::ProfileRefused {
+                said: format!("{program} could not be run: {why}"),
             })?;
         if output.status.success() {
             return Ok(self);
@@ -608,6 +606,11 @@ pub(super) fn kill() -> Command {
     Command::new(KILL)
 }
 
+/// Ask every process of `group` to end.
+pub(crate) fn term_group(group: u32) {
+    let _ = super::said_by(kill().args(["-TERM", "--", &format!("-{group}")]));
+}
+
 /// Kill every process of `group`.
 ///
 /// On a Mac a signal to a group misses a process that a member is just
@@ -616,7 +619,7 @@ pub(super) fn kill() -> Command {
 /// process that has ended still counts until its parent has waited for it.
 pub(crate) fn kill_group(group: u32) {
     for _ in 0..20 {
-        let killed = kill().args(["-KILL", "--", &format!("-{group}")]).output();
+        let killed = super::said_by(kill().args(["-KILL", "--", &format!("-{group}")]));
         if !killed.is_ok_and(|killed| killed.status.success()) {
             return;
         }
@@ -627,7 +630,7 @@ pub(crate) fn kill_group(group: u32) {
 #[cfg(unix)]
 pub(super) fn spawn_leading_a_group(command: &mut Command) -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt as _;
-    command.process_group(0).spawn()
+    super::started(command.process_group(0))
 }
 
 /// Process groups are a Unix notion; on any other target (the wasm32 read

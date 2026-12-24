@@ -11,20 +11,21 @@ const READS_WITHIN_MS = 1_000;
 
 /** What Enter does with a text that names a command, or that a command put in the box. */
 export interface Meant {
-  readonly does: 'sends' | 'refills' | 'pins' | 'puts';
+  readonly does: 'sends' | 'refills' | 'pins' | 'undoes' | 'puts';
   readonly name: string;
 }
 
 /**
  * What the slash commands of the box do (`slash.ts`). READ answers a person's own, read from their files each time; PUT
- * puts a text in the box; REFILL does what the refill button does; PIN pins the words after its name; REFUSE says why
- * nothing was done. Without READ, `/` is a letter like any other.
+ * puts a text in the box; REFILL does what the refill button does; PIN pins the words after its name; UNDO takes the last
+ * turn back; REFUSE says why nothing was done. Without READ, `/` is a letter like any other.
  */
-export function useSlash({ read, put, refill, pin, refuse }: {
+export function useSlash({ read, put, refill, pin, undo, refuse }: {
   readonly read: ((signal?: AbortSignal) => Promise<SlashCommands | undefined>) | undefined;
   readonly put: (text: string) => void;
   readonly refill: () => void;
   readonly pin: (text: string) => void;
+  readonly undo: () => void;
   readonly refuse: (why: string) => void;
 }) {
   /** What the files said when they were last read. */
@@ -38,6 +39,7 @@ export function useSlash({ read, put, refill, pin, refuse }: {
     if (!named) return undefined;
     const { command, words } = named;
     if (command === 'refill') return words === '' ? refill : () => refuse('/refill takes no words after it');
+    if (command === 'undo') return words === '' ? undo : () => refuse('/undo takes no words after it');
     if (command === 'pin') return words === '' ? () => refuse('/pin needs what to pin after it') : () => pin(words);
     const { name, text: written } = command;
     // With the line breaks that a text field has, whatever the file's are.
@@ -80,6 +82,7 @@ export function useSlash({ read, put, refill, pin, refuse }: {
       const named = text.startsWith('/') ? commandIn(text, held.current?.commands ?? []) : undefined;
       if (!named) return undefined;
       if (named.command === 'refill') return { does: 'refills', name: 'refill' };
+      if (named.command === 'undo') return { does: 'undoes', name: 'undo' };
       return named.command === 'pin' ? { does: 'pins', name: 'pin' } : { does: 'puts', name: named.command.name };
     },
   };

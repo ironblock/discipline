@@ -62,7 +62,7 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
-import type { Ack, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
+import type { Ack, AsksFirst, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
 import type { Model, Models } from './shell.ts';
 
@@ -92,6 +92,19 @@ const FIRST_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 /** How long the browser retries a stream before the transport asks why (finding 4). */
 const SLOW_MS = 10_000;
+
+/** What stands beside the tag of an `asks-first` ({@link AsksFirst}), as `stands_in_the_way` of `diet/src/drive/serve.rs` writes it. */
+interface Asked {
+  readonly by_command?: readonly string[];
+  readonly left?: Extract<AsksFirst, { readonly left: unknown }>['left'];
+  readonly all_stay?: string;
+  readonly more?: number;
+}
+
+function asksFirst({ by_command: byCommand, left, all_stay: allStay, more = 0 }: Asked): AsksFirst | undefined {
+  if (byCommand) return { byCommand, more };
+  return left && { left, more, ...(allStay !== undefined ? { allStay } : {}) };
+}
 
 /** Why a closed stream is closed, from the status its resume was answered with. */
 export function whyClosed(status: number | undefined): string {
@@ -283,9 +296,10 @@ export class HttpTransport implements DriveTransport {
       return { status: reply.status, ack: answer ? { ok: true, answer } : { ok: true } };
     }
     if (reply.status === 409) {
-      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown; readonly entry?: unknown };
+      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown; readonly entry?: unknown } & Asked;
       const refused = typeof said.refused === 'string' ? said.refused : 'refused';
-      return { status: 409, ack: typeof said.entry === 'string' ? { ok: false, refused, entry: said.entry } : { ok: false, refused } };
+      const asks = refused === 'asks-first' ? asksFirst(said) : undefined;
+      return { status: 409, ack: { ok: false, refused, ...(typeof said.entry === 'string' ? { entry: said.entry } : {}), ...(asks ? { asks } : {}) } };
     }
     if (reply.status === 400) {
       // An attachment the drive would not take (#372): a digest it has no picture under, or a named path it refused -- by its check.
@@ -380,6 +394,8 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'correction', refused: command.refused, answer: command.answer };
       case 'retire-entry':
         return { kind: 'retire-entry', id: command.id };
+      case 'undo':
+        return { kind: 'undo', turn: command.turn, ...(command.files !== undefined ? { files: command.files } : {}) };
       case 'change-model':
         return { kind: 'change-model', model: command.model };
       case 'change-effort':

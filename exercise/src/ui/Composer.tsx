@@ -6,14 +6,15 @@ import { read } from '../drive/files.ts';
 import type { FileSource } from '../drive/files.ts';
 import type { FileRef } from '../drive/log.ts';
 import type { PhaseDocument, PhaseEvidence, Returned, SessionState } from '../session/fold.ts';
-import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
+import type { Ack, AsksFirst, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { asSentence, noPicture, noSuchFile, picturesGiven } from './plain.ts';
+import type { Undoable } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
-import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
+import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen, UndoQuestion } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
@@ -33,6 +34,8 @@ import './composer.css';
 export interface Box {
   /** Put a message in the box, ahead of what stands there, with the pictures that were sent with it. */
   readonly put: (text: string, files: readonly FileRef[]) => void;
+  /** Take the last turn back, as `/undo` does. */
+  readonly undo: () => Promise<void>;
 }
 
 export interface ComposerProps {
@@ -61,6 +64,8 @@ export interface ComposerProps {
   readonly foreground?: boolean;
   /** That command is near its timeout (#613): the move to the background asks itself, before the timeout kills it. */
   readonly nearTimeout?: boolean;
+  /** A call waits for the first copy of the project's files (#1180), and the turn goes on after that. */
+  readonly copying?: boolean;
   /** The model's phase proposal waiting on the operator (#124, #651): the move, its reason, and the call it is. */
   readonly proposal?: { readonly call: string; readonly from?: string; readonly to: string; readonly reason?: string; readonly evidence?: PhaseEvidence };
   /** The phase document in force (#787): its moves and its ground rules, on the phase control (#789). */
@@ -88,6 +93,8 @@ export interface ComposerProps {
   readonly returned?: readonly Returned[];
   /** The model and the level of effort, which stand in the box of the plain page. */
   readonly model?: ReactNode;
+  /** What an undo takes back now (#1180). Absent: there is no turn to take back, or the model works. */
+  readonly undo?: Undoable;
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -124,6 +131,9 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
 /** The same line for a turn whose drive takes what is said while it works. */
 const STEER_LINE = 'working · enter sends after this step · esc cancels';
 
+/** The same line while a call waits for the first copy of the project's files (#1180). */
+const COPYING_LINE = 'copying the project’s files first, so that this turn can be taken back · esc cancels';
+
 /** The same line while what is typed is a command for the shell, and not a message. */
 const SHELL_LINE = 'a command for the shell · enter runs it in the project folder';
 
@@ -136,6 +146,7 @@ const STATED: Readonly<Record<Meant['does'], (name: string) => string>> = {
   puts: (name) => `enter puts the text of /${name} in the box`,
   refills: () => 'enter refills',
   pins: () => 'enter pins it for the model to keep',
+  undoes: () => 'enter takes back your last message, and what the model did after it',
 };
 
 /** The same, as the plain page says it. */
@@ -144,6 +155,7 @@ const PLAINLY: Readonly<Record<Meant['does'], (name: string) => string>> = {
   puts: (name) => `Enter puts the text of /${name} in the box.`,
   refills: () => 'Enter makes room: the model goes on from notes on the older messages.',
   pins: () => 'Enter pins this, and the model keeps it.',
+  undoes: () => 'Enter takes back your last message, and what the model did after it.',
 };
 
 /** A SENTENCE as the state line behind Details has it, between others. */
@@ -151,6 +163,9 @@ const inLine = (sentence: string) => sentence.charAt(0).toLowerCase() + sentence
 
 /** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
 const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
+
+/** A box that holds the command to undo, and nothing else. */
+const JUST_UNDO = /^\/undo\s*$/;
 
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
@@ -215,7 +230,7 @@ async function bytesOf(picture: Named, source: FileSource | undefined) {
 /** How long an armed cancel waits for its second Esc before it lets go. */
 const CANCEL_ARMED_MS = 3_000;
 
-export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model }: ComposerProps) {
+export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, copying = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model, undo }: ComposerProps) {
   // The plain page draws the same box in fewer words.
   const { plain } = usePlain();
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
@@ -529,6 +544,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       taken();
       setNote('It is pinned. The model gets it with your next message, and keeps it.');
     },
+    undo: () => void takeBack(),
     refuse: (why) => setRefusal(`not taken: ${why}`),
   });
   const list = useCompletion({
@@ -552,8 +568,71 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     // completes and Enter runs what is typed.
     enterTakes: !shell,
   });
+  // What an undo put in the box last.
+  const undid = useRef<Undoable>(undefined);
+  // What the drive asks the person before it takes the last turn back; and whether it is at it.
+  const [asking, setAsking] = useState<{ readonly first: AsksFirst; readonly opened: boolean }>();
+  const [taking, setTaking] = useState(false);
+  // Another turn is the last one now, or one runs: the question is over.
+  const lastNow = useRef(undo?.last);
+  lastNow.current = undo?.last;
+  useEffect(() => {
+    if (!taking) setAsking(undefined);
+  }, [state, undo?.last]);
+  /**
+   * Take the last turn back (#1180). What the person had said in it is in the box then, so that they can change it and send it
+   * again. What an undo before this one put there goes, unless they have changed it. The line of its turn has it still. The
+   * drive may ask first what is to become of the FILES, and does nothing until they have said it.
+   */
+  const takeBack = async (files?: 'back' | 'leave') => {
+    if (!dispatch || sending.current) return;
+    if (!idle) return state === 'turn' ? setRefusal('not taken: the model still works. Stop it first') : answer({ ok: false, refused: 'in-flight' });
+    if (!undo) return answer({ ok: false, refused: 'nothing-to-undo' });
+    sending.current = true;
+    setTaking(true);
+    const typed = box.current;
+    const ack = await dispatch({ kind: 'undo', turn: undo.turn, ...(files !== undefined ? { files } : {}) }).finally(() => {
+      sending.current = false;
+      setTaking(false);
+    });
+    if (!ack.ok && ack.asks) {
+      setRefusal(undefined);
+      // The keyboard goes to the question, unless they write on in the box.
+      if (lastNow.current === undo.last) setAsking({ first: ack.asks, opened: box.current === typed });
+      return;
+    }
+    setAsking(undefined);
+    answer(ack);
+    if (!ack.ok) return;
+    const before = undid.current;
+    const untouched = before !== undefined && box.current === asMessage(before.text);
+    if (untouched) {
+      const pictures = before.files.map(({ sha256 }) => sha256);
+      detach(pictures);
+      setUnshown((now) => now.filter(({ sha256 }) => !pictures.includes(sha256)));
+    }
+    const rest = untouched || JUST_UNDO.test(box.current) ? '' : box.current;
+    if (rest !== box.current || !inBox(rest, undo.text)) setDraft(asMessage([undo.text, rest].filter((part) => part.trim() !== '').join('\n\n')));
+    void readBack(undo.files.map(({ sha256 }) => ({ sha256, name: RETURNED })));
+    undid.current = undo;
+    setNote('The model no longer has this. You can change it and send it.');
+    focus.bring();
+  };
+  const undoing = asking ? (
+    <UndoQuestion
+      {...asking}
+      out={taking}
+      onUndo={(files) => void takeBack(files)}
+      onCancel={() => {
+        setAsking(undefined);
+        if (JUST_UNDO.test(box.current)) setDraft('');
+        focus.bring();
+      }}
+    />
+  ) : null;
   const listId = useId();
   useImperativeHandle(ref, () => ({
+    undo: () => takeBack(),
     put: (text, files) => {
       if (!inBox(box.current, text)) setDraft(asMessage([text, box.current].filter((part) => part.trim() !== '').join('\n\n')));
       void readBack(files.map(({ sha256 }) => ({ sha256, name: RETURNED })));
@@ -674,6 +753,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     const words = () => {
       if (state === 'ended') return 'This session has ended. You can still copy what you typed.';
       if (link !== 'live') return draft.trim() === '' ? undefined : 'What you typed is kept.';
+      if (taking) return 'Undoing the turn…';
       if (cancelling) return 'Press Esc again to stop.';
       if (list.found && list.choices.length > 0) return shell ? 'Tab takes the path. Enter runs the command. Esc closes the list.' : 'Enter takes it. Esc closes the list.';
       if (refusal !== undefined) return asSentence(refusal);
@@ -694,6 +774,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
         data-state={state}
         data-shell={shell || undefined}
       >
+        {undoing}
         {held && dispatch ? <HeldQuestion unaddressed={held.unaddressed} idle={idle} onAnyway={() => run({ kind: 'refill-anyway' })} /> : null}
         {proposal && dispatch ? <PhaseQuestion to={proposal.to} reason={proposal.reason} idle={idle} onYes={() => void moveOn(proposal.call)} onNotYet={() => run({ kind: 'ratify-phase', call: proposal.call, choice: 'stay' })} /> : null}
         {tangents && open ? (
@@ -778,6 +859,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       data-link={link}
       data-shell={shell || undefined}
     >
+      {undoing}
       {/* A meditation held for the operator (#150's gate): the reconcile left their changes unaddressed, so no refill yet. */}
       {held && dispatch ? (
         <section className="ex-composer__held" aria-label="the meditation is held for you">
@@ -876,11 +958,13 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               ? 'the connection to the drive is lost · your draft is kept'
               : cancelling
                 ? 'cancel the turn? esc again'
-                : list.found && list.choices.length > 0
-                  ? shell
-                    ? SHELL_LIST_LINE
-                    : list.found.keys
-                  : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+                : taking
+                  ? 'undoing the turn…'
+                  : list.found && list.choices.length > 0
+                    ? shell
+                      ? SHELL_LIST_LINE
+                      : list.found.keys
+                    : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : copying ? COPYING_LINE : steering ? STEER_LINE : STATE_LINE[state]))}
           {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
           {pictures > 0 && !headed && !allGiven(draft, given) ? ` · ${inLine(picturesGiven(pictures))}` : null}
           {noFile.length > 0 ? ` · ${inLine(noSuchFile(noFile))}` : null}

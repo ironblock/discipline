@@ -23,7 +23,7 @@ import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { PHASE_PROPOSED, PHASE_PROPOSED_WITH_MEMORY } from '../drive/served/phase-proposal.ts';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
 import { respelled } from '../drive/spelling.ts';
-import type { Command, Prompt } from '../drive/transport.ts';
+import type { AsksFirst, Command, Prompt } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import type { Session } from '../session/fold.ts';
 import type { Picking } from '../ui/Models.tsx';
@@ -46,7 +46,11 @@ const PICKING: Picking = {
   effort: async () => ({ ok: true }),
 };
 
-type PageArgs = Omit<SessionViewProps, 'session' | 'surface' | 'composer'> & { readonly session: () => Session };
+type PageArgs = Omit<SessionViewProps, 'session' | 'surface' | 'composer'> & {
+  readonly session: () => Session;
+  /** What the drive asks before an undo. */
+  readonly asks?: AsksFirst;
+};
 
 /**
  * The plain page: what a session's page is until its details are opened. One story for each of its states, since nothing
@@ -58,7 +62,7 @@ const meta = {
   parameters: { layout: 'fullscreen' },
   globals: { details: 'off' },
   args: { session: () => flag().session() },
-  render: ({ session, ...props }) => (
+  render: ({ session, asks, ...props }) => (
     <SessionView
       session={session()}
       surface={{ curtain: true, gaps: false }}
@@ -66,7 +70,7 @@ const meta = {
       composer={{
         phases: [],
         tangents: true,
-        dispatch: async (command) => (sent.push(command), { ok: true }),
+        dispatch: async (command) => (sent.push(command), asks && command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks } : { ok: true }),
         upload: async () => ({ ok: false, refused: 'not-a-png' }),
         paths: async () => ({ paths: ['src/', 'src/cli.rs', 'src/report.rs'] }),
         slashCommands: async () => ({ commands: [{ name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged.', from: 'person' }], left_out: [] }),
@@ -193,6 +197,23 @@ export const WritingAFile: Story = {
   },
 };
 
+/** The first copy of a large project's files takes seconds, and the first command waits for it. The page says why. */
+export const Copying: Story = {
+  name: 'at work: the project’s files are copied first',
+  args: {
+    session: () => {
+      const day = new Day().asks('Run the tests.').step({ calls: [{ name: 'bash', args: { command: 'npm test' } }] });
+      day.put({ kind: 'files.awaited', request: day.log.findLast((line) => line.kind === 'request')!.seq, call: 'call-1' }, 1_000);
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Copying the project’s files first, so that this turn can be taken back/);
+    await expect(line(canvasElement, 'npm test').textContent).toMatch(/^Waiting to run/);
+    await plainly(canvasElement);
+  },
+};
+
 /** After a long turn: what was done, a line each, and which files it changed, with what went in and out of each. */
 export const AtRest: Story = {
   name: 'at rest after a long turn: what it did, and the files that it changed',
@@ -208,6 +229,135 @@ export const AtRest: Story = {
     await userEvent.click(line(canvasElement, 'src/cli.rs+3'));
     const diff = within(canvasElement).getAllByRole('group', { name: 'changes to src/cli.rs' }).at(-1)!;
     await expect(diff.textContent).toContain('pub json: bool,');
+    await plainly(canvasElement);
+  },
+};
+
+/** Under the last turn: the files that it changed, whoever wrote them, and the way to take all of it back. */
+export const CanBeUndone: Story = {
+  name: 'at rest: the last turn, with its files and Undo beside them',
+  args: {
+    session: () =>
+      flag().changes([
+        { path: 'Cargo.lock', added: 11, removed: 2 },
+        { path: 'src/cli.rs', added: 3, removed: 0 },
+        { path: 'src/json.rs', change: 'new', added: 15, removed: 0 },
+        { path: 'src/old.rs', change: 'gone', added: 0, removed: 40 },
+        { path: 'src/report.rs', added: 4, removed: 0 },
+      ]).session(),
+  },
+  play: async ({ canvasElement }) => {
+    const row = canvasElement.querySelector<HTMLElement>('.ex-came__row')!;
+    await expect(row.textContent).toMatch(/^Changed 5 files\+33 −42.*Undo$/);
+    // Beside it, and not at the other end of the page.
+    const [changed, undo] = [...row.querySelectorAll('button')].map((button) => button.getBoundingClientRect());
+    await expect(undo!.left - changed!.right).toBeLessThan(12);
+    await userEvent.click(line(canvasElement, 'Changed 5 files'));
+    // Without what only a screen reader says of the numbers.
+    const seen = (file: Element) => [...file.querySelectorAll('code, code + span:not(.ex-counted), .ex-counted > [aria-hidden]')].map((part) => part.textContent?.trim()).join(' ');
+    await expect([...canvasElement.querySelectorAll('.ex-changed-files .ex-line')].map(seen)).toEqual(['Cargo.lock +11 −2', 'src/cli.rs +3', 'src/json.rs new +15', 'src/old.rs deleted −40', 'src/report.rs +4']);
+    await plainly(canvasElement);
+    sent.length = 0;
+    await read();
+    await userEvent.click(within(row).getByRole('button', { name: 'Undo' }));
+    await expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+    await expect(within(canvasElement).getByRole<HTMLTextAreaElement>('textbox', { name: 'your ask' }).value).toMatch(/^Add a --json flag to tally/);
+  },
+};
+
+/** Nobody can tell who wrote a file while a command ran. So where one did, the person is asked before the turn is taken back. */
+export const AsksBeforeUndo: Story = {
+  name: 'the person takes back a turn in which a command changed files',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Format every file.')
+        .step({ calls: [{ name: 'bash', args: { command: 'npm run format' }, gave: '' }] })
+        .step({ says: 'They are formatted.' })
+        .ends()
+        .changes(['src/cli.ts', 'src/index.ts', 'src/report.ts'].map((path) => ({ path, added: 4, removed: 4, by_command: true })))
+        .session(),
+    asks: { byCommand: ['src/cli.ts', 'src/index.ts', 'src/report.ts'], more: 0 },
+  },
+  play: async ({ canvasElement }) => {
+    sent.length = 0;
+    await read();
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
+    const asks = await within(canvasElement).findByRole('alertdialog', { name: 'undo the last turn' });
+    await expect(within(asks).getAllByRole('listitem').map((file) => file.textContent)).toEqual(['src/cli.ts', 'src/index.ts', 'src/report.ts']);
+    await expect(asks.textContent).toContain('If you saved something in one of them then, that goes back too.');
+    await expect(asks.textContent).toContain('Files that git ignores, such as .env or node_modules, are not looked at.');
+    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Undo, but leave these files', 'Cancel']);
+    await expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+    await plainly(canvasElement);
+  },
+};
+
+/** Where no file of the turn can go back, that is said before the conversation goes, and not after it. */
+export const AsksWithNoFile: Story = {
+  name: 'the person takes back a turn, and none of its files can go back',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Go to the old branch, and put a line in the README.')
+        .step({ calls: [{ name: 'bash', args: { command: 'git checkout old && echo "The old one." >> README.md' }, gave: '' }] })
+        .step({ says: 'You are on the old branch now.' })
+        .ends()
+        .changes([{ path: 'README.md', added: 1, removed: 0 }])
+        .session(),
+    asks: { left: [{ path: 'README.md' }, { path: 'src/cli.ts' }], more: 0, allStay: 'The turn switched the project to another branch, old.' },
+  },
+  play: async ({ canvasElement }) => {
+    await read();
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
+    const asks = await within(canvasElement).findByRole('alertdialog', { name: 'take back only the conversation' });
+    await expect(asks.textContent).toMatch(/^Take back only the conversation\?No file can go back\. The turn switched the project to another branch, old\. These files stay as they are:README\.mdsrc\/cli\.ts/);
+    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Take back the conversation', 'Cancel']);
+    await plainly(canvasElement);
+  },
+};
+
+/** A turn that the person took back is one line, which opens. What is not as it was before the turn is said under it unopened. */
+export const TakenBack: Story = {
+  name: 'a turn that was taken back, and the files that stay as they are',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Add a --json flag to tally.')
+        .step({ says: 'Done.' })
+        .ends()
+        .asks('Now run it on port 5190, and\nput that in the settings.')
+        .step({ says: 'It runs there.' })
+        .ends()
+        .undoes({ stopped: ['cargo run -- --port 5190'], back: ['src/main.rs', 'src/port.rs'], kept_in: '~/sessions/2026-01-03_tally/undone-1790000000000-9', left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    const back = line(canvasElement, 'You took back');
+    await expect(back.textContent).toBe('You took backNow run it on port 5190, and2 files are as before');
+    await expect([...canvasElement.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([
+      '.env stays as it is, because git ignores it, so there is no copy of what it was.',
+      'README.md stays as it is, because it was changed after the turn.',
+      'The turn’s commits stay, and the last one is 4f1c2d9.',
+      'The undo stopped a command that still ran in the background: cargo run -- --port 5190',
+    ]);
+    // The model has the turn before it, and that one can be taken back now.
+    await expect(canvasElement.querySelectorAll('.ex-said')).toHaveLength(1);
+    await expect(within(canvasElement).getByRole('button', { name: 'Undo this turn too' }).getBoundingClientRect().bottom).toBeLessThan(back.getBoundingClientRect().top);
+    await plainly(canvasElement);
+    await userEvent.click(back);
+    await expect(back.nextElementSibling?.textContent).toMatch(/put that in the settings\.It runs there\./);
+    await expect(back.nextElementSibling?.textContent).toContain('As before the turn:src/main.rssrc/port.rsWhat the turn had written is in this folder:~/sessions/2026-01-03_tally/undone-1790000000000-9');
+    await plainly(canvasElement);
+  },
+};
+
+/** With no copies of the files there is nothing to put back, and that is said. */
+export const TakenBackWithoutFiles: Story = {
+  name: 'a turn that was taken back in a project with no copies of its files',
+  args: { session: () => new Day().asks('Format every file.').step({ says: 'Done.' }).ends().undoes({ all_stay: 'The project folder is too large to keep copies of the files: 120000 of them.' }).session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('The files stay as the turn left them. The project folder is too large to keep copies of the files: 120000 of them.');
     await plainly(canvasElement);
   },
 };

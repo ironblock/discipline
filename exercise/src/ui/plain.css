@@ -274,6 +274,12 @@
   pointer-events: auto;
 }
 
+/* Undo would stand alone there else, and not where a line begins. */
+.ex-trunk__node:has(> .ex-came[data-alone]) .ex-answer__copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .ex-session[data-plain] .ex-answer__copy > .ex-action {
   margin-left: -0.4rem;
   padding: 0 0.4rem;
@@ -359,6 +365,73 @@ button.ex-line {
   margin-top: 0.6rem;
 }
 
+/* The files that a turn changed, and beside them the way to take it back. */
+.ex-came__row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.ex-came__row > .ex-line {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+/* It is as tall as the line, so that nothing under the two moves when it goes: it stands under the last turn alone. */
+.ex-came__row > .ex-push {
+  padding-block: calc(0.16rem - 1px);
+  line-height: 1.55;
+}
+
+/* Where there are no files, its word begins where every line does. Under an answer it stands in the room that is kept there
+   for the button that copies it, and after that one, whatever that one says. */
+.ex-came[data-alone] .ex-push {
+  margin-left: -0.6rem;
+}
+
+.ex-answer + .ex-came[data-alone] {
+  height: 1.4rem;
+  margin-top: -1.4rem;
+}
+
+.ex-answer + .ex-came[data-alone] .ex-push {
+  margin-left: 4.25rem;
+  /* As that one is, so that the two words stand on one line. */
+  padding-block: 0;
+  line-height: 1.5;
+}
+
+/* A turn that was taken back, where it stood: what the person had said stands out from the words around it. */
+.ex-undone {
+  margin: 1.25rem 0;
+  /* The page with the details draws it too. */
+  font: 13px / 1.5 var(--face-sans);
+}
+
+.ex-undone > .ex-line > .ex-line__what {
+  color: var(--ink);
+}
+
+.ex-undone > .ex-mark code {
+  font: 13px / 1.5 var(--face-mono);
+  overflow-wrap: anywhere;
+}
+
+.ex-paths > p {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.ex-paths > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 13px / 1.5 var(--face-mono);
+  overflow-wrap: anywhere;
+}
+
 /* What a line holds, under it. */
 .ex-under {
   display: grid;
@@ -370,7 +443,7 @@ button.ex-line {
 }
 
 .ex-under > pre,
-.ex-question > pre,
+.ex-question pre,
 pre.ex-under {
   margin: 0;
   max-height: 24rem;
@@ -395,7 +468,7 @@ pre.ex-under {
   padding-left: calc(0.5rem + 10px + 0.45rem);
 }
 
-.ex-did > .ex-mark {
+:is(.ex-did, .ex-undone) > .ex-mark {
   margin: 0.1rem 0 0.4rem calc(10px + 0.45rem);
 }
 
@@ -606,9 +679,15 @@ p.ex-wrong {
 }
 
 /* A question: the one thing on the page that asks. */
-.ex-question {
+.ex-question,
+.ex-question__about {
   display: grid;
   gap: 0.55rem;
+}
+
+.ex-question {
+  /* A path or a name that is wider than the window breaks, and pushes no answer out of it. */
+  overflow-wrap: anywhere;
   margin-bottom: 0.6rem;
   padding: 0.8rem 1rem;
   border: 1px solid var(--warn);
@@ -616,7 +695,7 @@ p.ex-wrong {
   background: var(--page);
 }
 
-.ex-question > :is(h2, p) {
+.ex-question :is(h2, p) {
   margin: 0;
 }
 
@@ -624,7 +703,7 @@ p.ex-wrong {
   font: 600 15px / 1.4 var(--face-sans);
 }
 
-.ex-question > ul {
+.ex-question ul {
   display: grid;
   gap: 0.35rem;
   margin: 0;
@@ -673,6 +752,11 @@ p.ex-wrong {
 .ex-session[data-plain] .ex-box > .ex-between {
   min-height: 5.125rem;
   margin: 0;
+}
+
+/* How wide it is says where its note stands. */
+.ex-box {
+  container-type: inline-size;
 }
 
 /* The list at the box and the models' list are placed against it. */
@@ -732,8 +816,48 @@ p.ex-wrong {
 .ex-box__says {
   flex: 1 1 0;
   min-width: 0;
+  /* Two lines of it are no taller than the buttons. */
+  line-height: 1.2;
   /* It may name a file. */
   overflow-wrap: anywhere;
+}
+
+/* A long name gives way to what the box says. The list that it opens has all of it, and where there is none its hint does. */
+.ex-box__bar > .ex-header__model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ex-box__bar > .ex-header__effort {
+  flex: none;
+}
+
+/* Between the buttons it moves nothing as it comes and goes. Where there is no room for it there, it has a row of its own over them. */
+@container (max-width: 36rem) {
+  .ex-box__bar {
+    flex-wrap: wrap;
+  }
+
+  .ex-box__bar > .ex-box__says:not(:empty) {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .ex-box__bar > .ex-box__says:empty {
+    flex: none;
+  }
+
+  /* It takes what room there is, so that a long one sends no button to a row of its own. */
+  .ex-box__bar > .ex-header__model {
+    flex: 1 1 0;
+    max-width: 8rem;
+    margin-left: auto;
+    text-align: right;
+  }
 }
 
 .ex-box__files {

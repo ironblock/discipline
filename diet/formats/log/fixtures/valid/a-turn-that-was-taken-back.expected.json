@@ -1,0 +1,448 @@
+{
+  "events": [
+    {
+      "compaction_persists": true,
+      "head": [
+        {
+          "content": "you are the trunk",
+          "role": "system"
+        }
+      ],
+      "kind": "session.start",
+      "model": "my-model",
+      "notes_in_the_ask": true,
+      "opened": 1790000000000,
+      "seq": 0,
+      "t": 0,
+      "version": 59
+    },
+    {
+      "kind": "ask",
+      "seq": 1,
+      "t": 5,
+      "text": "Start the dev server.",
+      "turn": 1
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 2,
+      "t": 10,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 3,
+      "t": 15,
+      "turn": 1
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 4,
+      "t": 20,
+      "text": "Started.",
+      "to_request": 3
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 5,
+      "t": 25,
+      "turn": 1
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 6,
+      "t": 30,
+      "to": "awaiting"
+    },
+    {
+      "changes": [],
+      "kind": "files.changed",
+      "seq": 7,
+      "t": 35,
+      "turn": 1
+    },
+    {
+      "kind": "ask",
+      "seq": 8,
+      "t": 40,
+      "text": "Now open the page.",
+      "turn": 2
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 9,
+      "t": 45,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 10,
+      "t": 50,
+      "turn": 2
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 11,
+      "t": 55,
+      "text": "It is open.",
+      "to_request": 10
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 12,
+      "t": 60,
+      "turn": 2
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 13,
+      "t": 65,
+      "to": "awaiting"
+    },
+    {
+      "changes": [
+        {
+          "path": ".env"
+        },
+        {
+          "path": "/tmp/page.html"
+        },
+        {
+          "added": 61,
+          "by_command": true,
+          "change": "new",
+          "path": "docs/page.md",
+          "removed": 0
+        },
+        {
+          "path": "logo.png"
+        },
+        {
+          "added": 0,
+          "change": "gone",
+          "path": "old.md",
+          "removed": 7
+        },
+        {
+          "added": 4,
+          "path": "src/page.ts",
+          "removed": 2
+        }
+      ],
+      "kind": "files.changed",
+      "lines_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "more": 12,
+      "seq": 14,
+      "t": 70,
+      "turn": 2
+    },
+    {
+      "at_turn": 2,
+      "id": "t/1",
+      "kind": "tangent.open",
+      "seq": 15,
+      "t": 75,
+      "trunk_messages": 5
+    },
+    {
+      "entry": {
+        "authority": "operator",
+        "id": "user-pin-16",
+        "pinned": true,
+        "text": "The port is 5182."
+      },
+      "kind": "patch",
+      "lane": "operator",
+      "op": "add",
+      "seq": 16,
+      "t": 80,
+      "tangent": "t/1"
+    },
+    {
+      "at_turn": 2,
+      "dropped": [],
+      "id": "t/1",
+      "kept": [
+        "user-pin-16"
+      ],
+      "kind": "tangent.close",
+      "parked": [],
+      "prefix_intact": true,
+      "rolled_back": 0,
+      "seq": 17,
+      "t": 85
+    },
+    {
+      "command": "npm test",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 18,
+      "t": 90
+    },
+    {
+      "exit": 1,
+      "kind": "shell.ended",
+      "outcome": "exited",
+      "seq": 19,
+      "shell": 18,
+      "shown": "3 failed\n",
+      "t": 95
+    },
+    {
+      "back": [
+        "docs/page.md",
+        "old.md"
+      ],
+      "back_more": 11,
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "from": 8,
+      "kept_in": "~/drives/undone-1790000000000-8",
+      "kind": "turn.undone",
+      "left": [
+        {
+          "path": ".env",
+          "why": "ignored"
+        },
+        {
+          "path": "/tmp/page.html",
+          "why": "outside"
+        },
+        {
+          "path": "src/page.ts",
+          "why": "changed-since"
+        }
+      ],
+      "left_more": 1,
+      "seq": 20,
+      "stays": [
+        16,
+        18,
+        19
+      ],
+      "t": 100,
+      "turn": 2
+    },
+    {
+      "kind": "ask",
+      "seq": 21,
+      "t": 105,
+      "text": "Open it on port 5182.",
+      "turn": 2
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 22,
+      "t": 110,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 23,
+      "t": 115,
+      "turn": 2
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 24,
+      "t": 120,
+      "text": "It is open there.",
+      "to_request": 23
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 25,
+      "t": 125,
+      "turn": 2
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 26,
+      "t": 130,
+      "to": "awaiting"
+    },
+    {
+      "changes": [
+        {
+          "added": 1,
+          "path": "src/page.ts",
+          "removed": 1
+        }
+      ],
+      "kind": "files.changed",
+      "seq": 27,
+      "t": 135,
+      "turn": 2
+    },
+    {
+      "all_stay": "There is no git here to keep copies of the files.",
+      "from": 21,
+      "kind": "turn.undone",
+      "left": [
+        {
+          "path": "src/page.ts"
+        }
+      ],
+      "seq": 28,
+      "t": 140,
+      "turn": 2
+    },
+    {
+      "back": [
+        "README.md"
+      ],
+      "from": 1,
+      "kept_in": "~/drives/undone-1790000000000-1",
+      "kind": "turn.undone",
+      "left": [
+        {
+          "path": "app.js",
+          "why": "as-asked"
+        }
+      ],
+      "seq": 29,
+      "stays": [
+        16,
+        18,
+        19
+      ],
+      "stopped": [
+        "npm run dev"
+      ],
+      "t": 145,
+      "turn": 1
+    },
+    {
+      "kind": "ask",
+      "seq": 30,
+      "t": 150,
+      "text": "Start the test server.",
+      "turn": 1
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 31,
+      "t": 155,
+      "to": "turn"
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 32,
+      "t": 160,
+      "turn": 1
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 33,
+      "t": 165,
+      "text": "Started.",
+      "to_request": 32
+    },
+    {
+      "call": "call-1",
+      "kind": "files.awaited",
+      "request": 32,
+      "seq": 34,
+      "t": 170
+    },
+    {
+      "call": "call-1",
+      "kind": "files.awaited",
+      "request": 32,
+      "seq": 35,
+      "t": 175,
+      "wait_ms": 4012
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 36,
+      "t": 180,
+      "turn": 1
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 37,
+      "t": 185,
+      "to": "awaiting"
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 38,
+      "t": 190,
+      "to": "capture"
+    },
+    {
+      "ask": "generic",
+      "at": 32,
+      "kind": "fork",
+      "lane": "interview",
+      "of_turn": 1,
+      "question": "Which port?",
+      "seq": 39,
+      "t": 195,
+      "trigger": "operator",
+      "why": "operator"
+    },
+    {
+      "fork": 39,
+      "kind": "request",
+      "lane": "interview",
+      "seq": 40,
+      "t": 200,
+      "turn": 1
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 41,
+      "t": 205,
+      "text": "5182.",
+      "to_request": 40
+    },
+    {
+      "fork": 39,
+      "kind": "fork.settled",
+      "not_run_tools": [],
+      "outcome": "value",
+      "seq": 42,
+      "t": 210
+    },
+    {
+      "from": "capture",
+      "kind": "settlement",
+      "seq": 43,
+      "t": 215,
+      "to": "awaiting"
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 44,
+      "t": 220,
+      "to": "ended"
+    }
+  ],
+  "torn": 0
+}

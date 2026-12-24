@@ -4,15 +4,16 @@
  * a test.
  */
 
+import type { FileRef, FileStays } from '../drive/log.ts';
 import { BACKGROUND_OUTPUT_MOST } from '../drive/log.ts';
 import type { Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
 import { gaugeOf, gaugeSaid } from './gauge.ts';
 import { DEFAULT_EFFORT } from './levels.ts';
 import { callOf, callRefusalOf, settleOf, stopOf } from './sets.ts';
 import { capturingOf } from './stateWords.ts';
-import { changesIn, editOf, landing, writeOf } from './work.ts';
+import { changesIn, editOf, landing, unnamedIn, writeOf } from './work.ts';
 import type { Change } from './work.ts';
 
 /** How long something took, or has taken so far, in whole seconds: a count that a person reads, and that seldom moves. */
@@ -135,7 +136,7 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
     const ruled = node.ruled === undefined ? {} : { ended: node.ruled.choice === 'stay' ? 'you said not yet' : 'you said yes' };
     return { did: 'Asked to move on to', what: typeof to === 'string' ? to : 'another phase', ...ruled, failed: false };
   }
-  if (node.running) return { did: doing, what, failed: false };
+  if (node.running) return { did: node.copying ? `Waiting to ${verb}` : doing, what, failed: false };
   const { background } = node;
   if (background) {
     const status = background.status;
@@ -267,6 +268,7 @@ export function doingOf(session: Pick<Session, 'state' | 'eras' | 'openTurn' | '
     default:
       return undefined;
   }
+  if (nodes.some((node) => node.kind === 'tool' && node.running && node.copying)) return { says: 'Copying the project’s files first, so that this turn can be taken back', ...since };
   const written = nodes.findLast((node) => node.kind === 'tool' && node.writing === true);
   if (written?.kind === 'tool') return { says: writes(written), ...since };
   const last = nodes.findLast((node): node is Folded<AssistantNode> => node.kind === 'assistant');
@@ -316,8 +318,14 @@ export function inTheBackground(session: Pick<Session, 'eras'>): readonly ToolNo
 
 // ------------------------------------------------------------------ what a turn changed
 
+/** The files that a turn changed, and how many more there are that the log does not name. */
+export interface TurnChanges {
+  readonly changes: readonly Change[];
+  readonly more: number;
+}
+
 /** The files that each finished turn changed, by the last node of the turn: under it stands what came of the turn. */
-export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn'>): ReadonlyMap<string, readonly Change[]> {
+export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn' | 'filesChanged'>): ReadonlyMap<string, TurnChanges> {
   const turns = new Map<number, { nodes: TrunkNode[]; last: string }>();
   for (const era of session.eras)
     for (const node of era.nodes) {
@@ -327,13 +335,99 @@ export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn'>): Read
       turn.last = node.id;
       turns.set(node.turn, turn);
     }
-  return new Map([...turns.values()].map(({ nodes, last }) => [last, changesIn(nodes)] as const).filter(([, changes]) => changes.length > 0));
+  return new Map([...turns.values()].map(({ nodes, last }) => [last, { changes: changesIn(nodes, session.filesChanged), more: unnamedIn(nodes, session.filesChanged) }] as const).filter(([, { changes }]) => changes.length > 0));
 }
 
-/** How many lines CHANGES put in and took out; nothing where a call does not say it, since it replaced a whole file or every place. */
+/** How many lines CHANGES put in and took out; nothing where that is not known of each of them: a call replaced a whole file or every place, or the log does not count it. */
 export function linesOf(changes: readonly Change[]): { readonly added: number; readonly removed: number } | undefined {
-  if (changes.some((change) => change.overwritten || change.replaceAll)) return undefined;
+  if (changes.some((change) => change.overwritten || change.replaceAll || change.uncounted)) return undefined;
   return { added: changes.reduce((n, change) => n + change.added, 0), removed: changes.reduce((n, change) => n + change.removed, 0) };
+}
+
+// ------------------------------------------------------------------ a turn that is taken back
+
+/** The turn that an undo takes back now, by its number; what the person had said in it, with the pictures; and its last node. */
+export interface Undoable {
+  readonly turn: number;
+  readonly text: string;
+  readonly files: readonly FileRef[];
+  readonly last: string;
+  /** The person has taken back the turn after it, and has asked nothing since. */
+  readonly again: boolean;
+}
+
+/** What an undo takes back now, while it is the person's turn: the last turn. None where nothing was asked in this session, or all of it is taken back. */
+export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable | undefined {
+  if (session.state !== 'awaiting') return undefined;
+  const nodes = session.eras.flatMap((era) => era.nodes);
+  const asked = nodes.findLastIndex((node) => node.kind === 'user' && node.steered === undefined);
+  if (asked < 0) return undefined;
+  const { turn } = nodes[asked] as Folded<UserNode>;
+  const own = nodes.filter((node) => 'turn' in node && node.turn === turn);
+  const said = own.filter((node): node is Folded<UserNode> => node.kind === 'user');
+  return {
+    turn,
+    text: said.map(({ text }) => text).join('\n\n'),
+    files: said.flatMap(({ files = [] }) => files),
+    last: own.at(-1)!.id,
+    again: nodes.slice(asked).some((node) => node.kind === 'undone'),
+  };
+}
+
+/** What an undo passes over, where a command or a server's tool ran: the page has to say it, since it cannot say which files these were. */
+export const NOT_LOOKED_AT = 'Files that git ignores, such as .env or node_modules, are not looked at. They stay as they are.';
+
+/** Why a file stays as it is though the turn that changed it is taken back. */
+const STAYS: Readonly<Record<FileStays, string>> = {
+  'changed-since': 'it was changed after the turn',
+  'not-the-turns': 'nothing shows that the model changed it',
+  'changed-meanwhile': 'you or another program changed it too while the turn ran',
+  older: 'it is older than the turn, and there is no other copy of it',
+  'no-copy': 'there is no copy of what it was',
+  'in-the-way': 'something else stands in its place now',
+  unwritable: 'it could not be written',
+  ignored: 'git ignores it, so there is no copy of what it was',
+  outside: 'it is outside the project folder',
+  'as-asked': 'you asked for that',
+};
+
+export const staysBecause = (why: FileStays): string => STAYS[why] ?? why;
+
+/** How many files that stay have a sentence of their own under a turn that was taken back. */
+export const STAYS_SHOWN = 3;
+
+/** How many files stay as they are because the person asked for that. The ones that have no name are counted here: a command can change so many. */
+const asAsked = ({ left, leftMore }: Pick<UndoneNode, 'left' | 'leftMore'>): number => {
+  const named = left.filter(({ why }) => why === 'as-asked').length;
+  return named > 0 ? named + leftMore : 0;
+};
+
+/** What the page says of the files that stay because the person asked for that. */
+export function leftAsAsked(node: Pick<UndoneNode, 'left' | 'leftMore'>): string | undefined {
+  const files = asAsked(node);
+  if (files === 0) return undefined;
+  return `${files === 1 ? `${node.left.find(({ why }) => why === 'as-asked')!.path} stays as it is` : `${count(files)} files stay as they are`}, as you asked.`;
+}
+
+/** That all files of a turn stay, the first of them by their PATHS, where these are known, and how many MORE there are. */
+function allAsTheyAre(paths: readonly string[], more: number): string {
+  const others = Math.max(0, paths.length - STAYS_SHOWN) + more;
+  const names = [...paths.slice(0, STAYS_SHOWN), ...(others > 0 ? [`${count(others)} more`] : [])];
+  if (names.length === 0) return 'The files stay as the turn left them.';
+  if (names.length === 1) return `${names[0]} stays as the turn left it.`;
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stay as the turn left them.`;
+}
+
+/** What a person must know of the files of a turn that they took back: which stay as they are, and why. Nothing where each is as it was before, or as they asked. */
+export function leftAsItIs({ left: all, leftMore, commit, allStay }: Pick<UndoneNode, 'left' | 'leftMore' | 'commit' | 'allStay'>): readonly string[] {
+  if (allStay !== undefined) return [`${allAsTheyAre(all.map(({ path }) => path), leftMore)} ${allStay}`];
+  const left = all.filter(({ why }) => why !== 'as-asked');
+  const more = Math.max(0, left.length - STAYS_SHOWN) + (left.length < all.length ? 0 : leftMore);
+  return [
+    ...left.slice(0, STAYS_SHOWN).map(({ path, why }) => `${path} stays as it is${why === undefined ? '' : `, because ${staysBecause(why)}`}.`),
+    ...(more > 0 ? [`${count(more)} more ${more === 1 ? 'file stays as it is' : 'files stay as they are'}.`] : []),
+    ...(commit !== undefined ? [`The turn’s commits stay, and the last one is ${commit.slice(0, 7)}.`] : []),
+  ];
 }
 
 // ------------------------------------------------------------------ what the model still has

@@ -402,6 +402,8 @@ After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the s
 
 `{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
 
+`{"kind":"undo","turn":<n>}` takes back turn n, the last one, between two turns. The conversation is as it was before that turn, and so is each file that the turn changed and nobody has changed since. The `turn.undone` line that it answers with says which files went back and which stay.
+
 **An agent driving it reads the state, not the log.** Three routes beside `/events`, under the same `Host`, `Origin` and auth rules, log nothing:
 
 - **`GET /state`** answers what the session is doing now, as one JSON object:
@@ -412,7 +414,7 @@ After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the s
   - `approval`: the prompt waiting on you, in `event: waiting`'s shape;
   - `mcp_servers`: how many of its MCP servers have not ended, which takes them up to a few seconds once the session has;
   - `refusal`: the last refused command, its `seq`, `command` and `because`;
-  - `last_seq`, and `idle`: no turn running, nothing in flight or queued, and no prompt waiting.
+  - `last_seq`, and `idle`: no turn running, nothing in flight or queued, no prompt waiting, and the files that the last turn changed named in the log.
 
   `turn`, `approval` and `refusal` are absent when there is none.
 - **`GET /wait?until=idle|<kind>&after=<seq>&timeout=<s>`** is the same object, once the session is idle, or once a line of that `kind` (`meditation.held`, `turn.settled`, any line's) is logged after `after` — the whole log when `after` is absent — with that line as `event`. At `timeout` (30 s when absent, at most 300 s) it answers the state as it is with `"timed_out": true`, so loop on it rather than holding one request open. Any other query is `400`.

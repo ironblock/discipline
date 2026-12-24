@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::client::shape::{Message, ToolDefinition};
 use crate::client::vocabulary;
@@ -1207,10 +1207,8 @@ pub(crate) fn git_reading(worktree: &Path, args: &[&str]) -> Option<std::process
     command
         .args(GIT_FREE_CONFIG)
         .args(args)
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
+        .current_dir(worktree);
+    crate::isolation::said_by(&mut command).ok()
 }
 
 /// git's own reading of what a free read depends on in `worktree`:
@@ -1270,20 +1268,7 @@ pub type AliasReader = fn(&Path, &str) -> Option<String>;
 /// `PATH` and `HOME` passed: no repository hook runs for `git config`.
 #[must_use]
 pub fn git_alias(worktree: &Path, name: &str) -> Option<String> {
-    let mut command = Command::new("git");
-    command.env_clear();
-    for key in ["PATH", "HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    let output = command
-        .args(GIT_FREE_CONFIG)
-        .args(["config", "--get", &format!("alias.{name}")])
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let output = git_reading(worktree, &["config", "--get", &format!("alias.{name}")])?;
     if !output.status.success() {
         return None;
     }
@@ -2287,7 +2272,7 @@ fn listing(path: &Path) -> Option<Listing> {
 }
 
 /// `git status --porcelain` in `repo`, with git's programs off.
-fn porcelain(repo: &Path) -> String {
+pub(crate) fn porcelain(repo: &Path) -> String {
     let mut command = Command::new("git");
     command.env_clear();
     for key in ["PATH", "HOME"] {
@@ -2295,13 +2280,11 @@ fn porcelain(repo: &Path) -> String {
             command.env(key, value);
         }
     }
-    let status = command
+    command
         .args(GIT_FREE_CONFIG)
         .args(["status", "--porcelain"])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .output();
-    match status {
+        .current_dir(repo);
+    match crate::isolation::said_by(&mut command) {
         Ok(output) if output.status.success() => {
             String::from_utf8_lossy(&output.stdout).into_owned()
         }

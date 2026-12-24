@@ -560,6 +560,8 @@ pub fn project_in(
     engine: Option<Engine>,
     recording: Option<&std::path::Path>,
 ) -> Result<Projection, String> {
+    // A turn that was taken back has no row.
+    let lines = &*log::holding(lines);
     let Some(log::Line {
         event:
             Line::SessionStart {
@@ -821,13 +823,8 @@ pub struct Standing {
     pub cut_short: bool,
 }
 
-/// The conversation `lines` leave, rebuilt from them as every trunk head is,
-/// what was attached to it read back from `recording`.
-///
-/// The head of the last trunk request is checked against its logged digest,
-/// which covers everything the conversation held when it was sent but its
-/// last message; and so is the trunk of a meditation made since. No earlier
-/// head is checked, since the last covers what they covered.
+/// The conversation `lines` leave, rebuilt from them as every trunk head is
+/// ([`walked`]), what was attached to it read back from `recording`.
 ///
 /// A call that has no result, since the log stopped while it ran or before,
 /// is answered as the session answers one that a cancel reached before it
@@ -842,15 +839,100 @@ pub fn standing(
     lines: &[log::Line],
     recording: Option<&std::path::Path>,
 ) -> Result<Standing, String> {
-    let mut walk = walk_of(lines, (String::new(), None), recording)?;
-    let carried = matches!(
+    let (mut walk, unchecked) = walked(lines, recording)?;
+    walk.waiting_wraps(lines);
+    let (gone, cut_short) = walk.last_turn(lines);
+    // What the server refused last would be refused again, whatever its log's
+    // version made of it.
+    let last = walk.asks.keys().next_back().copied();
+    let mut unheard = last.map_or_else(Vec::new, |turn| walk.leave_out(turn));
+    let (said, answered) = walk.unsaid();
+    unheard.extend(said);
+    if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
+        return Err(why);
+    }
+    let head = walk.head.len();
+    let mut messages = walk.trunk.split_off(head.min(walk.trunk.len()));
+    // A log from before a refill was a message of its own (#597) holds it in
+    // the system prompt, which the session that goes on writes anew.
+    if let Some(sent) = &walk.in_the_head {
+        messages.insert(0, crate::meditation::render::refill_message(sent));
+    }
+    let refilled = walk.in_the_head.is_some()
+        || walk.refilled
+        || (was_carried(lines)
+            && messages
+                .first()
+                .is_some_and(crate::meditation::render::is_refill));
+    Ok(Standing {
+        messages,
+        refilled,
+        tangent: walk
+            .tangent_trunk
+            .map(|trunk| trunk.len().saturating_sub(head)),
+        gone,
+        joined: walk.kept,
+        unheard,
+        answered,
+        cut_short,
+    })
+}
+
+/// Whether the session of `lines` was started from another's refill.
+fn was_carried(lines: &[log::Line]) -> bool {
+    matches!(
         lines.first().map(|line| &line.event),
         Some(Line::SessionStart {
             carried_from: Some(_),
             ..
         })
-    );
-    if carried && walk.trunk == walk.head {
+    )
+}
+
+/// The conversation of a session that goes on with it ([`at_rest`]).
+#[derive(Debug)]
+pub struct AtRest {
+    /// The whole of it, its head too, as the session holds it.
+    pub trunk: Vec<Message>,
+    /// The one that the open tangent's close goes back to.
+    pub fork_point: Option<Vec<Message>>,
+    /// The turns that joined it.
+    pub joined: BTreeSet<u32>,
+}
+
+/// The conversation of a session where `lines`, the ones of its own log, end
+/// between two turns, for the session itself to go on with (#1180). So nothing
+/// comes back to the operator, and what they have wrapped since the last request
+/// is as it was: the next request wraps it.
+///
+/// # Errors
+///
+/// As [`standing`].
+pub fn at_rest(lines: &[log::Line], recording: Option<&std::path::Path>) -> Result<AtRest, String> {
+    let (walk, unchecked) = walked(lines, recording)?;
+    match unchecked.or(walk.trunk_unrebuilt) {
+        Some(why) => Err(why),
+        None => Ok(AtRest {
+            trunk: walk.trunk,
+            fork_point: walk.tangent_trunk,
+            joined: walk.kept,
+        }),
+    }
+}
+
+/// The walk over `lines` to their end, and in one clause why what it holds of
+/// the conversation is not what was sent, where that shows.
+///
+/// The head of the last trunk request is checked against its logged digest,
+/// which covers everything the conversation held when it was sent but its
+/// last message; and so is the trunk of a meditation made since. No earlier
+/// head is checked, since the last covers what they covered.
+fn walked<'a>(
+    lines: &'a [log::Line],
+    recording: Option<&std::path::Path>,
+) -> Result<(Walk<'a>, Option<String>), String> {
+    let mut walk = walk_of(lines, (String::new(), None), recording)?;
+    if was_carried(lines) && walk.trunk == walk.head {
         walk.trunk_unrebuilt = Some(
             "the conversation that the session was carried with is not kept beside the log"
                 .to_owned(),
@@ -893,42 +975,7 @@ pub fn standing(
         });
     }
     walk.resolve_warm(false);
-    walk.waiting_wraps(lines);
-    let (gone, cut_short) = walk.last_turn(lines);
-    // What the server refused last would be refused again, whatever its log's
-    // version made of it.
-    let last = walk.asks.keys().next_back().copied();
-    let mut unheard = last.map_or_else(Vec::new, |turn| walk.leave_out(turn));
-    let (said, answered) = walk.unsaid();
-    unheard.extend(said);
-    if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
-        return Err(why);
-    }
-    let head = walk.head.len();
-    let mut messages = walk.trunk.split_off(head.min(walk.trunk.len()));
-    // A log from before a refill was a message of its own (#597) holds it in
-    // the system prompt, which the session that goes on writes anew.
-    if let Some(sent) = &walk.in_the_head {
-        messages.insert(0, crate::meditation::render::refill_message(sent));
-    }
-    let refilled = walk.in_the_head.is_some()
-        || walk.refilled
-        || (carried
-            && messages
-                .first()
-                .is_some_and(crate::meditation::render::is_refill));
-    Ok(Standing {
-        messages,
-        refilled,
-        tangent: walk
-            .tangent_trunk
-            .map(|trunk| trunk.len().saturating_sub(head)),
-        gone,
-        joined: walk.kept,
-        unheard,
-        answered,
-        cut_short,
-    })
+    Ok((walk, unchecked))
 }
 
 /// The requests a ride after the meditation at `at`, an index into `lines`,
@@ -2075,6 +2122,10 @@ impl<'a> Walk<'a> {
             // A command of theirs, which no call of the model's made.
             | Line::Shell { .. }
             | Line::ShellEnded { .. }
+            // The files that a turn changed, counted from the project folder, and
+            // a call that waited for the first copy of them.
+            | Line::FilesChanged { .. }
+            | Line::FilesAwaited { .. }
             | Line::Capture { .. }
             // The operator's ruling on a phase proposal (#124): a meditation it
             // declares has its own row.
@@ -2102,6 +2153,17 @@ impl<'a> Walk<'a> {
             // count it on, as its `capture` line has none.
             | Line::Patch { fork: None, .. } => self.no_row(line),
             Line::Grade { .. } => self.graded(line),
+            // A turn taken back (#1180): none of its lines is walked, and the
+            // turn after it has its number.
+            Line::TurnUndone { turn, from, .. } => self.name(
+                line.seq,
+                log::Kind::TurnUndone.tag(),
+                format!(
+                    "the record has no row for a turn that was taken back: turn {turn}, from the \
+                     line at seq {from} on"
+                ),
+                None,
+            ),
             // The operator's change of model (#1182): every later head names
             // it. No row; the first request that asks the new model has a
             // `prefix.changed` row that names both.

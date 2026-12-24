@@ -425,18 +425,15 @@ pub fn runs_in(dir: &Path) -> bool {
 /// left running.
 #[must_use]
 pub fn group_runs(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .args(["-0", "--", &format!("-{pid}")])
-        .output()
+    let mut kill = std::process::Command::new("/bin/kill");
+    crate::isolation::said_by(kill.args(["-0", "--", &format!("-{pid}")]))
         .is_ok_and(|asked| asked.status.success())
 }
 
 /// Signal job `pid`'s whole process group: `TERM`, then -- Qwen Code's
 /// grace, 200 ms later, on a thread of its own -- `KILL`.
 pub fn stop_group(pid: u32) {
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-TERM", "--", &format!("-{pid}")])
-        .output();
+    crate::isolation::seatbelt::term_group(pid);
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
         crate::isolation::seatbelt::kill_group(pid);

@@ -1,9 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { MouseEvent, ReactNode, RefObject } from 'react';
 
-import type { Disposition } from '../drive/transport.ts';
+import type { AsksFirst, Disposition } from '../drive/transport.ts';
+import { count } from './format.ts';
+import { NOT_LOOKED_AT, staysBecause } from './plain.ts';
 import { Segments } from './Segments.tsx';
-import { CONFIRM_AFTER_MS } from './typing.ts';
+import { composes, CONFIRM_AFTER_MS } from './typing.ts';
 
 /**
  * What the box of the plain page draws of its own (`Composer.tsx`, which holds what the box does): the questions over it,
@@ -38,6 +40,7 @@ export function Question({ title, label, children, answers, why, opened = false 
   readonly opened?: boolean;
 }) {
   const asked = useRef<HTMLElement>(null);
+  const about = useId();
   // Before it could be read, a press was meant for what stood there: another button, or the question before this one. Right
   // after an answer, it is the second half of a double click. The time says both. The browser counts the clicks of someone
   // who presses on and on as one long double click, so its count (`press`) would never let them answer.
@@ -48,12 +51,15 @@ export function Question({ title, label, children, answers, why, opened = false 
     onPick();
   };
   useEffect(() => {
-    if (opened) asked.current?.querySelector<HTMLElement>('input:checked, button:enabled')?.focus({ preventScroll: true });
+    // To a choice, or to the question itself, and never to an answer: whoever begins to type would press that with a space.
+    if (opened) (asked.current?.querySelector<HTMLElement>('input:checked') ?? asked.current)?.focus({ preventScroll: true });
   }, []);
   return (
-    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label}>
+    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label} aria-describedby={about} tabIndex={-1}>
       <h2>{title}</h2>
-      {children}
+      <div id={about} className="ex-question__about">
+        {children}
+      </div>
       <div className="ex-question__answers">
         {answers.map((answer) => (
           <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} onMouseDown={(e) => e.preventDefault()} onClick={answered(answer.onPick)}>
@@ -93,6 +99,84 @@ export function HeldQuestion({ unaddressed, idle, onAnyway }: { readonly unaddre
         ))}
       </ul>
       <p>You can also change them again behind Details, and then type /refill.</p>
+    </Question>
+  );
+}
+
+/** How many files a question names. */
+const NAMED = 5;
+
+/** The first of FILES, a line each, and how many MORE there are. One that has a WHY stays as it is because of that. */
+function Named({ files, more }: { readonly files: readonly { readonly path: string; readonly why?: string }[]; readonly more: number }) {
+  const others = Math.max(0, files.length - NAMED) + more;
+  if (files.length + more === 0) return null;
+  return (
+    <ul>
+      {files.slice(0, NAMED).map(({ path, why }) => (
+        <li key={path}>
+          <span>
+            <code>{path}</code>
+            {why !== undefined ? ` stays as it is, because ${why}` : null}
+          </span>
+        </li>
+      ))}
+      {others > 0 ? <li>{`and ${count(others)} more`}</li> : null}
+    </ul>
+  );
+}
+
+/**
+ * What the drive asks FIRST of a person who takes the last turn back, and what they answer: that the turn goes, with the
+ * files that a command may not have changed alone or without them, or that nothing is done. OUT: they said yes, and the
+ * drive is at it.
+ */
+export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
+  readonly first: AsksFirst;
+  readonly opened: boolean;
+  readonly out: boolean;
+  readonly onUndo: (files: 'back' | 'leave') => void;
+  readonly onCancel: () => void;
+}) {
+  useEffect(() => {
+    const escape = (e: globalThis.KeyboardEvent) => {
+      // An open dialog's Esc closes the dialog, and is no answer here.
+      if (e.key !== 'Escape' || composes(e) || e.defaultPrevented || out || document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      onCancel();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  });
+  const cancel = { says: 'Cancel', apart: true, disabled: out, onPick: onCancel } as const;
+  if ('left' in first) {
+    const files = first.left.length + first.more;
+    return (
+      <Question
+        title="Take back only the conversation?"
+        label="take back only the conversation"
+        opened={opened}
+        answers={[{ says: out ? 'Taking back the conversation…' : 'Take back the conversation', disabled: out, onPick: () => onUndo('leave') }, cancel]}
+      >
+        <p>
+          No file can go back.{first.allStay === undefined ? null : ` ${first.allStay}`}
+          {first.allStay === undefined || files === 0 ? null : files === 1 ? ' This file stays as it is:' : ' These files stay as they are:'}
+        </p>
+        <Named files={first.left.map(({ path, why }) => ({ path, ...(why !== undefined ? { why: staysBecause(why) } : {}) }))} more={first.more} />
+      </Question>
+    );
+  }
+  const [file, these, one] = first.byCommand.length + first.more === 1 ? ['This file', 'this file', 'it'] : ['These files', 'these files', 'one of them'];
+  return (
+    <Question
+      title="Undo the last turn?"
+      label="undo the last turn"
+      opened={opened}
+      answers={[{ says: out ? 'Undoing the turn…' : 'Undo the turn', disabled: out, onPick: () => onUndo('back') }, { says: `Undo, but leave ${these}`, disabled: out, onPick: () => onUndo('leave') }, cancel]}
+    >
+      <p>{file} changed while a command or a tool ran:</p>
+      <Named files={first.byCommand.map((path) => ({ path }))} more={first.more} />
+      <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
+      <p>{NOT_LOOKED_AT}</p>
     </Question>
   );
 }

@@ -214,7 +214,7 @@ pub const MAX_EDITS: usize = 2000;
 
 /// The parts of a file's stat that change when it is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stat {
+pub(super) struct Stat {
     len: u64,
     mtime: (i64, i64),
     ctime: (i64, i64),
@@ -223,7 +223,7 @@ struct Stat {
 }
 
 impl Stat {
-    fn of(meta: &Metadata) -> Self {
+    pub(super) fn of(meta: &Metadata) -> Self {
         let (mtime, ctime, ino, dev) = stamps(meta);
         Self {
             len: meta.len(),
@@ -232,6 +232,31 @@ impl Stat {
             ino,
             dev,
         }
+    }
+
+    /// The file's size, in bytes.
+    pub(super) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Which file it is, under any name.
+    pub(super) fn inode(&self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+
+    /// What changes when somebody writes it, and not when they only open it.
+    pub(super) fn bytes(&self) -> ((u64, u64), u64, Duration) {
+        (self.inode(), self.len, self.stamps()[0])
+    }
+
+    /// When its bytes last changed, and when anything of it did: since 1970.
+    pub(super) fn stamps(&self) -> [Duration; 2] {
+        [self.mtime, self.ctime].map(|(seconds, nanoseconds)| {
+            Duration::new(
+                u64::try_from(seconds).unwrap_or(0),
+                u32::try_from(nanoseconds).unwrap_or(0),
+            )
+        })
     }
 }
 

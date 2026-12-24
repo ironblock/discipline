@@ -208,6 +208,40 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   - **Forks, keeps, wraps, working memory, the numbers and the levers** are
     with the details. So are the tools of each MCP server, with what they take
     of every request, under `servers`.
+- **The last turn can be taken back.** `Undo` stands under it, beside the
+  files that it changed, and `/undo` in the box does the same. The model then
+  has nothing of the turn, and each file that it changed is as it was before.
+  What the person had said is in the box again, so that they can change it and
+  send it. Another undo takes the turn before that: the button there says
+  `Undo this turn too`, until something new is asked. The page keeps a line
+  where the turn stood, which opens to what they had said, to the model's
+  answer, to what became of the files, and to the folder that holds what the
+  turn had written. Under the line stands each file that is not as it was
+  before, with the reason: the person changed it since, for example, or git
+  ignores it. So does a command that the undo stopped. So does the folder,
+  where a file went back that the person may have saved. While the model
+  works, nothing is taken back, and the box says to stop it first. A press on
+  `Undo` counts from half a second after the button came, since it comes
+  under the turn before as soon as one is gone.
+  - **The drive can ask first,** and the question stands over the box. Where
+    files changed while a command or a tool of an MCP server ran, it names
+    them: the person may have saved one of them then, and nobody can tell.
+    They can take the turn back with these files or without them. It says too
+    that nobody looks at the files which git ignores, and so does the opened
+    line of such a turn.
+    Where no file can go back, it names them, says why, and asks whether to
+    take back only the conversation. The keyboard is at the question and at
+    none of its answers, so that nobody answers it with the next word that
+    they type. Tab and Enter answer. `Cancel` and Esc leave everything.
+  - **The first command, edit or tool of a server can wait** for the first copy
+    of the project's files, which takes seconds in a large project. After one
+    second the page says so. After twenty it goes on, and then the files of
+    that turn cannot go back.
+- **The files that a turn changed** are the ones that the log names once the
+  turn is over, whoever wrote them: an edit, a command or a tool of a server.
+  Each opens to its changed lines. While a turn runs, and in a log from before
+  v59, only the model's edits are known, and the list on top says that it can
+  leave files out.
 - **With the details open, the trunk is a conversation of blocks.** One block
   per message, role by fill, prose proportional, chain-of-thought italic. Each
   block's header says what went in -- its role, and what it read -- and its
@@ -254,10 +288,10 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   says so when files may be missing from it: while a large project is read for
   the first time, and when it was too large to read whole. A replay lists
   nothing, and neither does a session with no project folder.
-- **`/` in an empty box lists commands.** Two are built in. `/refill` rebuilds
+- **`/` in an empty box lists commands.** Three are built in. `/refill` rebuilds
   the context, as the refill button of the details does. `/pin` and a fact
   pins the fact, as the field of working memory does, and also while a turn
-  runs. The others are the person's own. They are the Markdown files that
+  runs. `/undo` takes the last turn back. The others are the person's own. They are the Markdown files that
   OpenCode 2 reads: those under `commands/` or `command/` in the project's
   `.opencode`, and in `~/.config/opencode` or the folder that
   `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the

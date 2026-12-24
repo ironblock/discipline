@@ -1644,9 +1644,11 @@ fn serve(args: &[String]) -> ExitCode {
     }
     // What a `serve` that was killed could not remove.
     std::thread::spawn(|| diet::isolation::remove_left_behind(&std::env::temp_dir()));
-    // Every session keeps its refills' carries beside its log (#948).
+    // Every session keeps its refills' carries beside its log (#948), and the
+    // files that a turn is about to change (#1180).
     if let Some(dir) = &attaching.recording {
         session.keep_recording_in(dir.clone());
+        session.keep_copies();
         if let Some(bytes) = &variant_bytes {
             let _ = diet::drive::attach::kept_whole(dir, bytes, "application/json");
         }
@@ -4308,7 +4310,9 @@ fn sessions_usage() -> String {
          \x20 why_not   why none can, as a sentence\n\
          Only the two ends of a log are read, so a long one takes no more time than a\n\
          short one. When a FOLDER cannot be read it exits 1 and prints\n\
-         {\"ok\": false, \"error\": WHY}.\n",
+         {\"ok\": false, \"error\": WHY}.\n\
+         Then it deletes the copies of a project's files (undo-copies-*.git) that a\n\
+         session left there which was killed. No session needs them.\n",
     )
 }
 
@@ -4330,6 +4334,7 @@ fn sessions(args: &[String]) -> ExitCode {
             for session in kept {
                 println!("{}", session.line());
             }
+            diet::drive::sessions::sweep(&folders);
             ExitCode::SUCCESS
         }
         Err(why) => fail(EXIT_INPUT, &why),

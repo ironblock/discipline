@@ -2953,6 +2953,10 @@ fn drive_t1_given(
     assert_eq!(report["receipt"], receipt_path.as_str(), "{report}");
     let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
     let _ = std::fs::remove_file(&receipt_path);
+    // Last, it deletes the copies of the project's files (#1180), which are beside
+    // the log.
+    let ended = served.child.wait().expect("it ends");
+    assert_eq!(ended.code(), Some(0));
     // The log reads, and the record projected from it, tool turn and all.
     for (check, file) in [("check-log", &log.0), ("check-record", &record.0)] {
         let checked = Command::new(DIET)
@@ -3167,7 +3171,7 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
         auth.0.to_string_lossy().into_owned(),
         log.0.to_string_lossy().into_owned(),
     );
-    let served = start_as_with(
+    let mut served = start_as_with(
         "a-model",
         &stub.url(),
         &[
@@ -3209,7 +3213,8 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
     assert_eq!(result["tool_call_id"], "call-1", "{sent}");
     assert_eq!(said["role"], "user", "{sent}");
     assert_eq!(said["content"], "use pnpm", "{sent}");
-    drop(served);
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     let checked = Command::new(DIET)
         .arg("check-log")
         .arg(&log.0)
@@ -4289,7 +4294,7 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let path = record.0.to_string_lossy().into_owned();
-    let served = start_with(
+    let mut served = start_with(
         &replayed.endpoint,
         &[
             "--regimen",
@@ -4340,6 +4345,8 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
         .said
         .recv_timeout(PATIENCE)
         .expect("the record's report");
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     the_tool_turn_record_reads(&record.0);
     let _ = std::fs::remove_file(format!("{path}.unspellable.json"));
 }
@@ -6266,4 +6273,295 @@ fn serve_counts_the_operators_deny_list_and_refuses_one_that_does_not_parse() {
         assert!(said.contains("DIET_SANDBOX_SECRETS"), "{said}");
         assert!(stub.received().is_empty(), "no request reached the server");
     }
+}
+
+/// A streamed reply making one call, `id`, of `tool` with `arguments`.
+fn calling(id: &str, tool: &str, arguments: &serde_json::Value) -> Act {
+    let call = serde_json::json!({"choices": [{"index": 0, "finish_reason": null, "delta": {
+        "tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": tool, "arguments": arguments.to_string()}}]}}]});
+    let done =
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    Act::Answer(format!("data: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+}
+
+/// A person at a session of the binary's, whose model runs commands in `tree`
+/// with nobody asked, and keeps working memory.
+struct Sat {
+    served: Served,
+    auth: HeadFile,
+    kept: Dir,
+}
+
+impl Sat {
+    fn at(tree: &Dir, stub: &Stub) -> Self {
+        let regimen = commands_regimen(
+            "approval = \"none\"\nself_capture = true\nmeditation_interview = \"off\"\n",
+            "isolation = \"none\"",
+            "[limits]\nmax_steps = 9\n",
+        );
+        let (auth, kept) = (file_holding("auth", "author:s3cret\n"), Dir::new("kept"));
+        let path = |file: &HeadFile| file.0.to_string_lossy().into_owned();
+        let log = kept.0.join("session.log").to_string_lossy().into_owned();
+        let (regimen_path, auth_path, tree_path) = (path(&regimen), path(&auth), tree.path());
+        let record = format!("{log}.record.jsonl");
+        let served = start_as_with(
+            "a-model",
+            &stub.url(),
+            &[
+                "--regimen",
+                &regimen_path,
+                "--worktree",
+                &tree_path,
+                "--auth-file",
+                &auth_path,
+                "--log",
+                &log,
+                "--record",
+                &record,
+            ],
+            &[("XDG_STATE_HOME", kept.path().as_str())],
+        );
+        Self { served, auth, kept }
+    }
+
+    fn log(&self) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(self.kept.0.join("session.log")).expect("the log");
+        let whole = text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'));
+        whole.map(log_line_object).collect()
+    }
+
+    /// The answer to one command: its status, and what it says.
+    fn does(&self, command: &serde_json::Value) -> (u16, serde_json::Value) {
+        let reply = post_authed(&self.served.listening, "/commands", &command.to_string());
+        let body = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let said = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        (status(&reply), said)
+    }
+
+    /// A message, and all that the model does with it.
+    fn asks(&self, text: &str) {
+        let rests = |lines: &[serde_json::Value]| {
+            let to_rest = |line: &&serde_json::Value| line["to"] == "awaiting";
+            lines.iter().filter(to_rest).count()
+        };
+        let before = rests(&self.log());
+        let (code, said) = self.does(&serde_json::json!({"kind": "ask", "text": text}));
+        assert_eq!(code, 200, "{said}");
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while rests(&self.log()) == before {
+            assert!(Instant::now() < give_up, "{:#?}", self.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `GET path`, as JSON.
+    fn gets(&self, path: &str) -> serde_json::Value {
+        let address = &self.served.listening;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\r\n");
+        let reply = exchange(address, &request, |_| false);
+        assert_eq!(status(&reply), 200, "{reply}");
+        log_line_object(reply.split("\r\n\r\n").nth(1).unwrap_or_default())
+    }
+
+    /// The session ends, and its log and its record read.
+    fn ends(mut self) {
+        let (code, said) = self.does(&serde_json::json!({"kind": "end"}));
+        assert_eq!(code, 200, "{said}");
+        self.served.child.wait().expect("it ends");
+        let log = self.kept.0.join("session.log");
+        let record = self.kept.0.join("session.log.record.jsonl");
+        for (check, file) in [("check-log", log), ("check-record", record)] {
+            let checked = Command::new(DIET).arg(check).arg(file).output();
+            let checked = checked.expect("diet runs");
+            let said = String::from_utf8_lossy(&checked.stdout);
+            assert_eq!(checked.status.code(), Some(0), "{check}: {said}");
+        }
+        drop(self.auth);
+    }
+}
+
+/// The files in `tree`, each with what it holds.
+fn files_in(tree: &Dir) -> std::collections::BTreeMap<String, String> {
+    let entries = std::fs::read_dir(&tree.0).expect("the folder").flatten();
+    entries
+        .map(|entry| {
+            let text = std::fs::read_to_string(entry.path()).expect("a file");
+            (entry.file_name().to_string_lossy().into_owned(), text)
+        })
+        .collect()
+}
+
+/// #1180: an undo puts back what the last turn's commands changed, made and took
+/// away, and the next request is, byte for byte, the one of a session that never
+/// had the turn. A file that changed since the turn stays, and is named. The turn
+/// is named too, so that an undo that is sent twice does not take two.
+#[test]
+fn an_undo_restores_the_files_and_the_trunk_of_the_turn_before() {
+    let tree = Dir::new("undo-tree");
+    let run =
+        |id: &str, command: &str| calling(id, "bash", &serde_json::json!({"command": command}));
+    let sent = |undone: bool| {
+        for (name, text) in [("a", "one\n"), ("gone", "one\n"), ("c", "one\n")] {
+            std::fs::write(tree.0.join(name), text).expect("a file");
+        }
+        let mut acts = vec![run("call-1", "echo two >> a"), saying("Two lines.")];
+        if undone {
+            acts.push(run(
+                "call-2",
+                "echo three >> a; echo three >> c; rm gone; echo new > made",
+            ));
+            acts.push(saying("Three lines."));
+        }
+        acts.push(saying("As you say."));
+        let stub = Stub::serving_with_props(acts, &diet::drive::canned::build_info());
+        let stub = stub.expect("loopback");
+        let sat = Sat::at(&tree, &stub);
+        sat.asks("add a line");
+        let before = files_in(&tree);
+        if undone {
+            sat.asks("and another");
+            // Its files are looked at once it is over, with nobody waiting.
+            let named = |lines: &[serde_json::Value]| {
+                let of_it =
+                    |line: &serde_json::Value| line["kind"] == "files.changed" && line["turn"] == 2;
+                lines.iter().any(of_it)
+            };
+            let give_up = Instant::now() + Duration::from_secs(60);
+            while !named(&sat.log()) {
+                assert!(Instant::now() < give_up, "{:#?}", sat.log());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                files_in(&tree).get("made").map(String::as_str),
+                Some("new\n")
+            );
+            std::fs::write(tree.0.join("c"), "one\nthree\nmine\n").expect("a file");
+            // A command changed these two, so the person is asked first.
+            let asks = serde_json::json!({"kind": "undo", "turn": 2});
+            let asked = serde_json::json!({"refused": "asks-first", "by_command": ["a", "made"]});
+            assert_eq!(sat.does(&asks), (409, asked));
+            let undo = serde_json::json!({"kind": "undo", "turn": 2, "files": "back"});
+            let (code, said) = sat.does(&undo);
+            assert_eq!(code, 200, "{said}");
+            assert_eq!(sat.does(&undo).0, 409, "it is not the last turn now");
+            let log = sat.log();
+            let seq = usize::try_from(said["undone"].as_u64().expect("its line")).expect("small");
+            let line = &log[seq];
+            assert_eq!(
+                (&line["kind"], &line["turn"]),
+                (&"turn.undone".into(), &2.into())
+            );
+            assert_eq!(
+                line["back"],
+                serde_json::json!(["a", "gone", "made"]),
+                "{line}"
+            );
+            let left = serde_json::json!([{"path": "c", "why": "changed-since"}]);
+            assert_eq!(line["left"], left, "{line}");
+            // What it changed or took away is there still, as the turn had left it.
+            let kept = Dir(line["kept_in"].as_str().expect("a folder").into());
+            let texts = serde_json::json!({"a": "one\ntwo\nthree\n", "made": "new\n"});
+            assert_eq!(serde_json::json!(files_in(&kept)), texts);
+            let changed = log.iter().filter(|line| line["kind"] == "files.changed");
+            let changed: Vec<_> = changed.map(|line| line["changes"].clone()).collect();
+            // The person may have saved each of them while the command ran, but for the
+            // one that is gone.
+            let first =
+                serde_json::json!([{"path": "a", "added": 1, "removed": 0, "by_command": true}]);
+            let second = serde_json::json!([
+                {"path": "a", "added": 1, "removed": 0, "by_command": true},
+                {"path": "c", "added": 1, "removed": 0, "by_command": true},
+                {"path": "gone", "added": 0, "removed": 1, "change": "gone"},
+                {"path": "made", "added": 1, "removed": 0, "change": "new", "by_command": true},
+            ]);
+            assert_eq!(changed, [first, second]);
+            // A page reads the changed lines by their digest, and nothing else that
+            // the session keeps.
+            let lines = (log.iter()).find_map(|line| line["lines_sha256"].as_str());
+            let lines = sat.gets(&format!("/files/{}", lines.expect("the first turn's")));
+            assert_eq!(
+                lines,
+                serde_json::json!({"a": "@@ -1 +1,2 @@\n one\n+two\n"})
+            );
+            let mut now = files_in(&tree);
+            assert_eq!(
+                now.insert("c".to_owned(), "one\n".to_owned()).as_deref(),
+                Some("one\nthree\nmine\n")
+            );
+            assert_eq!(now, before);
+        }
+        sat.asks("never mind");
+        sat.ends();
+        let _ = std::fs::remove_file(tree.0.join("made"));
+        stub.received()
+    };
+    let (undone, never) = (sent(true), sent(false));
+    assert_eq!(undone.len(), never.len() + 2);
+    assert_eq!(undone.last(), never.last());
+}
+
+/// #1180: what the model noted in a turn leaves working memory with the turn, and
+/// what the person pinned stays. So a rebuild says of the conversation what the
+/// conversation holds, and the request on it is the one of a session that never had
+/// the turn.
+#[test]
+fn an_undo_leaves_working_memory_in_agreement_with_the_trunk() {
+    let tree = Dir::new("undo-memory-tree");
+    let note = |id: &str, text: &str| {
+        let arguments = serde_json::json!({"field": "fact", "content": text});
+        calling(id, "update_record", &arguments)
+    };
+    let contents = |sat: &Sat| -> Vec<String> {
+        let entries = sat.gets("/memory")["entries"].clone();
+        let entries = entries.as_array().expect("the entries").iter();
+        entries
+            .map(|entry| entry["content"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = |undone: bool| {
+        let mut acts = vec![note("call-1", "The port is 5182."), saying("Noted.")];
+        if undone {
+            acts.extend([note("call-2", "The port is 5173."), saying("Noted again.")]);
+        }
+        acts.push(saying("On port 5182."));
+        let stub = Stub::serving_with_props(acts, &diet::drive::canned::build_info());
+        let stub = stub.expect("loopback");
+        let sat = Sat::at(&tree, &stub);
+        sat.asks("The port is 5182.");
+        if undone {
+            sat.asks("No: The port is 5173.");
+            assert_eq!(contents(&sat).len(), 2);
+        }
+        let pin = serde_json::json!({"kind": "pin", "text": "We use pnpm."});
+        assert_eq!(sat.does(&pin).0, 200);
+        if undone {
+            let (code, said) = sat.does(&serde_json::json!({"kind": "undo", "turn": 2}));
+            assert_eq!(code, 200, "{said}");
+        }
+        assert_eq!(contents(&sat), ["The port is 5182.", "We use pnpm."]);
+        let rebuild = serde_json::json!({"kind": "declare-meditation"});
+        assert_eq!(sat.does(&rebuild).0, 200);
+        sat.asks("start it");
+        sat.ends();
+        stub.received()
+    };
+    let (undone, never) = (sent(true), sent(false));
+    assert_eq!(undone.len(), never.len() + 2);
+    // The pin's id is its place in the log.
+    let last = |sent: &[String]| {
+        let body = sent.last().expect("a request").clone();
+        let (before, after) = body
+            .split_once("user-pin-")
+            .expect("the pin, in the rebuild");
+        let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        assert!(
+            body.contains("We use pnpm.") && !body.contains("5173"),
+            "{body}"
+        );
+        format!("{before}{after}")
+    };
+    assert_eq!(last(&undone), last(&never));
 }

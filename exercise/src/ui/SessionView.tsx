@@ -23,8 +23,8 @@ import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
-import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TurnChanged, useBeside, WhatNext } from './Plain.tsx';
-import { roomMade, serversThere } from './plain.ts';
+import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
+import { roomMade, serversThere, undoableIn } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
@@ -123,7 +123,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const { plain, onDetails } = usePlain();
   const beside = useBeside(session, plain);
   const box = useRef<Box>(null);
-  const putBack = useCallback((node: UserNode) => box.current?.put(node.text, node.files ?? []), []);
+  const putBack = useCallback((node: Pick<UserNode, 'text' | 'files'>) => box.current?.put(node.text, node.files ?? []), []);
+  // The box takes the turn back, since what the person had said in it goes there.
+  const undoes = composer?.tangents === true && composer.dispatch !== undefined && !playing;
+  const undo = useMemo(() => (undoes ? undoableIn(session) : undefined), [session.memory, session.state, undoes]);
+  const takeBack = useCallback(async () => box.current?.undo(), []);
   const curtain = surface.curtain && room !== 'none' && !plain;
   const lanes = curtain ? slots : [];
   const condensed = curtain && (surface.condensed === true || room === 'bars');
@@ -780,10 +784,10 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                                 {...(composer?.dispatch && !playing && session.state !== 'ended' && beside.next?.ask !== node ? { onPutBack: putBack } : {})}
                               />
                             ) : (
-                              <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
+                              <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} {...(undoes && session.state !== 'ended' ? { onPutBack: putBack } : {})} />
                             )}
                           </ClockContext.Provider>
-                          {plain && beside.changed.has(node.id) ? <TurnChanged changes={beside.changed.get(node.id)!} /> : null}
+                          {plain && (beside.changed.has(node.id) || undo?.last === node.id) ? <TurnCame changed={beside.changed.get(node.id)} onUndo={undo?.last === node.id ? takeBack : undefined} again={undo?.again} /> : null}
                           {!plain && !curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -891,6 +895,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 state={session.state}
                 {...(plain ? { model: <><ModelName session={session} {...(picking ? { picking } : {})} /><EffortLevel session={session} {...(picking ? { picking } : {})} /></> } : {})}
                 returned={session.returned}
+                {...(undo ? { undo } : {})}
                 capturing={capturingOf(session)}
                 asks={approving.waiting !== undefined}
                 // The mark for a scope answer is offered where something follows it: the start row's `fork_warrant` names a scoping message, or its `interview_shadow` does.
@@ -924,6 +929,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     ? { noMeditation: 'working memory holds nothing yet' }
                     : {})}
                 nearTimeout={session.eras.at(-1)?.nodes.some((n) => n.kind === 'tool' && n.running && n.tool === 'bash' && n.nearTimeout !== undefined) ?? false}
+                copying={session.eras.at(-1)?.nodes.some((n) => n.kind === 'tool' && n.running && n.copying) ?? false}
                 playing={playing}
                 {...composer}
                 {...(composer.dispatch ? { dispatch: toTheEnd(composer.dispatch) } : {})}
@@ -976,7 +982,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
  * (ToolBlock); the assistant message that wrote the call is found by it, as the calls it
  * ended in are found by the message, among the era's nodes.
  */
-function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly over: boolean; readonly act?: ComposerProps['dispatch'] }) {
+function TrunkBlock({ node, era, over, act, onPutBack }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly over: boolean; readonly act?: ComposerProps['dispatch']; readonly onPutBack?: (said: Pick<UserNode, 'text' | 'files'>) => void }) {
   switch (node.kind) {
     case 'user':
       return <UserMessage node={node} />;
@@ -997,6 +1003,8 @@ function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readon
       return <ServerEnd server={node} />;
     case 'shell':
       return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
+    case 'undone':
+      return <TakenBack node={node} {...(onPutBack ? { onPutBack } : {})} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;
