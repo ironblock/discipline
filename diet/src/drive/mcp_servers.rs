@@ -34,9 +34,10 @@
 //! * **errors** -- the text that the tool gave with one: they agree. Qwen
 //!   Code's words stand before it here, or nothing would tell the model that
 //!   it is one: a request has no other place for that.
-//! * **limits** -- a server has 30 seconds to start and to list its tools, as
-//!   `OpenCode` 2's and Qwen Code's have. A call has 10 minutes: they differ,
-//!   so Qwen Code's.
+//! * **limits** -- a session gives a server 30 seconds to start and to list its
+//!   tools, as `OpenCode` 2 and Qwen Code do. A call has 10 minutes: they differ,
+//!   so Qwen Code's. A person who tries the servers waits as long as they want
+//!   to, and at most 10 minutes: they may have to sign in first.
 //!
 //! **A server's arguments and its environment may hold keys.** Nothing here
 //! writes the block of a server. Where the server repeats a key of it,
@@ -74,6 +75,10 @@ pub const DIR_NAMED: &str = "diet-servers-";
 
 /// How long a server has to start and to list its tools.
 const TO_START: Duration = Duration::from_secs(30);
+
+/// How long it has for that when a person tries it: it may have to be downloaded
+/// first, or it may wait until they have signed in.
+const TO_SIGN_IN: Duration = Duration::from_secs(10 * 60);
 
 /// How long a call may take.
 const TO_ANSWER: Duration = Duration::from_secs(10 * 60);
@@ -763,7 +768,8 @@ struct Server {
     offers: Result<Vec<Offered>, String>,
     /// The last lines that it wrote to its standard error, when it did not.
     said: Option<String>,
-    /// It did not, and was still waited for when its time was over.
+    /// It did not, and was still waited for when its time was over, or when the
+    /// person stopped waiting.
     late: bool,
     keys: Keys,
 }
@@ -810,6 +816,9 @@ pub enum Called {
     Gone,
 }
 
+/// Whether the person who tries the servers has stopped waiting for them.
+pub type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
 impl Servers {
     /// Start each of `named` under what `guard` begins
     /// ([`super::mcp_link::guard`]), and ask all of them at once for their
@@ -818,7 +827,19 @@ impl Servers {
     /// writes in.
     #[must_use]
     pub fn start(named: &[Named], guard: &dyn Fn() -> Command, folders: (&Path, &Path)) -> Self {
-        Self::start_within(named, guard, folders, (TO_START, TO_ANSWER))
+        Self::start_within(named, guard, folders, (TO_START, TO_ANSWER), &|| false)
+    }
+
+    /// [`Self::start`] for a person who tries them. Each has the time that a
+    /// sign-in takes, and the waiting ends when `stop` says so.
+    #[must_use]
+    pub fn tried(
+        named: &[Named],
+        guard: &dyn Fn() -> Command,
+        folders: (&Path, &Path),
+        stop: Stop<'_>,
+    ) -> Self {
+        Self::start_within(named, guard, folders, (TO_SIGN_IN, TO_ANSWER), stop)
     }
 
     fn start_within(
@@ -826,6 +847,7 @@ impl Servers {
         guard: &dyn Fn() -> Command,
         folders: (&Path, &Path),
         (to_start, to_answer): (Duration, Duration),
+        stop: Stop<'_>,
     ) -> Self {
         let until = Instant::now() + to_start;
         let mut servers: Vec<Server> = std::thread::scope(|scope| {
@@ -838,10 +860,14 @@ impl Servers {
                         named.command(guard(), folders)
                     };
                     let link = command.and_then(|command| {
+                        // One may open a page in the browser as it starts.
+                        if stop() {
+                            return Err(unlisted(Unanswered::Stopped, to_start));
+                        }
                         let failed = |why| format!("It could not be started: {why}.");
                         Link::open(command).map_err(failed)
                     });
-                    scope.spawn(move || Server::begin(named, link, until, to_start))
+                    scope.spawn(move || Server::begin(named, link, (until, to_start), stop))
                 })
                 .collect();
             let begun = begun.into_iter().zip(named);
@@ -1095,7 +1121,8 @@ impl Servers {
     }
 
     /// The names of those that did not start and were still waited for when
-    /// their time was over. A session that starts them again waits again.
+    /// their time was over, or when the person stopped waiting. A session that
+    /// starts them again waits again.
     pub fn late(&self) -> impl Iterator<Item = &str> {
         let late = self.all.iter().filter(|server| server.late);
         late.map(|server| server.name.as_str())
@@ -1127,17 +1154,25 @@ impl Server {
     }
 
     /// Ask the server at the other end of `link` for its tools, until `until`,
-    /// which comes `within` its start.
-    fn begin(named: &Named, link: Result<Link, String>, until: Instant, within: Duration) -> Self {
+    /// which comes `within` its start, or until `stop` says so.
+    fn begin(
+        named: &Named,
+        link: Result<Link, String>,
+        (until, within): (Instant, Duration),
+        stop: Stop<'_>,
+    ) -> Self {
+        let mut server = Self::failed(named, String::new());
         let link = match link {
             Ok(link) => link,
-            Err(why) => return Self::failed(named, why),
+            Err(why) => {
+                (server.late, server.offers) = (stop(), Err(why));
+                return server;
+            }
         };
-        let mut server = Self::failed(named, String::new());
-        match server.listed(&link, until, within) {
+        match server.listed(&link, (until, within), stop) {
             Ok(offers) => server.offers = Ok(offers),
             Err(why) => {
-                server.late = Instant::now() >= until;
+                server.late = Instant::now() >= until || stop();
                 server.offers = Err(server.of_itself(&why));
                 server.said = server.last_words(&link);
                 link.let_go();
@@ -1152,10 +1187,10 @@ impl Server {
     fn listed(
         &mut self,
         link: &Link,
-        until: Instant,
-        within: Duration,
+        (until, within): (Instant, Duration),
+        stop: Stop<'_>,
     ) -> Result<Vec<Offered>, String> {
-        let ask = |method: &str, params: Value| link.ask(method, &params, until, &|| false);
+        let ask = |method: &str, params: Value| link.ask(method, &params, until, stop);
         let hello = json!({
             "protocolVersion": PROTOCOLS[0],
             "capabilities": {},
@@ -1238,10 +1273,9 @@ impl Server {
 /// Why a server that had `within` to start did not list its tools.
 fn unlisted(why: Unanswered, within: Duration) -> String {
     match why {
-        Unanswered::Gone | Unanswered::Stopped => {
-            "It stopped before it listed its tools.".to_owned()
-        }
+        Unanswered::Gone => "It stopped before it listed its tools.".to_owned(),
         Unanswered::Late => format!("It did not list its tools within {}.", in_words(within)),
+        Unanswered::Stopped => "It had not listed its tools when you stopped waiting.".to_owned(),
         Unanswered::TooLong => {
             format!("It sent more than {} MiB at once.", LONGEST / (1024 * 1024))
         }
@@ -1562,7 +1596,7 @@ mod tests {
     /// over them, given `limits` to start and to answer a call.
     fn started(servers: &Value, project: &Path, limits: (Duration, Duration)) -> Servers {
         let guard = || Command::new("/usr/bin/env");
-        Servers::start_within(&block(servers), &guard, (project, project), limits)
+        Servers::start_within(&block(servers), &guard, (project, project), limits, &never)
     }
 
     const LONG: (Duration, Duration) = (TO_START, TO_ANSWER);
@@ -2342,6 +2376,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A person who tries the servers can stop waiting. The one that has said
+    /// nothing by then is named as late, as one is whose time was over, and its
+    /// input ends. One that was not started by then is not started at all.
+    #[test]
+    fn a_try_ends_when_the_person_stops_waiting() {
+        let folder = folder("stopped");
+        let slow = folder.join("slow");
+        let given = [("HEARD", &*slow.to_string_lossy())];
+        let named = block(&json!({"slow": stand_in(&["silent"], &given)}));
+        let guard = || Command::new("/usr/bin/env");
+        let tried = |stop: Stop| {
+            let servers = Servers::tried(&named, &guard, (&folder, &folder), stop);
+            let why = "It had not listed its tools when you stopped waiting.".to_owned();
+            assert_eq!(servers.logged()[0].offers, Err(why));
+            assert_eq!(servers.late().collect::<Vec<_>>(), ["slow"]);
+        };
+        tried(&|| true);
+        assert!(!slow.exists(), "it was started");
+        // It has been asked by then.
+        tried(&|| slow.exists());
+        heard(&slow, "the end");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// A session lets go of its servers as it ends, and not only as `serve`
     /// does: a long record is written in between. Nothing is logged after the
     /// end.
@@ -2680,7 +2738,8 @@ mod tests {
             guard.env(super::super::probe::SECRETS, "/a/secret");
             guard
         };
-        let started = Servers::start_within(&block(&servers), &guard, (&project, &empty), LONG);
+        let folders = (&*project, &*empty);
+        let started = Servers::start_within(&block(&servers), &guard, folders, LONG, &never);
         let said: Vec<Option<String>> = started
             .logged()
             .into_iter()

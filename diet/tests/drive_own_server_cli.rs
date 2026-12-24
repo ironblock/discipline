@@ -4447,9 +4447,80 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     assert_eq!(given(&logged[0]), given(&servers[0]));
 }
 
-/// A server that says nothing is named as late by a try, after the thirty seconds
-/// that it has. So a session can be started without it, and need not wait for it
-/// again. The log says so. A name that the block does not have is refused.
+/// A try of `servers` that goes on for as long as its input is open, as the desktop
+/// app starts one.
+fn a_try(desk: &Desk, servers: &Value) -> Child {
+    let mut child = desk
+        .command(&["mcp-tools", "--mcp", "/dev/stdin"].map(str::to_owned))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("diet-drive runs");
+    let block = json!({"mcpServers": servers}).to_string() + "\0";
+    let stdin = child.stdin.as_mut().expect("stdin is piped");
+    stdin.write_all(block.as_bytes()).expect("it takes it");
+    child
+}
+
+/// The exit code and the line of `tried`, once it has ended. It would go on for ten
+/// minutes by itself.
+fn ended(mut tried: Child) -> (Option<i32>, Value) {
+    let give_up = Instant::now() + PATIENCE;
+    while tried.try_wait().expect("asked").is_none() {
+        if Instant::now() >= give_up {
+            let _ = tried.kill();
+            panic!("it goes on");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = tried.wait_with_output().expect("it has ended");
+    let line = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    (out.status.code(), line)
+}
+
+/// However a try ends, no server runs on, nor what one started: here one that says
+/// nothing and its child, which both ignore the wish that they end. The person may
+/// stop waiting, and the try prints its line once they are gone. Or it is killed.
+#[test]
+fn a_drives_try_of_mcp_servers_leaves_none_of_them_running() {
+    let desk = Desk::new();
+    let (started, heard) = (desk.kept.at("started"), desk.kept.at("heard"));
+    let given = json!({"CHILD": started, "HEARD": heard});
+    let servers = json!({"mute": mcp_stand_in(&["silent"], &given)});
+    for way in ["stopped", "killed"] {
+        let _ = std::fs::remove_file(&heard);
+        let mut tried = a_try(&desk, &servers);
+        logged_once(&heard, |lines| !lines.is_empty());
+        let pids = pids(&started);
+        assert!(pids.iter().all(|pid| runs(pid)), "{pids:?}");
+        if way == "stopped" {
+            drop(tried.stdin.take());
+        } else {
+            tried.kill().expect("it is killed");
+        }
+        let (code, line) = ended(tried);
+        if way != "killed" {
+            assert!(!pids.iter().any(|pid| runs(pid)), "{pids:?} still run");
+            assert_eq!((code, &line["ok"]), (Some(0), &json!(true)), "{way}");
+            assert_eq!(line["late"], json!(["mute"]), "{line}");
+        }
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while pids.iter().any(|pid| runs(pid)) {
+            assert!(Instant::now() < give_up, "{way}: {pids:?} still run");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    // One that is stopped before it has begun says the same.
+    let mut tried = a_try(&desk, &servers);
+    drop(tried.stdin.take());
+    assert_eq!(ended(tried).1["late"], json!(["mute"]));
+}
+
+/// A try waits longer for a server than a session does, since the server may wait
+/// until the person has signed in. They stop waiting for one that says nothing, and
+/// the try names it as late. So a session can be started without it, and need not
+/// wait for it again. The log says so. A name that the block does not have is
+/// refused.
 #[test]
 fn a_drive_server_starts_without_an_mcp_server_that_was_silent() {
     if !sandboxed() {
@@ -4461,9 +4532,11 @@ fn a_drive_server_starts_without_an_mcp_server_that_was_silent() {
     let servers = json!({"mute": mcp_stand_in(&["silent"], &json!({})),
         "notes": mcp_stand_in(&[], &json!({}))});
     let block = mcp_block(&desk, &servers);
-    let tried = desk.command(&["mcp-tools", "--mcp", &block].map(str::to_owned));
-    let tried = { tried }.output().expect("diet-drive runs");
-    let line: Value = serde_json::from_slice(&tried.stdout).expect("JSON");
+    let mut tried = a_try(&desk, &servers);
+    std::thread::sleep(Duration::from_secs(31));
+    assert!(tried.try_wait().expect("asked").is_none(), "it gave up");
+    drop(tried.stdin.take());
+    let (_, line) = ended(tried);
     assert_eq!(line["late"], json!(["mute"]), "{line}");
 
     let (log, _) = kept_in(&desk, "1");

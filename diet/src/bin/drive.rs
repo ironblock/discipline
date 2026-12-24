@@ -1588,7 +1588,7 @@ fn serve(args: &[String]) -> ExitCode {
     let own = unregistered
         .then(|| own_server::Own::new(transport.clone(), declared_window, earlier_window.last));
     let project = tools.as_ref().map(|tools| tools.worktree.as_path());
-    let servers = match started_mcp_servers(&mcp_servers, project) {
+    let servers = match started_mcp_servers(&mcp_servers, project, None) {
         Ok(servers) => servers,
         Err(why) => return fail(EXIT_HALT, &why),
     };
@@ -3371,10 +3371,11 @@ fn mcp_servers_in(
 
 /// The servers that `named` names, started for the project folder `project`.
 /// Each is started under this program, which ends it when it is let go of
-/// ([`diet::drive::mcp_link::guard`]).
+/// ([`diet::drive::mcp_link::guard`]). `stop` is a try's, and no session's.
 fn started_mcp_servers(
     named: &[diet::drive::mcp_servers::Named],
     project: Option<&std::path::Path>,
+    stop: Option<diet::drive::mcp_servers::Stop<'_>>,
 ) -> Result<diet::drive::mcp_servers::Servers, String> {
     if named.is_empty() {
         return Ok(diet::drive::mcp_servers::Servers::default());
@@ -3389,9 +3390,10 @@ fn started_mcp_servers(
     let empty = isolation::policy::own_tmpdir(diet::drive::mcp_servers::DIR_NAMED)
         .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
     let folders = (project.unwrap_or(&empty), empty.as_path());
-    Ok(diet::drive::mcp_servers::Servers::start(
-        named, &guard, folders,
-    ))
+    Ok(match stop {
+        None => diet::drive::mcp_servers::Servers::start(named, &guard, folders),
+        Some(stop) => diet::drive::mcp_servers::Servers::tried(named, &guard, folders, stop),
+    })
 }
 
 /// The headers every request to the endpoint carries, from a FILE, as
@@ -4771,7 +4773,10 @@ fn mcp_tools_usage() -> String {
          in their place, which says why, and `said`, the last lines that it wrote to its\n\
          standard error. `unfilled` lists where the block of a server still has a\n\
          placeholder, such as ${TOKEN}: `env.NAME`, `args`, `command` or `cwd`.\n\
-         `late` names those that had not answered when their time was over.\n\
+         It waits ten minutes at most, since a server may have to be downloaded first,\n\
+         or may ask you to sign in in your browser. `late` names those that had not\n\
+         answered when the waiting ended. FILE may be an input that stays open, with a\n\
+         NUL after the block. The waiting then ends when that input does.\n\
          A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
          context window of the model in tokens, the line has `room`: about how many tokens\n\
          of tools it has room for beside the rest of a request. When the tools take more,\n\
@@ -4807,12 +4812,12 @@ fn mcp_tools(args: &[String]) -> ExitCode {
         eprint!("{}", mcp_tools_usage());
         return ExitCode::from(EXIT_USAGE);
     };
-    let read = match std::fs::read_to_string(file) {
-        Ok(text) => diet::drive::mcp_servers::named(&text),
+    let read = match block_in(file) {
+        Ok((text, input)) => diet::drive::mcp_servers::named(&text).map(|named| (named, input)),
         Err(why) => Err(format!("{file} cannot be read: {why}.").into()),
     };
-    let named = match read {
-        Ok(named) => named,
+    let (named, input) = match read {
+        Ok(read) => read,
         Err(diet::drive::mcp_servers::Unread { why, at }) => {
             let mut line = BTreeMap::from([
                 ("ok".to_owned(), Value::Boolean(false)),
@@ -4824,7 +4829,8 @@ fn mcp_tools(args: &[String]) -> ExitCode {
         }
     };
     let sizes = window.map(|window| Ok((window, room_in_a_session(window, worktree)?)));
-    let (servers, sizes) = match (started_mcp_servers(&named, worktree), sizes.transpose()) {
+    let started = started_mcp_servers(&named, worktree, Some(&no_longer_waited_for(input)));
+    let (servers, sizes) = match (started, sizes.transpose()) {
         (Ok(servers), Ok(sizes)) => (servers, sizes),
         (Err(why), _) | (_, Err(why)) => return fail(EXIT_HALT, &why),
     };
@@ -4861,6 +4867,37 @@ fn mcp_tools(args: &[String]) -> ExitCode {
         line.extend(crowded.map(|why| ("crowded".to_owned(), Value::String(why))));
     }
     printed(line, 0)
+}
+
+/// What a block of MCP servers is read from.
+type Input = std::io::BufReader<std::fs::File>;
+
+/// The block in `file`. After a NUL, the one who gives it holds the input open for
+/// as long as they wait for the answer, as the desktop app does: that input is given
+/// back too, for [`no_longer_waited_for`].
+fn block_in(file: &str) -> std::io::Result<(String, Option<Input>)> {
+    use std::io::BufRead as _;
+    let mut input = Input::new(std::fs::File::open(file)?);
+    let mut text = Vec::new();
+    input.read_until(0, &mut text)?;
+    let held = text.pop_if(|last| *last == 0).is_some();
+    let text = String::from_utf8(text).map_err(std::io::Error::other)?;
+    Ok((text, held.then_some(input)))
+}
+
+/// Whether the person who tries the servers has stopped waiting: the `input` that
+/// was held open for them has ended. It also ends with the program that held it.
+fn no_longer_waited_for(input: Option<Input>) -> impl Fn() -> bool + Sync {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let stopped = std::sync::Arc::new(AtomicBool::new(false));
+    if let Some(mut input) = input {
+        let stopped = std::sync::Arc::clone(&stopped);
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut input, &mut std::io::sink());
+            stopped.store(true, Relaxed);
+        });
+    }
+    move || stopped.load(Relaxed)
 }
 
 /// About how many tokens of tools a session has room for
