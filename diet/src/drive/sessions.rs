@@ -208,7 +208,7 @@ fn beginning(
 }
 
 /// The first words of `text`, on one line.
-fn first_words(text: &str) -> String {
+pub(super) fn first_words(text: &str) -> String {
     let mut words = String::new();
     for word in text.split_whitespace() {
         if !words.is_empty() {

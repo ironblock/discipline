@@ -991,6 +991,7 @@ export type EarlierLeftOutLine = {
   turn: number;
   outputs: number;
   said?: string[];
+  files?: RecordedFile[];
 };
 
 export type ShellLine = {
