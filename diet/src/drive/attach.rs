@@ -12,9 +12,12 @@
 //! surrounding quotes, backticks and brackets and of trailing punctuation,
 //! that ends in `.png`, any case ([`candidates`]). Its `~` is the drive's `HOME`
 //! ([`home_expanded`], the policy's own expansion); a relative path is
-//! resolved against the worktree, and refused when there is none. The file
-//! must lie inside the regimen's read scope ([`readable`]) -- never a
-//! secret -- exist, and begin with the PNG signature: the media type is the
+//! resolved against the worktree. Where nothing is there, the operator may
+//! speak of a picture that is still to be made, or give an address of the
+//! web: the word is no path, the ask goes as it stands, and `serve` says in
+//! its answer that no picture went with it ([`Attached::no_such_file`]). A file
+//! that is there must lie inside the regimen's read scope ([`readable`]) --
+//! never a secret -- and begin with the PNG signature: the media type is the
 //! bytes', never the extension's. The ask's words are sent and logged as
 //! the operator wrote them; nothing is rewritten.
 //!
@@ -31,7 +34,7 @@
 //! longer than [`MAX_BYTES`] is refused, and a read that does not finish
 //! within its patience (a FIFO) is killed and refused.
 //!
-//! A named `.png` that fails any of this refuses the whole ask, before
+//! A file that fails any of this refuses the whole ask, before
 //! anything is logged, copied or sent ([`Unattachable`]): `serve` answers
 //! `400` with the path and the check, as it does every command it could not
 //! log.
@@ -96,14 +99,11 @@ vocabulary! {
     Check {
         /// No regimen declares a read scope, so nothing is readable.
         NoReadScope => "no-read-scope",
-        /// The path is relative and the session has no worktree to resolve
-        /// it against.
-        RelativeWithoutWorktree => "relative-without-worktree",
         /// The path is, or lies inside, a secret the policy denies.
         Secret => "secret",
         /// The path lies outside the regimen's read scope.
         OutsideReadScope => "outside-read-scope",
-        /// Nothing is there.
+        /// Nothing is there. It refuses no ask ([`Attached::no_such_file`]).
         Missing => "missing",
         /// Something is there and could not be read as a file.
         Unreadable => "unreadable",
@@ -115,7 +115,8 @@ vocabulary! {
         CopyFailed => "copy-failed",
         /// The file is longer than [`MAX_BYTES`].
         TooLarge => "too-large",
-        /// The ask names a digest that was never uploaded to this server.
+        /// The ask names a digest that was never uploaded to this server, and
+        /// that its recording has no copy of.
         NotUploaded => "not-uploaded",
     }
 }
@@ -147,7 +148,7 @@ impl std::error::Error for Unattachable {}
 
 /// What an ask's attachments are checked against and copied to.
 ///
-/// [`Default`] has no read scope, so every named `.png` is refused: a
+/// [`Default`] has no read scope, so every file that is named is refused: a
 /// session with no regimen has declared nothing readable.
 #[derive(Debug, Clone, Default)]
 pub struct Attaching {
@@ -175,6 +176,9 @@ pub struct Attached {
     /// The `ask` line's `files`, in the order attached: empty when nothing
     /// was attached or nothing was copied.
     pub files: Vec<RecordedFile>,
+    /// The words that end in `.png` and under which no file is, in order, each
+    /// once: no picture went with the ask for them.
+    pub no_such_file: Vec<String>,
 }
 
 impl Attached {
@@ -184,6 +188,7 @@ impl Attached {
         Self {
             message: Message::new(Role::User, text),
             files: Vec::new(),
+            no_such_file: Vec::new(),
         }
     }
 }
@@ -248,7 +253,7 @@ pub fn candidates(text: &str) -> Vec<&str> {
 ///
 /// # Errors
 ///
-/// [`Unattachable`] for the first named `.png` that fails a check, or whose
+/// [`Unattachable`] for the first file it names that fails a check, or whose
 /// copy cannot be kept; then nothing was copied for it, and the ask must not
 /// be sent.
 pub fn attached(text: &str, attaching: &Attaching) -> Result<Attached, Unattachable> {
@@ -274,15 +279,23 @@ pub fn attached_with(
     // Every check first, so a refusal copies nothing: not even the files
     // named before the one refused.
     let mut found = Vec::new();
+    let mut no_such_file: Vec<String> = Vec::new();
     for named in candidates(text) {
-        let refused = |check: Check, why: String| Unattachable {
-            path: named.to_owned(),
-            check,
-            why,
-        };
-        let (file, bytes) =
-            checked(named, attaching).map_err(|(check, why)| refused(check, why))?;
-        found.push((named, file, bytes));
+        match checked(named, attaching) {
+            Ok((file, bytes)) => found.push((named, file, bytes)),
+            Err((Check::Missing, _)) => {
+                if !no_such_file.iter().any(|before| before == named) {
+                    no_such_file.push(named.to_owned());
+                }
+            }
+            Err((check, why)) => {
+                return Err(Unattachable {
+                    path: named.to_owned(),
+                    check,
+                    why,
+                });
+            }
+        }
     }
     let mut message = Message::new(Role::User, text);
     for upload in uploads {
@@ -333,28 +346,30 @@ pub fn attached_with(
             files.push(file.clone());
         }
     }
-    Ok(Attached { message, files })
+    Ok(Attached {
+        message,
+        files,
+        no_such_file,
+    })
 }
 
 /// The file `named` names, checked, as the reference the log would carry
 /// and its bytes: read once, by [`read_through`], and never reopened.
 fn checked(named: &str, attaching: &Attaching) -> Result<(RecordedFile, Vec<u8>), (Check, String)> {
+    let expanded = home_expanded(named);
+    let located = if expanded.is_absolute() {
+        Some(expanded)
+    } else {
+        attaching.worktree.as_ref().map(|tree| tree.join(expanded))
+    };
+    // First of all, whatever may be read: a word that names no file is none.
+    let Some(located) = located.filter(|at| is_there(at)) else {
+        return Err((Check::Missing, format!("{named} is no file")));
+    };
     let Some(policy) = &attaching.policy else {
         return Err((
             Check::NoReadScope,
             "no regimen declares a read scope, so nothing may be attached".to_owned(),
-        ));
-    };
-    let expanded = home_expanded(named);
-    let located = if expanded.is_absolute() {
-        expanded
-    } else if let Some(tree) = &attaching.worktree {
-        tree.join(expanded)
-    } else {
-        return Err((
-            Check::RelativeWithoutWorktree,
-            "a relative path is resolved against the worktree, and this session has none"
-                .to_owned(),
         ));
     };
     // Resolved before it is compared, so a link inside the scope to a file
@@ -376,6 +391,16 @@ fn checked(named: &str, attaching: &Attaching) -> Result<(RecordedFile, Vec<u8>)
     }
     let file = reference(&bytes);
     Ok((file, bytes))
+}
+
+/// Whether something is at `path`, or may be: where serve is not let look, it
+/// cannot tell. A name that no file can have, as a long address of the web, is
+/// at no path.
+fn is_there(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(_) => true,
+        Err(why) => why.kind() == std::io::ErrorKind::PermissionDenied,
+    }
 }
 
 /// `bytes` -- a capped tool output whole (#554) -- kept in the recording by
@@ -1071,8 +1096,12 @@ pub(in crate::drive) mod tests {
         let bytes = png("one");
         write(&fixture.tree.join("shots/one.png"), &bytes);
         let text = "what is wrong in shots/one.png?";
-        let Attached { message, files } =
-            attached(text, &fixture.attaching(Policy::merged_usr())).expect("attached");
+        let Attached {
+            message,
+            files,
+            no_such_file,
+        } = attached(text, &fixture.attaching(Policy::merged_usr())).expect("attached");
+        assert!(no_such_file.is_empty(), "{no_such_file:?}");
 
         let sha256 = crate::digest::sha256_hex(&bytes);
         assert_eq!(message.content, text, "the ask's words are not rewritten");
@@ -1158,7 +1187,7 @@ pub(in crate::drive) mod tests {
             recording: None,
             ..fixture.attaching(Policy::merged_usr())
         };
-        let Attached { message, files } =
+        let Attached { message, files, .. } =
             attached("look at one.png", &attaching).expect("attached");
         assert_eq!(message.images.len(), 1);
         assert!(
@@ -1166,6 +1195,52 @@ pub(in crate::drive) mod tests {
             "a reference to a copy nobody kept: {files:?}"
         );
         assert!(fixture.copies().is_empty());
+    }
+
+    /// A word that ends in `.png` and names no file is no picture: a name that a
+    /// file is still to have, an address of the web, also one that is too long
+    /// for a file, a path outside of what may be read, and any of them in a
+    /// session that has no folder or may read nothing. The ask goes as it
+    /// stands, with the picture that it does name, and says which are not there.
+    #[test]
+    fn a_word_that_names_no_file_is_no_picture() {
+        let fixture = Fixture::new("no-such-file");
+        let (policy, key, _) = fixture.with_a_secret();
+        write(&fixture.tree.join("fine.png"), &png("fine"));
+        write(&fixture.tree.join("notes.txt"), b"a note");
+        let no_secret = key.with_file_name("none.png").display().to_string();
+        let outside = fixture.outside.join("none.png").display().to_string();
+        let long = format!("https://example.com/{}.png", "a".repeat(300));
+        let attaching = || fixture.attaching(policy.clone());
+        for (word, attaching) in [
+            ("icon.png", attaching()),
+            ("shots/icon.PNG", attaching()),
+            ("notes.txt/icon.png", attaching()),
+            ("https://example.com/logo.png", attaching()),
+            (&long, attaching()),
+            (&no_secret, attaching()),
+            (&outside, attaching()),
+            (
+                "icon.png",
+                Attaching {
+                    worktree: None,
+                    ..attaching()
+                },
+            ),
+            (&outside, Attaching::default()),
+        ] {
+            let text = format!("save it as {word}, and link to `{word}`.");
+            let sent = attached(&text, &attaching).expect(word);
+            assert_eq!(sent.no_such_file, [word], "once");
+            assert_eq!(
+                (sent.message.content.as_str(), sent.message.images.len()),
+                (text.as_str(), 0)
+            );
+            assert!(sent.files.is_empty() && fixture.copies().is_empty());
+        }
+        let sent = attached("make icon.png like fine.png", &attaching()).expect("attached");
+        assert_eq!((sent.message.images.len(), sent.files.len()), (1, 1));
+        assert_eq!(sent.no_such_file, ["icon.png"]);
     }
 
     /// Each check, on its own: the ask is refused naming the path and the
@@ -1191,7 +1266,7 @@ pub(in crate::drive) mod tests {
 
         let away = fixture.outside.join("away.png");
         let key = secret.join("key.png");
-        let cases: [(String, Attaching, Check); 7] = [
+        let cases: [(String, Attaching, Check); 5] = [
             (
                 away.display().to_string(),
                 fixture.attaching(policy.clone()),
@@ -1203,11 +1278,6 @@ pub(in crate::drive) mod tests {
                 Check::Secret,
             ),
             (
-                "gone.png".to_owned(),
-                fixture.attaching(policy.clone()),
-                Check::Missing,
-            ),
-            (
                 "text.png".to_owned(),
                 fixture.attaching(policy.clone()),
                 Check::NotPng,
@@ -1216,14 +1286,6 @@ pub(in crate::drive) mod tests {
                 "dir.png".to_owned(),
                 fixture.attaching(policy.clone()),
                 Check::Unreadable,
-            ),
-            (
-                "fine.png".to_owned(),
-                Attaching {
-                    worktree: None,
-                    ..fixture.attaching(policy.clone())
-                },
-                Check::RelativeWithoutWorktree,
             ),
             (
                 in_scope.display().to_string(),
@@ -1237,7 +1299,7 @@ pub(in crate::drive) mod tests {
         for (path, attaching, check) in cases {
             // The good one first where it is good, so a refusal that copied
             // what came before it would show.
-            let text = if matches!(check, Check::NoReadScope | Check::RelativeWithoutWorktree) {
+            let text = if check == Check::NoReadScope {
                 path.clone()
             } else {
                 format!("compare fine.png with {path}")
@@ -1258,6 +1320,21 @@ pub(in crate::drive) mod tests {
                 fixture.copies()
             );
         }
+
+        // Where serve is not let look, something may be there.
+        let shut = fixture.tree.join("shut");
+        write(&shut.join("shot.png"), &png("shut"));
+        let mode = |bits| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).expect("chmod");
+        };
+        mode(0o000);
+        let refused = attached("see shut/shot.png", &fixture.attaching(policy.clone()));
+        mode(0o755);
+        assert_eq!(
+            refused.expect_err("a closed folder").check,
+            Check::Unreadable
+        );
 
         // A declared readable path that is no secret is in scope.
         let text = format!("and {}", readable.join("open.png").display());
@@ -1317,7 +1394,7 @@ pub(in crate::drive) mod tests {
             fixture.tree.join("alias.png"),
         )
         .expect("a link");
-        let Attached { message, files } =
+        let Attached { message, files, .. } =
             attached("see alias.png", &fixture.attaching(policy)).expect("attached");
         assert_eq!(message.images.len(), 1);
         assert_eq!(

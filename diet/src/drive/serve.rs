@@ -77,9 +77,13 @@
 //!   recording, copied to `<recording>/files/<sha256>`; the `ask` line
 //!   names an upload either way, since this route answers it. An ask's optional
 //!   `"files": [<sha256>, ...]` attaches them, before the PNGs its words
-//!   name; a digest never uploaded refuses the ask `400`. `GET
-//!   /files/<sha256>` answers the bytes as `image/png` -- an upload's, or
-//!   the recording's copy of a PNG attached by path -- or `404`.
+//!   name; a digest that `GET /files/<sha256>` does not answer refuses the
+//!   ask `400`. That route answers the bytes as `image/png` -- an upload's, or
+//!   any picture's that the recording holds, as one attached by path or one
+//!   from the session that this one goes on from -- or `404`. A word of the
+//!   ask that ends in `.png` and names no file attaches nothing: the ask goes
+//!   as it stands, and its answer names the word,
+//!   `"no_such_file": [<word>, ...]`.
 //!
 //! # Who may drive it
 //!
@@ -1225,8 +1229,6 @@ impl<S: Streaming + 'static> Serving<S> {
         object
     }
 
-    /// The uploads an ask's `files` names, in its order, or the first digest
-    /// never uploaded to this server.
     /// An ask: its words and the uploads it names, attached and put to the
     /// session. `400` naming the file that cannot be attached; `409` with
     /// the session's refusal -- for an image the substrate cannot see
@@ -1240,12 +1242,11 @@ impl<S: Streaming + 'static> Serving<S> {
         (scoping, task): (bool, Option<String>),
     ) -> (u16, BTreeMap<String, Value>) {
         match self.attached(text, files) {
-            Ok(attached) => self.said(
-                &self
-                    .session
-                    .ask_for(attached, gap, (scoping, task))
-                    .map(Said::Asked),
-            ),
+            Ok(mut attached) => {
+                let words = std::mem::take(&mut attached.no_such_file);
+                let asked = self.session.ask_for(attached, gap, (scoping, task));
+                no_such_file(self.said(&asked.map(Said::Asked)), words)
+            }
             Err(unattachable) => (400, unattached(&unattachable)),
         }
     }
@@ -1256,7 +1257,10 @@ impl<S: Streaming + 'static> Serving<S> {
     /// and answered as one.
     fn steered(&self, text: &str, files: &[String]) -> (u16, BTreeMap<String, Value>) {
         match self.attached(text, files) {
-            Ok(attached) => self.said(&self.session.steer(attached)),
+            Ok(mut attached) => {
+                let words = std::mem::take(&mut attached.no_such_file);
+                no_such_file(self.said(&self.session.steer(attached)), words)
+            }
             Err(unattachable) => (400, unattached(&unattachable)),
         }
     }
@@ -1301,6 +1305,8 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// The pictures an ask's `files` names ([`Self::picture`]), in its order, or
+    /// the first digest that is none.
     fn uploads_named(&self, files: &[String]) -> Result<Vec<Upload>, Unattachable> {
         files
             .iter()
@@ -1308,7 +1314,9 @@ impl<S: Streaming + 'static> Serving<S> {
                 self.picture(digest).ok_or_else(|| Unattachable {
                     path: digest.clone(),
                     check: attach::Check::NotUploaded,
-                    why: "no PNG with this digest was posted to /files in this session".to_owned(),
+                    why: "no PNG with this digest was posted to /files in this session, and its \
+                          recording holds none"
+                        .to_owned(),
                 })
             })
             .collect()
@@ -2086,6 +2094,19 @@ fn malformed(object: &BTreeMap<String, Value>) -> Value {
         "stray_keys".to_owned(),
         Value::Array(stray.into_iter().map(Value::String).collect()),
     )]))
+}
+
+/// `answer` to something the operator said: once the session took it, with the
+/// `words` of it that end in `.png` and name no file, when there are any.
+fn no_such_file(
+    (status, mut answer): (u16, BTreeMap<String, Value>),
+    words: Vec<String>,
+) -> (u16, BTreeMap<String, Value>) {
+    if status == 200 && !words.is_empty() {
+        let words = words.into_iter().map(Value::String).collect();
+        answer.insert("no_such_file".to_owned(), Value::Array(words));
+    }
+    (status, answer)
 }
 
 /// A `400`'s body for an ask whose named PNG cannot be attached (#372):
@@ -6097,9 +6118,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tree);
     }
 
-    /// A named `.png` outside the read scope, inside a secret, missing, or
-    /// not a PNG: `400` naming the path and the check, and nothing logged,
-    /// copied or sent.
+    /// A named file outside the read scope, inside a secret, or not a PNG:
+    /// `400` naming the path and the check, and nothing logged, copied or sent.
     #[test]
     fn an_ask_naming_a_png_that_fails_a_check_is_400_and_nothing_is_logged_or_sent() {
         use crate::drive::attach::{
@@ -6142,7 +6162,6 @@ mod tests {
                 "outside-read-scope",
             ),
             (secret.join("key.png").display().to_string(), "secret"),
-            ("gone.png".to_owned(), "missing"),
             ("text.png".to_owned(), "not-png"),
             ("to-key.png".to_owned(), "secret"),
             ("to-away.png".to_owned(), "outside-read-scope"),
@@ -6170,6 +6189,37 @@ mod tests {
         for dir in [&tree, &outside, &recording] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A message that names no file goes as it stands, whether it starts a turn
+    /// or is said while one runs. The answer says which of its words name none.
+    #[test]
+    fn a_message_that_names_no_file_goes_and_its_answer_says_so() {
+        use crate::drive::attach::Attaching;
+
+        let (session, server, stub) = serve_attaching(3, Attaching::default(), None);
+        for (kind, text, words) in [
+            ("ask", "save it as icon.png, please", &["icon.png"][..]),
+            ("steer", "or as b.png or c.png", &["b.png", "c.png"]),
+            ("steer", "with a frame", &[]),
+        ] {
+            let said = ask_json(text).replace("\"ask\"", &format!("\"{kind}\""));
+            let reply = post(&server, &said, "");
+            assert_eq!(status(&reply), 200, "{reply}");
+            let answer = json::line(body(&reply)).expect("a JSON object");
+            let named = answer.get("no_such_file");
+            let expected = words.iter().map(|word| Value::String((*word).to_owned()));
+            let expected = (!words.is_empty()).then(|| Value::Array(expected.collect()));
+            assert_eq!(named, expected.as_ref(), "{reply}");
+        }
+        let as_it_stands = session.events_from(0).into_iter().any(|logged| {
+            matches!(logged.event, Event::Asked { text, files, .. }
+                if text == "save it as icon.png, please" && files.is_empty())
+        });
+        assert!(as_it_stands, "with no picture");
+        drop(server);
+        drop(session);
+        drop(stub);
     }
 
     // -----------------------------------------------------------------------

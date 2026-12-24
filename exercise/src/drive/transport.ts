@@ -158,8 +158,18 @@ export type Refusal = Open<
   | 'not-a-png'
   /** An upload over the drive's size cap (`POST /files`'s 413; `MAX_BYTES` in `diet/src/drive/attach.rs`). */
   | 'too-large'
-  /** An ask naming a digest this session was never sent. */
+  /** An ask naming a digest under which the drive has no picture. */
   | 'not-uploaded'
+  /** An upload that the drive did not answer in time: the page's own. */
+  | 'upload-late'
+  /** Why the drive attaches no file that a message names by its path (`Check` in `diet/src/drive/attach.rs`); and, for the last two, no upload either. */
+  | 'not-png'
+  | 'unreadable'
+  | 'secret'
+  | 'outside-read-scope'
+  | 'no-read-scope'
+  | 'copy-conflict'
+  | 'copy-failed'
   /** `diet`'s tangent refusals (#608): one is open; none is; a bad id or no working memory; a map not exactly its entries. */
   | 'tangent-open'
   | 'no-tangent'
@@ -207,7 +217,7 @@ export type Refusal = Open<
 
 /**
  * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
- * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
+ * (#1021), the words of a message that name no file; or refused, with the entry a refusal names when it names one (a keep of a span already kept).
  */
 export type Ack =
   | { readonly ok: true; readonly answer?: Readonly<Record<string, unknown>> }
@@ -264,7 +274,7 @@ export interface DriveTransport {
    * The operator's PNG, its bytes sent ahead of the ask that names it: `serve`'s `POST /files`. Absent: this
    * transport takes no attachments (a replay).
    */
-  upload?(bytes: Uint8Array): Promise<Uploaded>;
+  upload?(bytes: Uint8Array, signal?: AbortSignal): Promise<Uploaded>;
   /**
    * The models that the session's server lists, to change to one: `serve`'s `GET /models`. None where the session keeps
    * the model it started with, and where the server lists none. Absent: a script, a replay.

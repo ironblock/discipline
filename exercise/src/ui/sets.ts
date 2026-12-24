@@ -270,11 +270,20 @@ export const refusalOf = registry<Refusal>({
   'meditation-not-built': { label: 'not taken: the drive cannot refill yet', level: 'quiet' },
   stale: { label: 'not taken: that turn or prompt is over', level: 'quiet' },
   unreachable: { label: 'not taken: the drive cannot be reached', level: 'bad' },
-  // An attachment's (`POST /files`), and an ask naming one the drive was never sent.
+  // An attachment's (`POST /files`), and an ask naming one that the drive does not have.
   'not-a-png': { label: 'not attached: the file is not a PNG', level: 'warn' },
   'too-large': { label: 'not attached: the file is over the drive\'s size cap', level: 'warn' },
   'not-uploaded': { label: 'not taken: an attachment never reached the drive', level: 'bad' },
-  missing: { label: 'not taken: the message names a picture by its path, and there is no such file', level: 'warn' },
+  'upload-late': { label: 'not attached: the drive did not answer within a minute. Attach the picture again', level: 'warn' },
+  // A file that a message names by its path, which ends in `.png`.
+  'not-png': { label: 'not taken: a file that the message names is no PNG picture. Save it as one, or write its name without .png', level: 'warn' },
+  unreadable: { label: 'not taken: a picture that the message names cannot be read. Attach the picture itself, or write its name without .png', level: 'warn' },
+  secret: { label: 'not taken: a picture that the message names is where this session must not read. Attach the picture itself if the model may see it', level: 'warn' },
+  'outside-read-scope': { label: 'not taken: a picture that the message names is outside the folders that this session may read. Attach the picture itself', level: 'warn' },
+  'no-read-scope': { label: 'not taken: this session may read no picture by its path. Attach the picture itself', level: 'warn' },
+  // The drive keeps each picture beside the log.
+  'copy-conflict': { label: 'not taken: another file stands in the place of this picture in the session’s record. Start a new session, or go on without the picture', level: 'bad' },
+  'copy-failed': { label: 'not taken: the picture could not be saved in the session’s record. Look whether the disk is full, and try again', level: 'bad' },
   // A tangent's (#608).
   'tangent-open': { label: 'not taken: a tangent is open -- end it first', level: 'warn' },
   'no-tangent': { label: 'not taken: no tangent is open', level: 'quiet' },
