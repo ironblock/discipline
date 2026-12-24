@@ -1761,12 +1761,14 @@ fn judged(
     if no_copy(&change.is) || no_copy(&change.was) {
         return Some(Stays::NoCopy);
     }
-    // It was there before the turn, or it came in it. One that a turn unpacks can say
-    // that it was made and last changed at one time long ago.
+    // It was there before the turn, or it came in it. On a Mac, one that a turn unpacks
+    // says that it was made when it was last changed, long ago. Nothing says so on Linux.
+    // There a small file has these two times alike since it was written at once.
     let came = came?;
     let made = came.created?;
     let since = made.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    if known.is_some() || since == came.stat.stamps()[0] {
+    let unpacked = cfg!(target_os = "macos") && since == came.stat.stamps()[0];
+    if known.is_some() || unpacked {
         None
     } else if made + BEFORE < began {
         // Moved here from a place that is not looked at.

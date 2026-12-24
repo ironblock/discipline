@@ -1310,6 +1310,9 @@ fn what_the_operator_changed_between_two_calls_stays() {
         .zip([&["notes.md"][..], &["old.md", "plan.md"]])
     {
         assert!(wait.wait_for_a_waiter(), "a step");
+        // Nobody saves a file in the moment in which a call ends. Linux gives a file the
+        // time of the last tick of its clock, which can lie before that.
+        std::thread::sleep(Duration::from_millis(100));
         for file in files {
             std::fs::write(tree.join(file), "mine\n").expect("written");
         }
