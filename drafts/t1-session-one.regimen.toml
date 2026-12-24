@@ -18,12 +18,9 @@ sandbox_reads = "all"
 # The reference is read-only: no `sandbox_writable` entry, so Seatbelt confines writes to the worktree (the
 # maintainer, 2026-10-12; docs/trajectories/t1.md). The receipt's `reference_modified` still checks it.
 
-# T1 runs bash. The maintainer chose a pre-seeded list over an empty one (2026-10-05).
-# Bare `npm` and `pnpm` are left out: serve refuses them as pre-seeds (an npm or pnpm
-# approval binds to the script it runs), so `npm install` and the dev server are approved
-# once, at workspace scope, when the model first runs them. Declaring the list at all also
+# T1 runs bash, and each command waits for a yes. A regimen that says `approval` at all also
 # reads the operator's screenshot through the session's confinement (5992900910).
-allowed_commands = ["ls", "cat", "rg", "node", "npx", "chrome-devtools"]
+approval = "ask"
 
 # Names only: the values are set by whoever starts `serve`, inside the worktree.
 # The chrome-devtools CLI (1.10.1): CD4A_INTERNAL_DAEMON_SESSION_ID selects the run's own daemon,
@@ -33,8 +30,6 @@ env_passthrough = ["npm_config_cache", "pnpm_config_store_dir", "CD4A_INTERNAL_D
 # The run's daemon's socket, filled by the operator per run: its session id (lowercase hex), and
 # the operator's uid. A literal path, never a pattern, at most 103 bytes resolved.
 # sandbox_unix_sockets = ["/private/tmp/chrome-devtools-mcp-<session id>-<uid>.sock"]
-
-approval_policy = "approve any command whose effects stay in the worktree or on loopback; approve network egress for `npm install`, `pnpm install` and the devtools CLI only; deny everything else"
 
 interview_warrant = ["scoping"]
 

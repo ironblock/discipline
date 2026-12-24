@@ -9,8 +9,8 @@
 //! start line. Off, no tool result changes by a byte.
 //!
 //! **Which files.** Each git repository's own rules: in one, the files
-//! `git ls-files --cached --others --exclude-standard` lists, run as a free
-//! git read ([`super::tool_loop::GIT_FREE_CONFIG`]), so an ignored path
+//! `git ls-files --cached --others --exclude-standard` lists, run as the
+//! drive's other git reads are ([`super::tool_loop::GIT_CONFIG`]), so an ignored path
 //! stays out; a repository nested in it untracked, or a directory of
 //! checkouts with none at its top, has each repository listed by its own
 //! rules. A submodule's files are not listed. A file in no repository counts
@@ -587,9 +587,9 @@ pub(super) fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 /// The files git lists under `root`, tracked and untracked, its ignore
-/// rules applied, as a free git read, and those of each repository nested
-/// in it untracked, by their own; `None` when git cannot list them, or lists
-/// none -- a worktree its own repository ignores, which is walked instead.
+/// rules applied, and those of each repository nested in it untracked, by
+/// their own; `None` when git cannot list them, or lists none -- a worktree
+/// its own repository ignores, which is walked instead.
 fn git_listed(root: &Path) -> Option<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for path in git_files(root)? {
@@ -907,7 +907,7 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
-            .args(super::super::tool_loop::GIT_FREE_CONFIG)
+            .args(super::super::tool_loop::GIT_CONFIG)
             .args(args)
             .current_dir(dir)
             .stdout(Stdio::null())

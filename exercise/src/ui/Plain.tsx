@@ -15,7 +15,7 @@ import { count, size } from './format.ts';
 import { EarlierSessions } from './GoesOn.tsx';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, givenOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -606,7 +606,7 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
     );
   }
   const call = callOf(node.tool, node.args);
-  const text = node.served ? given(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
+  const text = node.served ? givenOf(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
   return (
     <>
       {text !== '' && (!call.known || text.includes('\n')) ? <pre>{text}</pre> : null}
@@ -617,13 +617,6 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
       </p>
     </>
   );
-}
-
-/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
-function given({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
-  const names = Object.keys(args);
-  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
-  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
 }
 
 /** What a command printed: its first lines, and all of them on asking. */

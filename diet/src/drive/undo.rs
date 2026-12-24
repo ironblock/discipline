@@ -72,7 +72,7 @@ use std::time::{Duration, SystemTime};
 
 use super::call_changes::{RACY, Stat, listed};
 use super::carry::SNAPSHOT_MAX_BYTES;
-use super::tool_loop::{GIT_FREE_CONFIG, git_reading};
+use super::tool_loop::{GIT_CONFIG, git_reading};
 use crate::isolation;
 
 /// The most files that a project may have for its states to be taken.
@@ -1512,7 +1512,7 @@ impl Copies {
             .env("GIT_DIR", &self.store.at)
             .env("GIT_INDEX_FILE", self.index())
             .current_dir(&self.project)
-            .args(GIT_FREE_CONFIG)
+            .args(GIT_CONFIG)
             .args(["-c", "core.compression=1"]);
         if arguments.first() != Some(&"init") {
             command.env("GIT_WORK_TREE", &self.project);

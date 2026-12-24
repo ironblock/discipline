@@ -104,22 +104,11 @@ export type PhaseChoice = 'meditation' | 'keep' | 'stay';
 /** What a tangent's close does with one of its entries (#608): keeps it live, retires it, or parks it as the tangent's. */
 export type Disposition = 'keep' | 'drop' | 'park';
 
-/** What the operator may answer a prompt with (#298 5981578399 point 8): a scope, or decline. Closed: the surface offers each. */
-export type Decision = 'once' | 'session' | 'workspace' | 'decline';
-
 /**
- * One segment of a command as the gate read it: the gate module's own value space
- * (`diet/src/drive/shell_gate.rs`), which the waiting event carries (#389 5982826097). `shape` is what an approval
- * of it would cover, absent when it is dynamic or unreadable; `why` and `reason` are on a prompting segment,
- * `entry` on a refused one.
+ * What the operator may answer a prompt with (#298 5981578399 point 8): yes to this call, yes to everything until the
+ * session ends, or no. Closed: the surface offers each.
  */
-export interface Segment {
-  readonly shape?: string;
-  readonly verdict: Open<'refused' | 'prompt' | 'free' | 'approved'>;
-  readonly why?: Open<'not_approved' | 'dynamic' | 'unparsable'>;
-  readonly reason?: string;
-  readonly entry?: string;
-}
+export type Decision = 'once' | 'session' | 'decline';
 
 /**
  * A call waiting on the operator (#389, ruled 5982826097): `serve`'s `waiting` event, which is not a log line --
@@ -129,11 +118,16 @@ export interface Segment {
 export interface Prompt {
   readonly request: number;
   readonly id: string;
-  readonly command: string;
-  readonly cwd: string;
-  /** Why it prompted: an open set, drawn under its own name. */
-  readonly reason: string;
-  readonly segments: readonly Segment[];
+  /** The tool, and its arguments as the model wrote them. */
+  readonly name: string;
+  readonly arguments: string;
+  /** The folder that a command runs in, or that the path of a `write` or an `edit` counts from. */
+  readonly cwd?: string;
+  /** The file that a `write` would replace, where there is one: its text, where that can be shown. */
+  readonly replaces?: { readonly text?: string };
+  /** Of a tool of an MCP server: the server's name, and what it calls the tool for a person. */
+  readonly server?: string;
+  readonly title?: string;
 }
 
 /** Why a command was not taken. Open: the drive may refuse for reasons the surface has not heard of. */

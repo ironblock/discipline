@@ -11,15 +11,13 @@ substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128a
 # The model's commands run in the worktree under the OS's sandbox: reads everywhere but the secrets, writes in the worktree alone, and no
 # network. It reaches the page through its own chrome-devtools daemon, started by the scenario outside the sandbox: the daemon's socket is the
 # run's own (serve --sandbox-unix-socket, from the scenario's `sandbox_unix_sockets`) and its session id is serve's environment (`serve_env`),
-# passed on to commands by name here. Approvals are off, so `allowed_commands` is the pre-seeded set and gates nothing.
-allowed_commands = ["chrome-devtools", "ls", "cat"]
+# passed on to commands by name here.
 isolation = "sandbox"
 network = "none"
 sandbox_reads = "all"
 sandbox_secrets = ["~/.config/git", "~/.git-credentials"]
 env_passthrough = ["CD4A_INTERNAL_DAEMON_SESSION_ID", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS", "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS"]
 approval = "none"
-approval_policy = "approvals are off: every command runs without a gate decision or a prompt; the sandbox confines writes to the worktree"
 
 # Interview forks on reads and scoping asks, and the refutation interview; working memory from forks alone (no self-capture).
 interview_warrant = ["read", "scoping"]

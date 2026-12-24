@@ -268,6 +268,17 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v61 (#1251) says what the operator said yes to. A session asks before each
+//! command, each `write` and `edit`, and each call to a tool of an MCP server,
+//! or it asks before none of them. So the `approval` of a `tool_call` stands on
+//! any of those, and it has no `why`: nothing judges a call. `once` is a yes to
+//! that call. `session` is a yes to everything until the session ends, and the
+//! line of each call after it has the `decided_at` of that one yes. No session
+//! writes the scopes `workspace` and `preseeded` any more, nor the refusal
+//! `denylist`. An operator's approval without a `why` is refused in a log that
+//! declares an earlier version. For a reader of earlier logs: a session asked
+//! before commands alone, and `session` was a yes to the commands of one shape.
+//!
 //! v60 (#1184) carries the tools of MCP servers. The start's `mcp_servers`
 //! lists each server that the session was started with, in the order of their
 //! names: its `name`, as the operator named it, and the `program` and the
@@ -769,13 +780,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 60;
+pub const VERSION: i64 = 61;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -804,6 +815,9 @@ const MCP: i64 = 60;
 
 /// The version in which a refused request says that its images were why.
 const IMAGE_REFUSED: i64 = 60;
+
+/// The version in which an operator's approval has no `why` (#1251).
+const NO_WHY: i64 = 61;
 
 /// Why a line that leaves out what an earlier session had is refused in a
 /// session that goes on from none.
@@ -1670,7 +1684,8 @@ vocabulary! {
         Unparsable => "unparsable",
         /// It names a tool the session did not declare.
         UnknownTool => "unknown_tool",
-        /// The destructive denylist refuses it (v4).
+        /// The destructive denylist refuses it (v4). Readable; no v61 writer
+        /// writes it.
         Denylist => "denylist",
         /// The operator was asked and said no (v4).
         Declined => "declined",
@@ -1681,17 +1696,20 @@ vocabulary! {
 
 vocabulary! {
     /// How far an approval a call ran under reaches (v4, #388): the
-    /// operator's choice at the prompt, or a pre-seeded session set.
+    /// operator's choice at the prompt, or none was asked for.
     ApprovalScope {
         /// This call only.
         Once => "once",
-        /// Every call of the same shape for the rest of the session.
+        /// Everything, until the session ends. Before v61, every call of the
+        /// same shape.
         Session => "session",
-        /// Every call of the same shape in the workspace, persisted.
+        /// Every call of the same shape in the workspace, persisted. Readable;
+        /// no v61 writer writes it.
         Workspace => "workspace",
-        /// The session started with it allowed: no prompt decided it.
+        /// The session started with it allowed: no prompt decided it. Readable;
+        /// no v61 writer writes it.
         Preseeded => "preseeded",
-        /// Approvals were off (v7): no gate decided it and nothing prompted.
+        /// The session asks before nothing (v7).
         Off => "off",
     }
 }
@@ -2072,7 +2090,7 @@ pub struct Approval {
     /// When it was decided: milliseconds since the session opened.
     pub decided_at: Option<u64>,
     /// Why the call prompted: the prompting segment's reason, one word of an
-    /// open set (ruled at 5982826236).
+    /// open set (ruled at 5982826236). None from v61 on.
     pub why: Option<String>,
 }
 
@@ -4995,8 +5013,9 @@ fn in_order(line: &Line, index: usize, last_t: u64) -> Result<(), String> {
 }
 
 /// A value -- not a key -- that arrived after its key did (#1050), with
-/// the version it arrived in: a wrap that keeps nothing (v40), and a note
-/// the user's words vouch for (v39).
+/// the version it arrived in: a wrap that keeps nothing (v40), a note the
+/// user's words vouch for (v39), and an operator's approval that says no why
+/// ([`NO_WHY`]).
 fn value_arrived(kind: Kind, object: &BTreeMap<String, Value>) -> Option<(i64, String)> {
     if matches!(kind, Kind::WrapAccepted | Kind::Wrapped) && !object.contains_key("entry") {
         return Some((40, format!("`{}` carries no `entry`", kind.tag())));
@@ -5009,6 +5028,14 @@ fn value_arrived(kind: Kind, object: &BTreeMap<String, Value>) -> Option<(i64, S
             39,
             "`patch`'s `entry.authority` is `user-stated`".to_owned(),
         ));
+    }
+    if kind == Kind::ToolCall
+        && let Some(Value::Object(approval)) = object.get("approval")
+        && approval.contains_key("decided_at")
+        && !approval.contains_key("why")
+    {
+        let what = "`tool_call`'s `approval` carries no `why`".to_owned();
+        return Some((NO_WHY, what));
     }
     None
 }
@@ -7545,9 +7572,9 @@ fn argv_if_it_parsed(
 /// An approval's `decided_at` and `why` fit its scope and its line (v4,
 /// ruled at 5981588394 (b) and (d), and at 5982826236): a `once`, `session`
 /// or `workspace` approval prompted and an operator decided it, so it says
-/// why and when; no prompt decided a `preseeded` one, so it says neither;
-/// and a decision comes no later than the line written at the call's
-/// outcome.
+/// when, and up to v60 it says why too ([`NO_WHY`]); no prompt decided a
+/// `preseeded` one or one of a session that does not ask, so it says neither;
+/// and a decision comes no later than the line written at the call's outcome.
 fn decided_as_its_scope_says(approval: &Approval, t: u64) -> Result<(), String> {
     let scope = approval.scope.tag();
     // Neither a pre-seed nor approvals off was decided by a prompt.
@@ -7555,13 +7582,7 @@ fn decided_as_its_scope_says(approval: &Approval, t: u64) -> Result<(), String> 
         approval.scope,
         ApprovalScope::Preseeded | ApprovalScope::Off
     );
-    let prompted = !preseeded;
-    if prompted && approval.why.is_none() {
-        return Err(format!(
-            "a `{scope}` approval carries no `why`: the call prompted"
-        ));
-    }
-    if !prompted && approval.why.is_some() {
+    if preseeded && approval.why.is_some() {
         return Err(format!(
             "a `{scope}` approval carries `why`: no prompt asked"
         ));
@@ -8186,9 +8207,9 @@ const fn must_v4(key: &'static str, holds: Holds) -> Field {
     }
 }
 
-/// The keys a `tool_call`'s `approval` carries: its scope always, and when
-/// it was decided and why it prompted, which [`decided_as_its_scope_says`]
-/// requires of every scope but `preseeded` and refuses there. Arrived in v4.
+/// The keys a `tool_call`'s `approval` carries: its scope always, and when it
+/// was decided, which [`decided_as_its_scope_says`] requires of an operator's
+/// and refuses on any other; and, up to v60, why it prompted. Arrived in v4.
 pub const APPROVAL: &[Field] = &[
     must_v4("scope", Holds::Tag(Tags::ApprovalScope)),
     may_v4("decided_at", Holds::Count),
@@ -13915,16 +13936,17 @@ mod tests {
     /// say while a turn runs, a change of model or of effort (#1182), a session
     /// that goes on from another's end, the commands they run, what stood
     /// beside a carried conversation (#1209), a turn that is taken back (#1180),
-    /// and the tools of MCP servers (#1184): this module writes v60.
+    /// the tools of MCP servers (#1184), and what the operator said yes to
+    /// (#1251): this module writes v61.
     #[test]
-    fn this_module_writes_v60_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 60);
+    fn this_module_writes_v61_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 61);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61
             ]
         );
     }
@@ -14263,7 +14285,7 @@ mod tests {
                 approval: Some(Approval {
                     scope: ApprovalScope::Session,
                     decided_at: Some(160),
-                    why: Some("not_approved".to_owned()),
+                    why: None,
                 }),
                 files: None,
                 shown: None,
@@ -16054,12 +16076,12 @@ mod tests {
     }
 
     /// AN APPROVAL'S `decided_at` AND `why` FIT ITS SCOPE AND ITS LINE (#388,
-    /// ruled at 5981588394 (b) and (d), and at 5982826236): each required of
-    /// `once`, `session` and `workspace` and refused on `preseeded`;
-    /// `decided_at` never after the line's `t` -- equal to it reads, one past
-    /// it does not; `why` one word as [`is_a_reason_word`] spells it -- under
-    /// every outcome that admits an approval: `ran`, `command_failed` and
-    /// `cancelled`.
+    /// ruled at 5981588394 (b) and (d), and at 5982826236): `decided_at` is
+    /// required of `once`, `session` and `workspace`, `why` may stand there,
+    /// and both are refused on `preseeded`; `decided_at` never after the
+    /// line's `t` -- equal to it reads, one past it does not; `why` one word
+    /// as [`is_a_reason_word`] spells it -- under every outcome that admits an
+    /// approval: `ran`, `command_failed` and `cancelled`.
     #[test]
     fn an_approvals_decided_at_fits_its_scope_and_its_line() {
         for (outcome, rest) in [
@@ -16115,11 +16137,8 @@ mod tests {
                 &format!("a `{tag}` approval carries no `decided_at`"),
                 &format!("{tag} without `decided_at`"),
             );
-            refused_naming(
-                prompted(r#""decided_at":45,"#, ""),
-                &format!("a `{tag}` approval carries no `why`"),
-                &format!("{tag} without `why`"),
-            );
+            line(&call(&prompted(r#""decided_at":45,"#, "")))
+                .unwrap_or_else(|why| panic!("{tag} under {outcome}, without `why`: {why}"));
             for decided_at in [0, 45] {
                 line(&call(&prompted(
                     &format!(r#""decided_at":{decided_at},"#),

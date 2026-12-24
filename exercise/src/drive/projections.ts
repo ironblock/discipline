@@ -10,7 +10,7 @@ import { SPECIMEN } from './specimen.ts';
 /**
  * Every session the surface places, as `diet check-log` is asked to read it
  * (`projection.ts`): the specimen whole, every session `?session=` replays,
- * and the two v4 sessions -- the approval prompt (#389), as its log has it
+ * and two authored sessions -- the approval prompt (#389), as its log has it
  * once approved, and the screenshot (#372) -- whole. `scripts/export-projections.mjs` writes them out for the
  * repository's `exercise` check (ruled on #300, 5974717646). The log of a real session is among them as it is, with
  * nothing taken out: `diet` wrote it, so `diet` reads all of it.

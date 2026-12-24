@@ -260,7 +260,7 @@ test('the second half of a double click is no press: it may land on something th
 test('a question takes no answer before it could be read, so a second click, fast or slow, allows no command unseen', async () => {
   const day = flag(4);
   const answered: string[] = [];
-  const asks = (id: string): Prompt => ({ request: 3, id, command: `rm ${id}`, cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'rm', verdict: 'prompt', why: 'not_approved' }] });
+  const asks = (id: string): Prompt => ({ request: 3, id, name: 'bash', arguments: JSON.stringify({ command: `rm ${id}` }), cwd: '~/projects/tally' });
   const approving = (id: string): NonNullable<SessionViewProps['approving']> => ({
     waiting: asks(id),
     decide: async (call) => {
@@ -270,7 +270,7 @@ test('a question takes no answer before it could be read, so a second click, fas
     },
   });
   await session(day.log, { approving: approving('first') });
-  const once = page.getByRole('button', { name: 'Run it once' });
+  const once = page.getByRole('button', { name: 'Yes', exact: true });
   await settle(CONFIRM_AFTER_MS);
   // The next question stands where this one stood, and the person clicks once more at that very moment.
   const clicked = new Promise<void>((resolve) => {
@@ -292,10 +292,10 @@ test('a question takes no answer before it could be read, so a second click, fas
 test('someone who presses an answer again and again gives it once, as soon as the question could be read', async () => {
   const answered: string[] = [];
   const at: number[] = [];
-  const npm: Prompt = { request: 3, id: 'first', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const npm: Prompt = { request: 3, id: 'first', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/projects/tally' };
   const came = performance.now();
   await session(flag(4).log, { approving: { waiting: npm, decide: async (call) => (answered.push(call), at.push(performance.now()), { ok: true }) } });
-  const once = page.getByRole('button', { name: 'Run it once' }).element();
+  const once = page.getByRole('button', { name: 'Yes', exact: true }).element();
   // Ten presses, four in a second. To the browser that is one double click which goes on and on.
   for (let press = 1; press <= 10; press += 1) {
     act(() => void once.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: press })));

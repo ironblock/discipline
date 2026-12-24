@@ -478,12 +478,13 @@ fn first_tools() -> Vec<Value> {
         ),
         tool(
             "approve",
-            "Answer the approval a command waits on (POST /approve): `once`, `session`, \
-             `workspace`, or `decline`.",
+            "Answer for the call that waits for a yes (POST /approve). status's approval has its \
+             tool and its arguments. `once` is a yes to this call, `session` is a yes to this one \
+             and to everything that comes until the session ends, and `decline` is a no.",
             object(
                 json!({
                     "call": string("The waiting call's id, as status's approval names it."),
-                    "scope": {"type": "string", "enum": ["once", "session", "workspace", "decline"]}
+                    "scope": {"type": "string", "enum": ["once", "session", "decline"]}
                 }),
                 &["call", "scope"],
             ),

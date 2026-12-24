@@ -204,13 +204,15 @@ If a file already holds something, naming it empties it. The first stdout line s
 
 ## The model's commands
 
-A regimen that declares `allowed_commands` runs the model's `bash` calls (#298); the list is the pre-seeded session set, and `[]` pre-seeds nothing.
+A session with a `--worktree` runs the model's `bash` calls (#298). Its regimen says whether it asks you first: `approval = "ask"`, or `approval = "none"`, which is also what it does when the regimen says nothing. `--approval ask|none` beats the regimen.
 
-- **`--worktree DIR`** is required with it, absolute: where the commands run. Each runs under the regimen's confinement, opened before anything binds. `isolation = "vm"` is refused, and `isolation = "none"` needs `[limits] max_steps`.
-- **A command no approval covers waits on you**, with no timeout. `GET /events` shows it as an `event: waiting` (`request`, `id`, `command`, `cwd`, `reason`, `segments`), and `event: answered` (`request`, `id`) once decided; answer with `POST /approve` and `{"call": ID, "scope": "once"|"session"|"workspace"|"decline"}` (204, or 409 with `nothing-waiting` or `stale`). The surface (`?drive`) draws and answers it. A `cancel` or an `end` while it waits settles the call `cancelled`.
-- **Workspace approvals** are kept under `$XDG_STATE_HOME`, else `~/.local/state`, in `discipline/approvals/`, never in the worktree.
-- **What Xcode has answered** is kept beside them on a Mac, in `discipline/xcrun_db`. `git`, `cc` and other tools of Apple's ask Xcode where they are, and each answer takes seconds. A session's commands begin with the answers that are there. The missing ones are looked up in the background. You can delete the file at any time.
-- **The receipt** is written when the session ends, beside the record (or the log) as `FILE.receipt.json`: the final allow set, the denylist's digest, the decisions by scope, `approval_policy`, `lifecycle_scripts`, `env_passthrough`, and `reference_modified` for each writable git checkout.
+- **`--worktree DIR`** is absolute: where the commands run. A regimen that says `approval` needs it. Each runs under the regimen's confinement, opened before anything binds. `isolation = "vm"` is refused, and `isolation = "none"` needs `[limits] max_steps`.
+- **With `approval = "ask"`, a call waits on you**, with no timeout: each command, each `write` and `edit`, and each call to a tool of an MCP server.
+  - `GET /events` shows it as an `event: waiting`, and `GET /state` as `approval`: its `request`, `id`, `name` and `arguments`. Beside them stands the `cwd` of a command, a `write` or an `edit`. A `write` over a file has `replaces`, with that file's `text` where it can be shown. A server's tool has its `server` and `title`.
+  - Answer with `POST /approve` and `{"call": ID, "scope": "once"|"session"|"decline"}` (204, or 409 with `nothing-waiting` or `stale`). `session` is a yes to everything until the session ends. `event: answered` (`request`, `id`) says that it is decided. The surface (`?drive`) draws and answers it.
+  - A `cancel` or an `end` while it waits settles the call `cancelled`.
+- **What Xcode has answered** is kept on a Mac under `$XDG_STATE_HOME`, else `~/.local/state`, in `discipline/xcrun_db`, unless a command could write there. `git`, `cc` and other tools of Apple's ask Xcode where they are, and each answer takes seconds. A session's commands begin with the answers that are there. The missing ones are looked up in the background. You can delete the file at any time.
+- **The receipt** is written when the session ends, beside the record (or the log) as `FILE.receipt.json`: how you answered the questions before a call (`approvals`), `env_passthrough`, and `reference_modified` for each writable git checkout.
 
 ## 2. Start the surface
 
@@ -398,7 +400,7 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 
 After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
 
-`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
+`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no question before it. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
 
 `{"kind":"undo","turn":<n>}` takes back turn n, the last one, between two turns. The conversation is as it was before that turn, and so is each file that the turn changed and nobody has changed since. The `turn.undone` line that it answers with says which files went back and which stay.
 
@@ -431,8 +433,8 @@ curl -s 'http://127.0.0.1:7801/wait?until=idle&timeout=120'
 
 To rehearse a session that runs commands, with approvals and a record, use the rehearsal regimen [`replay.toml`](replay.toml) against `diet-drive replay`. It plays two captures of one real llama.cpp session, byte for byte. Every ask is answered with a `bash` call of `ls | wc -l`, and once the call's output comes back, with that session's answer, which settles `final`.
 
-- `ls` is in the regimen's allowed set and `wc` is not, so the first call waits on you: the surface's approval prompt, or `POST /approve`.
-- Approve it for the session or the workspace, and later calls run without asking. Decline it, and the model is told so and answers anyway.
+- The regimen says `approval = "ask"`, so the first call waits on you: the surface's question, or `POST /approve`.
+- Say yes to everything, and later calls run without asking. Say no, and the model is told so and answers anyway.
 - The record carries `turn`, `tool_call` and `response` rows with the captures' counts.
 
 The words are the captures', whatever you ask. `diet-drive replay --answers` serves one captured answer for every request instead, with no call.

@@ -38,7 +38,7 @@
  *                             the session keeps the model it started with.
  *   POST /approve             the operator's answer to the call waiting on them,
  *                             `{"call": <id>, "scope": "once" | "session" |
- *                             "workspace" | "decline"}`: 204, or 409
+ *                             "decline"}`: 204, or 409
  *                             `{"refused": "nothing-waiting" | "stale"}`.
  *
  * Beside the log's lines `/events` carries two named events, never logged and
@@ -482,16 +482,19 @@ export class HttpTransport implements DriveTransport {
   /** A call waits on the operator: the page shows it until it is decided. One that does not read as a prompt is not shown. */
   #waiting(event: MessageEvent<string>): void {
     const said = parse(event.data);
-    if (!said || typeof said['request'] !== 'number' || typeof said['id'] !== 'string' || typeof said['command'] !== 'string' || !Array.isArray(said['segments'])) return;
-    const prompt: Prompt = {
+    if (!said || typeof said['request'] !== 'number' || typeof said['id'] !== 'string' || typeof said['name'] !== 'string' || typeof said['arguments'] !== 'string') return;
+    const text = (of: Readonly<Record<string, unknown>>, key: string) => (typeof of[key] === 'string' ? { [key]: of[key] } : {});
+    const replaces = said['replaces'];
+    this.#setPrompt({
       request: said['request'],
       id: said['id'],
-      command: said['command'],
-      cwd: typeof said['cwd'] === 'string' ? said['cwd'] : '',
-      reason: typeof said['reason'] === 'string' ? said['reason'] : '',
-      segments: said['segments'] as Prompt['segments'],
-    };
-    this.#setPrompt(prompt);
+      name: said['name'],
+      arguments: said['arguments'],
+      ...text(said, 'cwd'),
+      ...text(said, 'server'),
+      ...text(said, 'title'),
+      ...(typeof replaces === 'object' && replaces !== null ? { replaces: text(replaces as Record<string, unknown>, 'text') } : {}),
+    });
   }
 
   #setPrompt(prompt: Prompt | undefined): void {

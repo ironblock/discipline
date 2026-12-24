@@ -17,7 +17,8 @@
 //! runs a file of the project that has the name of the program, and `python -m`
 //! one that has the name of a module.
 //!
-//! **No approval gate decides a call**, as none decides a standard tool's.
+//! **A session that asks before the model does something** asks before each
+//! call, whatever the tool says of itself ([`Servers::ahead`]).
 //!
 //! By the rule of [`super::standard`], each aspect follows Pi and `OpenCode` 2
 //! where they agree and Qwen Code where they do not (at the commits that
@@ -64,6 +65,7 @@ use crate::meditation::render::{
 };
 
 use super::mcp_link::{LONGEST, Link, Unanswered};
+use super::tool_loop::About;
 
 /// The versions of MCP that this client speaks, the newest first. A server
 /// answers with the one it takes.
@@ -1009,6 +1011,19 @@ impl Servers {
         })
     }
 
+    /// What a question says of a call to the tool that is offered as `name`,
+    /// before it is made. `None` when no server offers one.
+    ///
+    /// # Errors
+    ///
+    /// What came of the call, where it cannot be made.
+    #[must_use]
+    pub fn ahead(&self, name: &str, arguments: &str) -> Option<Result<About, Called>> {
+        let (server, offered) = self.found(name)?;
+        let can = taken(server.link.as_ref()?, arguments);
+        Some(can.map(|_| About::Tool(server.name.clone(), offered.title.clone())))
+    }
+
     /// Call the tool that is offered as `name` with `arguments`, until `stop`
     /// says so. `None` when no server offers one.
     #[must_use]
@@ -1025,17 +1040,10 @@ impl Servers {
         arguments: &str,
         stop: &dyn Fn() -> bool,
     ) -> Called {
-        // Some models send nothing at all for a tool that takes nothing.
-        let given = match arguments.trim() {
-            "" => Ok(json!({})),
-            given => serde_json::from_str::<Value>(given),
+        let arguments = match taken(link, arguments) {
+            Ok(arguments) => arguments,
+            Err(why) => return why,
         };
-        let Some(arguments) = given.ok().filter(Value::is_object) else {
-            return Called::NotAnObject;
-        };
-        if link.gone() {
-            return Called::Gone;
-        }
         let params = json!({"name": offered.tool, "arguments": arguments});
         let until = Instant::now() + self.to_answer;
         let failed = |why: String| Called::Shown(why, true);
@@ -1270,6 +1278,23 @@ impl Server {
             said: link.and_then(|link| self.last_words(link)),
         }
     }
+}
+
+/// The `arguments` of a call that the server at `link` can be asked for: an
+/// object, and a server that is there. Else what came of the call.
+fn taken(link: &Link, arguments: &str) -> Result<Value, Called> {
+    // Some models send nothing at all for a tool that takes nothing.
+    let given = match arguments.trim() {
+        "" => Ok(json!({})),
+        given => serde_json::from_str::<Value>(given),
+    };
+    let Some(arguments) = given.ok().filter(Value::is_object) else {
+        return Err(Called::NotAnObject);
+    };
+    if link.gone() {
+        return Err(Called::Gone);
+    }
+    Ok(arguments)
 }
 
 /// Why a server that had `within` to start did not list its tools.

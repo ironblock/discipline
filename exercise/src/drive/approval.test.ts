@@ -9,10 +9,11 @@ import type { Prompt } from './transport.ts';
 
 /**
  * The canned drive holding a call on the operator (#389), as `serve` does
- * (#298 point 8): the rest of the turn waits on the answer; a scope plays it
- * on, the call carrying the decision (log v4's `approval`, #388); a decline
- * refuses it; a cancel cuts it off. And the replay of what it logged draws
- * the decision from the log alone.
+ * (#298 point 8): the rest of the turn waits on the answer; a yes plays it
+ * on, the call carrying the decision (log v4's `approval`, #388), and a yes to
+ * everything answers for the calls that come; a decline refuses the call; a
+ * cancel cuts it off. And the replay of what it logged draws the decision from
+ * the log alone.
  */
 async function asked() {
   const transport = new CannedTransport(APPROVAL, { speed: 1_000_000 });
@@ -20,7 +21,7 @@ async function asked() {
   const prompts: (Prompt | undefined)[] = [];
   transport.subscribe((line) => lines.push(line));
   transport.watchPrompt((prompt) => prompts.push(prompt));
-  await transport.dispatch({ kind: 'ask', text: 'Install the dependencies and start the dev server.' });
+  await transport.dispatch({ kind: 'ask', text: 'Install the dependencies, and let the dev server use port 5187.' });
   await new Promise((resolve) => setTimeout(resolve, 50));
   return { transport, lines, prompts };
 }
@@ -32,7 +33,7 @@ const tools = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => e
 describe('a call waiting on the operator, canned (#389)', () => {
   it('holds the turn on the prompt: the call is drawn running, nothing after it is logged, and the session is busy', async () => {
     const { transport, lines, prompts } = await asked();
-    expect(prompts.at(-1)).toMatchObject({ id: 't/1', command: 'npm install', cwd: T1_CWD, reason: 'not_approved' });
+    expect(prompts.at(-1)).toMatchObject({ id: 't/1', name: 'bash', arguments: '{"command":"npm install"}', cwd: T1_CWD });
     expect(prompts.at(-1)?.request).toBe(lines.find((l) => l.kind === 'request')?.seq);
     expect(calls(lines)).toEqual([]);
     expect(lines.at(-1)?.kind).toBe('response');
@@ -41,22 +42,36 @@ describe('a call waiting on the operator, canned (#389)', () => {
     transport.close();
   });
 
-  it('plays on when approved: the call ran under the scope, decided when the answer came, and why it was held', async () => {
+  it('plays on with a yes: the call ran under it, decided when the answer came, and the next one asks again', async () => {
     const { transport, lines, prompts } = await asked();
-    await expect(transport.dispatch({ kind: 'approve', call: 't/1', scope: 'session' })).resolves.toEqual({ ok: true });
-    expect(prompts.at(-1)).toBeUndefined();
+    await expect(transport.dispatch({ kind: 'approve', call: 't/1', scope: 'once' })).resolves.toEqual({ ok: true });
     await settle();
-    transport.close();
-    const [ran, refused] = calls(lines);
-    expect(ran).toMatchObject({ id: 't/1', outcome: 'ran', argv: ['sh', '-c', 'npm install'], cwd: T1_CWD, approval: { scope: 'session', why: 'not_approved' } });
+    expect(prompts.at(-1)).toMatchObject({ id: 't/2', name: 'edit', cwd: T1_CWD });
+    const [ran] = calls(lines);
+    expect(ran).toMatchObject({ id: 't/1', outcome: 'ran', argv: ['sh', '-c', 'npm install'], cwd: T1_CWD, approval: { scope: 'once' } });
+    expect(ran?.approval).not.toHaveProperty('why');
     expect(ran?.approval?.decided_at).toBeGreaterThanOrEqual(lines.find((l) => l.kind === 'response')?.t ?? Infinity);
     expect(ran?.approval?.decided_at).toBeLessThanOrEqual(ran?.t ?? -1);
-    // The denylist refuses without asking: the command it refused, its directory, and no policy words (#388 5982002587).
-    expect(refused).toEqual(expect.objectContaining({ id: 't/2', outcome: 'refused', reason: 'denylist', argv: ['sh', '-c', 'git status && git push origin main'], cwd: T1_CWD }));
-    expect(refused).not.toHaveProperty('isolation');
-    expect(refused).not.toHaveProperty('approval');
+    await transport.dispatch({ kind: 'approve', call: 't/2', scope: 'decline' });
+    await settle();
+    transport.close();
+    const refused = calls(lines).at(-1);
+    expect(refused).toMatchObject({ id: 't/2', name: 'edit', outcome: 'refused', reason: 'declined' });
+    for (const key of ['argv', 'isolation', 'approval']) expect(refused).not.toHaveProperty(key);
     expect(lines.at(-1)).toMatchObject({ kind: 'turn.settled', reason: 'final' });
     expect(lines.every((l, i) => l.seq === i)).toBe(true);
+  });
+
+  it('asks nothing more after a yes to everything: each call after it has that one yes', async () => {
+    const { transport, lines, prompts } = await asked();
+    await expect(transport.dispatch({ kind: 'approve', call: 't/1', scope: 'session' })).resolves.toEqual({ ok: true });
+    await settle();
+    transport.close();
+    expect(prompts.map((prompt) => prompt?.id)).toEqual([undefined, 't/1', undefined]);
+    const [first, second] = calls(lines);
+    expect(first).toMatchObject({ outcome: 'ran', approval: { scope: 'session' } });
+    expect(second).toMatchObject({ id: 't/2', outcome: 'ran', approval: first!.approval! });
+    expect(lines.at(-1)).toMatchObject({ kind: 'turn.settled', reason: 'final' });
   });
 
   it('refuses the call when declined, and plays the script’s way on instead', async () => {
@@ -90,15 +105,15 @@ describe('a call waiting on the operator, canned (#389)', () => {
     expect(lines.at(-1)).toMatchObject({ kind: 'turn.settled', reason: 'cancelled' });
   });
 
-  it('replays the decision from the log alone: the scope, why it was held, where it ran, and the time to decide', async () => {
+  it('replays the decision from the log alone: the scope, where it ran, and the time to decide', async () => {
     const { transport, lines } = await asked();
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await transport.dispatch({ kind: 'approve', call: 't/1', scope: 'workspace' });
+    await transport.dispatch({ kind: 'approve', call: 't/1', scope: 'session' });
     await settle();
     transport.close();
-    const [ran, refused] = tools(lines);
-    expect(ran).toMatchObject({ outcome: 'ran', cwd: T1_CWD, approval: { scope: 'workspace', why: 'not_approved' } });
+    const [ran, changed] = tools(lines);
+    expect(ran).toMatchObject({ outcome: 'ran', cwd: T1_CWD, approval: { scope: 'session' } });
     expect((ran?.approval?.decided_at ?? 0) - (ran?.startedAt ?? 0)).toBeGreaterThan(0);
-    expect(refused).toMatchObject({ outcome: 'refused', refusal: 'denylist', cwd: T1_CWD });
+    expect(changed).toMatchObject({ tool: 'edit', outcome: 'ran', approval: { scope: 'session' } });
   });
 });

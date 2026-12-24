@@ -1,12 +1,15 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 
+import { askedOf } from '../drive/question.ts';
+import type { Asked } from '../drive/question.ts';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import type { ToolNode } from '../session/fold.ts';
-import { SegmentList } from './GateSegments.tsx';
-import { PlainPrompt } from './PlainApproval.tsx';
-import { usePlain } from './Prefs.tsx';
-import { heldOf, refusalOf } from './sets.ts';
-import './approval.css';
+import { diffLines, newlineOnly, withContext } from './diff.ts';
+import { AROUND, Diff, Written } from './FileWork.tsx';
+import { asSentence, givenOf } from './plain.ts';
+import { Question } from './PlainBox.tsx';
+import { refusalOf } from './sets.ts';
+import { editOf, writeOf } from './work.ts';
 
 /**
  * The call waiting on the operator, and how to answer it: what the trunk's
@@ -29,71 +32,90 @@ export function usePromptOf(node: ToolNode): Prompt | undefined {
   return waiting && node.running && node.after === String(waiting.request) ? waiting : undefined;
 }
 
-/** The four answers, in the order offered: the narrowest scope first, and decline apart (#389). */
-export const DECISIONS: readonly { readonly scope: Decision; readonly label: string; readonly title: string }[] = [
-  { scope: 'once', label: 'once', title: 'run this exact line, this once' },
-  { scope: 'session', label: 'for this session', title: 'run this and any command of its shape until the session ends' },
-  { scope: 'workspace', label: 'for this workspace', title: 'run this and any command of its shape in this worktree, from now on' },
-  { scope: 'decline', label: 'decline', title: 'do not run it: the model is told it was declined' },
-];
-
 /**
- * A command waiting on the operator (#389): what it would run and where, each
- * segment as the gate read it and why it prompted, and the four answers, one
- * click each. Docked at the foot of the page, over the composer, until it is
- * answered: the session does nothing else until then.
+ * A call that waits for the operator's yes (#389, #1251): what it would do, and three answers. Docked over the composer of
+ * either page until it is answered: the session does nothing else until then.
  */
 export function ApprovalPrompt({ prompt, decide }: { readonly prompt: Prompt; readonly decide: (call: string, scope: Decision) => Promise<Ack> }) {
-  const [sent, setSent] = useState<Decision | undefined>(undefined);
-  const [refused, setRefused] = useState<string | undefined>(undefined);
-  const answer = async (scope: Decision) => {
-    setSent(scope);
+  const [sent, setSent] = useState(false);
+  const [refused, setRefused] = useState<string>();
+  const asked = useMemo(() => askedOf(prompt), [prompt]);
+  const answer = (scope: Decision) => async () => {
+    setSent(true);
     setRefused(undefined);
     const ack = await decide(prompt.id, scope);
-    if (!ack.ok) {
-      setSent(undefined);
-      setRefused(ack.refused);
-    }
+    if (ack.ok) return;
+    setSent(false);
+    setRefused(ack.refused);
   };
-  const { plain } = usePlain();
-  if (plain) return <PlainPrompt prompt={prompt} answer={(scope) => void answer(scope)} sent={sent !== undefined} refused={refused} />;
   return (
-    <section className="ex-panel ex-approval" role="alertdialog" aria-label="a command waits on you" data-call={prompt.id}>
-      <header className="ex-approval__head">
-        <span className="ex-approval__title">a command waits on you</span>
-        <span className="ex-approval__reason" title={`why the gate held it: ${prompt.reason}`}>
-          {heldOf(prompt.reason).label}
-        </span>
-      </header>
-      <div className="ex-approval__cwd" title="the directory it would run in">
-        in <code>{prompt.cwd || 'a directory the drive did not say'}</code>
-      </div>
-      <pre className="ex-approval__command">
-        <span className="ex-tool__prompt">$ </span>
-        {prompt.command}
-      </pre>
-      {prompt.segments.length > 0 ? <SegmentList segments={prompt.segments} /> : null}
-      <div className="ex-approval__answers">
-        {DECISIONS.map((d) => (
-          <button
-            key={d.scope}
-            type="button"
-            className="ex-approval__answer"
-            data-scope={d.scope}
-            title={d.title}
-            disabled={sent !== undefined}
-            aria-pressed={sent === d.scope}
-            onClick={() => void answer(d.scope)}
-          >
-            {d.label}
-          </button>
-        ))}
-        {refused !== undefined ? (
-          <span className="ex-approval__refused" role="status">
-            {refusalOf(refused).known ? refusalOf(refused).label : `not taken: ${refused}`}
-          </span>
-        ) : null}
-      </div>
-    </section>
+    <Question
+      title={asked.title}
+      label={asked.label}
+      answers={[
+        { says: 'Yes', disabled: sent, onPick: answer('once') },
+        { says: 'Yes to everything in this session', title: 'Nothing else asks you until this session ends: no command, no change to a file, no tool', disabled: sent, onPick: answer('session') },
+        { says: 'No', title: 'The model is told that you said no', apart: true, disabled: sent, onPick: answer('decline') },
+      ]}
+      why={refused === undefined ? undefined : asSentence(refusalOf(refused).label)}
+    >
+      {prompt.server !== undefined ? <ToUse prompt={prompt} asked={asked} /> : prompt.name === 'bash' ? <ToRun prompt={prompt} asked={asked} /> : <ToChange prompt={prompt} asked={asked} />}
+    </Question>
+  );
+}
+
+interface Says {
+  readonly prompt: Prompt;
+  readonly asked: Asked;
+}
+
+function ToRun({ prompt, asked }: Says) {
+  return (
+    <>
+      <pre>{asked.about}</pre>
+      <p>
+        It runs in <code>{prompt.cwd}</code>
+        {asked.args['is_background'] === true ? ', and goes on in the background' : ''}.
+      </p>
+    </>
+  );
+}
+
+/** The file, and the lines that go and come: of a new file, and of one whose text cannot be shown, the lines that come. */
+function ToChange({ prompt, asked }: Says) {
+  const edit = editOf(asked.args);
+  const write = edit ? undefined : writeOf(asked.args);
+  const before = edit ? edit.before : prompt.replaces?.text;
+  const after = edit?.after ?? write?.content ?? '';
+  const rows = useMemo(() => (before === undefined ? [] : withContext(diffLines(before, after), AROUND)), [before, after]);
+  const path = asked.about;
+  return (
+    <>
+      <p>
+        <code>{path}</code>
+        {path.startsWith('/') ? null : (
+          <>
+            {' '}
+            in <code>{prompt.cwd}</code>
+          </>
+        )}
+      </p>
+      {before === undefined ? <Written lines={after.replace(/\n$/, '').split('\n')} shown={Infinity} path={path} /> : <Diff rows={rows} shown={Infinity} path={path} />}
+      {before !== undefined && newlineOnly(before, after) ? <p>{newlineOnly(before, after)}</p> : null}
+      {edit?.replaceAll ? <p>Each place in the file with that text changes.</p> : null}
+      {before === undefined && prompt.replaces ? <p>It takes the place of all that the file holds now, which cannot be shown here.</p> : null}
+    </>
+  );
+}
+
+function ToUse({ prompt, asked }: Says) {
+  const given = givenOf({ args: asked.args, arguments: prompt.arguments });
+  return (
+    <>
+      <p>
+        <code>{asked.about}</code>
+      </p>
+      {given !== '' ? <pre>{given}</pre> : null}
+    </>
   );
 }

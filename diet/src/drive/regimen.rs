@@ -1348,9 +1348,8 @@ fn command_levers(regimen: &Regimen, (cap, cap_from): (u32, &str)) -> [String; 4
         None => undeclared(),
     };
     let approval = match &commands {
-        Some(declared) if declared.approvals_off => "none".to_owned(),
-        Some(declared) if declared.allowed_commands.is_empty() => "denylist-prompt".to_owned(),
-        Some(_) => "denylist-prompt-preseeded".to_owned(),
+        Some(declared) if declared.asks => "ask".to_owned(),
+        Some(_) => "none".to_owned(),
         None => undeclared(),
     };
     let surface = match commands.as_ref().map(|declared| declared.surface) {
@@ -1863,7 +1862,7 @@ mod tests {
         };
         assert_eq!(at(&floor, "fork_warrant"), "one-per-gap-gated:scoping");
         assert_eq!(at(&floor, "isolation"), "sandbox");
-        assert_eq!(at(&floor, "approval"), "denylist-prompt-preseeded");
+        assert_eq!(at(&floor, "approval"), "ask");
         assert_eq!(
             at(&floor, "substrate_rung"),
             "accel24-beellama-qwen27b-q4kxl"

@@ -12,7 +12,6 @@
  */
 
 import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, Lane, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolRefusal } from './log.ts';
-import type { Segment } from './transport.ts';
 
 export type { Approval, Authority, FailReason, ForkLane, ForkOutcome, Lane, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolRefusal } from './log.ts';
 export type { Need, Open } from './log.ts';
@@ -37,9 +36,9 @@ export interface SessionStart extends At {
   /**
    * The log version it is placed as: 3 unless it says. A v4 log carries `cwd` with every `argv`, and a v3 log
    * refuses v4's keys (`cwd`, `approval`, `files`), so a session that uses them declares 4 and gives each bash
-   * call its `cwd`.
+   * call its `cwd`. An operator's `approval` with no `why` is v61's.
    */
-  readonly version?: 3 | 4;
+  readonly version?: 3 | 4 | 61;
   /** The trunk's first system prompt, as sent; its size in tokens when the record measured it. */
   readonly system: { readonly text: string; readonly tokens?: number };
 }
@@ -140,13 +139,10 @@ export interface ToolBegin extends At {
 }
 
 /**
- * What the gate said of a call it held for the operator -- `serve`'s waiting event, less what the call already
- * says (#389, ruled 5982826097) -- and the session's way on if the operator declines: the events after the
- * refusal, `t` relative to it. An approval plays the beat on as written.
+ * That a call waits for the operator's yes, as `serve` asks for it (#389), and the session's way on if they decline: the
+ * events after the refusal, `t` relative to it. A yes plays the beat on as written.
  */
 export interface ScriptedPrompt {
-  readonly reason: string;
-  readonly segments: readonly Segment[];
   readonly declined: readonly Unplaced[];
 }
 

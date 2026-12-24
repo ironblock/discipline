@@ -23,7 +23,6 @@ tool_surface = "standard"
 # project folder and in a temporary folder of the session's own, and nowhere else.
 isolation = "sandbox"
 approval = "none"
-approval_policy = "approvals are off: every command runs without a prompt; the sandbox confines writes to the worktree and the session's TMPDIR"
 
 # A command may read everything except the known secrets, because a build uses compilers and caches from all over
 # the machine. Only the macOS sandbox can do this. On Linux `serve` drops this line, and then a command reads the

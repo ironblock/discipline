@@ -768,11 +768,11 @@ export interface Session {
 /** The lever states a session declares on its first line (#573): only what the log says, never a default of the surface's. */
 export interface Levers {
   /**
-   * `off` (log v7's `approvals_off`, #544), or `gate`: from v7 an absent field is the gate deciding. `no commands` when
-   * the lever table says the approval lever is undeclared -- serve's word for a regimen that runs no commands. Undeclared
-   * before v7.
+   * `off` (log v7's `approvals_off`, #544), or `ask`: from v61 an absent field is a session that asks before the model
+   * does something. From v7 to v60 it is a gate that judged each command, `gate`. `no commands` when the lever table says
+   * the approval lever is undeclared -- serve's word for a regimen that runs no commands. Undeclared before v7.
    */
-  readonly approvals?: 'off' | 'gate' | 'no commands';
+  readonly approvals?: 'off' | 'ask' | 'gate' | 'no commands';
   /** How a fork's result reaches the trunk (`fork_delivery`): `meditation`, `advisory`, `imperative`, or a newer drive's word. */
   readonly forkDelivery?: string;
   /** The reasoning state on the wire (`template_kwargs`): thinking on or off, and the effort where the session keeps it, as sent. */
@@ -787,6 +787,9 @@ export interface Levers {
 /** The substrate of a server that nobody registered: its sessions change their model and their effort (#1182). */
 const OWN_SERVER = 'own-server';
 
+/** The last version of the log in which a session judged each command, and asked about some. */
+const JUDGED_UNTIL = 60;
+
 export function leversOf(start: LineOf<'session.start'>): Levers {
   const kwargs = start.template_kwargs;
   const reasoning = [
@@ -799,7 +802,7 @@ export function leversOf(start: LineOf<'session.start'>): Levers {
       : start.levers?.['approval'] === 'undeclared'
         ? { approvals: 'no commands' as const }
         : start.version >= 7
-          ? { approvals: 'gate' as const }
+          ? { approvals: start.version > JUDGED_UNTIL ? ('ask' as const) : ('gate' as const) }
           : {}),
     ...(start.fork_delivery !== undefined ? { forkDelivery: start.fork_delivery } : {}),
     ...(reasoning.length > 0 ? { reasoning: reasoning.join(' · ') } : {}),
@@ -903,7 +906,7 @@ function stillSaid<T extends { readonly to: string; readonly accepted: boolean }
 }
 
 /** A call's arguments read as the object a tool takes; a text that does not read as one (yet) is no arguments. */
-function objectOf(text: string): Readonly<Record<string, unknown>> {
+export function objectOf(text: string): Readonly<Record<string, unknown>> {
   try {
     const value: unknown = JSON.parse(text);
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};

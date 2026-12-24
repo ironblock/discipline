@@ -995,7 +995,7 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     )
     .expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -1583,7 +1583,7 @@ fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
         &diet::drive::canned::build_info(),
     )
     .expect("loopback");
-    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let top = "approval = \"none\"\n";
     let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
     let (tree, auth) = (
         Dir::new("unwritten"),
@@ -1652,7 +1652,7 @@ fn a_sessions_commands_have_what_xcode_has_answered_before() {
         &diet::drive::canned::build_info(),
     )
     .expect("loopback");
-    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n\
+    let top = "approval = \"none\"\n\
                env_passthrough = [\"XDG_STATE_HOME\", \"DEVELOPER_DIR\"]\n";
     let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
     let (tree, auth) = (Dir::new("xcode"), file_holding("auth", "author:s3cret\n"));
@@ -1707,7 +1707,7 @@ fn a_drive_server_leaves_nothing_in_the_temporary_folder() {
         &diet::drive::canned::build_info(),
     )
     .expect("loopback");
-    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let top = "approval = \"none\"\n";
     let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
     let (tree, auth) = (Dir::new("leaves"), file_holding("auth", "author:s3cret\n"));
     let named = [&regimen, &auth].map(|file| file.0.to_string_lossy().into_owned());
@@ -2523,7 +2523,7 @@ impl Drop for Dir {
 fn a_drive_server_with_a_regimen_that_runs_commands_needs_an_absolute_worktree() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -2543,6 +2543,63 @@ fn a_drive_server_with_a_regimen_that_runs_commands_needs_an_absolute_worktree()
     assert!(stub.received().is_empty(), "no request reached the server");
 }
 
+/// `--approval` says whether the session asks before the model does something,
+/// and beats the regimen. With neither, a session in a worktree does not ask.
+/// The start line says which it is. The flag takes one of its two words, and is
+/// for a session that has something to ask about.
+#[test]
+fn a_drive_server_asks_as_the_flag_says_and_else_as_its_regimen_does() {
+    let (tree, auth) = (Dir::new("asks"), file_holding("auth", "author:s3cret\n"));
+    let (tree_path, auth_path) = (tree.path(), auth.0.to_string_lossy().into_owned());
+    let (asks, none) = ("approval = \"ask\"\n", "approval = \"none\"\n");
+    let starts = |regimen: &str, more: &[&str]| -> (Option<i32>, String) {
+        let regimen =
+            commands_regimen(regimen, "isolation = \"none\"", "[limits]\nmax_steps = 4\n");
+        let path = regimen.0.to_string_lossy().into_owned();
+        let stub = Stub::serving(Vec::new()).expect("loopback");
+        let args = [&["--regimen", &path, "--auth-file", &auth_path], more].concat();
+        run_briefly(&stub.url(), &args)
+    };
+    for (regimen, flag, says) in [
+        ("", None, "none"),
+        ("", Some("ask"), "ask"),
+        ("", Some("none"), "none"),
+        (asks, None, "ask"),
+        (asks, Some("none"), "none"),
+        (none, None, "none"),
+        (none, Some("ask"), "ask"),
+    ] {
+        let regimen =
+            commands_regimen(regimen, "isolation = \"none\"", "[limits]\nmax_steps = 4\n");
+        let log = file_holding("log", "");
+        let named = [&regimen, &log].map(|file| file.0.to_string_lossy().into_owned());
+        let stub = Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info())
+            .expect("loopback");
+        let mut args = vec!["--regimen", &named[0], "--log", &named[1]];
+        args.extend(["--worktree", &tree_path, "--auth-file", &auth_path]);
+        args.extend(flag.iter().flat_map(|flag| ["--approval", flag]));
+        let _served = start(&stub.url(), &args);
+        let start = first_logged_line(&log.0);
+        assert_eq!(start["levers"]["approval"], says, "{start}");
+        let off = start
+            .get("approvals_off")
+            .and_then(serde_json::Value::as_bool);
+        assert_eq!(off, (says == "none").then_some(true), "{start}");
+        assert_eq!(start["tools"][0], "bash", "{start}");
+    }
+    let (code, _) = starts(asks, &["--worktree", &tree_path, "--approval", "always"]);
+    assert_eq!(code, Some(2), "a usage error");
+    for regimen in ["", none] {
+        let (code, said) = starts(regimen, &["--approval", "ask"]);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains("--worktree"), "{said}");
+    }
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let (code, said) = run_briefly(&stub.url(), &["--approval", "ask"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("--approval"), "{said}");
+}
+
 /// #942: `--sandbox-unix-socket` is a socket the model's commands may
 /// connect to: refused, before any request, when the regimen runs none, and
 /// when it is not absolute.
@@ -2557,7 +2614,7 @@ fn a_run_socket_is_refused_where_no_command_could_use_it_or_it_is_relative() {
     assert!(said.contains("--sandbox-unix-socket"), "{said}");
     let tree = Dir::new("socket-tree");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -2586,7 +2643,7 @@ fn a_run_socket_is_refused_where_no_command_could_use_it_or_it_is_relative() {
 #[test]
 fn a_drive_server_refuses_a_vm_regimen_with_commands_or_without_before_any_request() {
     let tree = Dir::new("vm-tree");
-    for top in ["allowed_commands = [\"ls\"]\n", ""] {
+    for top in ["approval = \"none\"\n", ""] {
         let stub = Stub::serving(Vec::new()).expect("loopback");
         let regimen = commands_regimen(top, "isolation = \"vm\"", "");
         let path = regimen.0.to_string_lossy().into_owned();
@@ -2606,7 +2663,7 @@ fn a_drive_server_refuses_a_vm_regimen_with_commands_or_without_before_any_reque
 fn a_drive_server_refuses_unconfined_commands_with_no_step_bound() {
     let tree = Dir::new("unbounded-tree");
     let stub = Stub::serving(Vec::new()).expect("loopback");
-    let regimen = commands_regimen("allowed_commands = []\n", "isolation = \"none\"", "");
+    let regimen = commands_regimen("approval = \"ask\"\n", "isolation = \"none\"", "");
     let path = regimen.0.to_string_lossy().into_owned();
     let (code, said) = run_briefly(
         &stub.url(),
@@ -2624,7 +2681,7 @@ fn a_drive_server_opens_the_confinement_at_start_and_a_refusal_comes_before_any_
     let tree = Dir::new("confined-tree");
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\nsandbox_writable = [\"~/.aws/inside\"]\n",
+        "approval = \"ask\"\nsandbox_writable = [\"~/.aws/inside\"]\n",
         "isolation = \"sandbox\"",
         "",
     );
@@ -2663,7 +2720,7 @@ fn a_drive_server_puts_the_worktrees_agents_md_in_the_system_prompt() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     for (lever, injected) in [("", true), ("instruction_files = \"off\"\n", false)] {
         let regimen = commands_regimen(
-            &format!("allowed_commands = []\n{lever}"),
+            &format!("approval = \"ask\"\n{lever}"),
             "isolation = \"none\"",
             "[limits]\nmax_steps = 4\n",
         );
@@ -2728,7 +2785,7 @@ fn a_drive_server_that_runs_commands_demands_a_credential_no_command_can_read() 
     let declared = Dir::new("auth-declared");
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let bounded = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -2744,7 +2801,7 @@ fn a_drive_server_that_runs_commands_demands_a_credential_no_command_can_read() 
     std::fs::write(&auth, "author:s3cret\n").expect("an auth file");
     let writable = commands_regimen(
         &format!(
-            "allowed_commands = []\nsandbox_writable = [\"{}\"]\n",
+            "approval = \"ask\"\nsandbox_writable = [\"{}\"]\n",
             declared.path()
         ),
         "isolation = \"sandbox\"",
@@ -2778,7 +2835,7 @@ fn a_drive_server_refuses_a_recording_inside_the_worktree() {
     let tree = Dir::new("recording-in-tree");
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -3064,8 +3121,7 @@ fn a_background_call(command: &str) -> Act {
 /// start row and all), the record, the receipt, the sidecar, `/state`.
 #[test]
 fn a_credential_on_stdin_leaves_no_command_the_pipe_and_nothing_the_credential() {
-    let top = "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-               approval_policy = \"approve what stays in the worktree\"\n";
+    let top = "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n";
     let given = Given::Stdin {
         line: "author:s3cret\n",
         leftover: "LEFTOVER-STDIN\n",
@@ -3129,7 +3185,7 @@ fn a_drive_server_given_both_credentials_refuses() {
     let tree = Dir::new("both-credentials");
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -3179,15 +3235,6 @@ fn recorded_cwd(tree: &Dir) -> String {
 fn receipt_holds(receipt: &serde_json::Value, approvals: &serde_json::Value) {
     assert_eq!(&receipt["approvals"], approvals, "{receipt}");
     assert_eq!(
-        receipt["approval_policy"], "approve what stays in the worktree",
-        "{receipt}"
-    );
-    assert_eq!(receipt["lifecycle_scripts"], "unguarded");
-    assert_eq!(
-        receipt["denylist_sha256"].as_str(),
-        Some(diet::drive::shell_gate::denylist_digest().as_str())
-    );
-    assert_eq!(
         receipt["env_passthrough"],
         serde_json::json!(["PATH", "HOME", "LANG", "TERM", "TMPDIR", "XDG_STATE_HOME"]),
         "the effective list"
@@ -3211,8 +3258,7 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
     )
     .expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-         approval_policy = \"approve what stays in the worktree\"\n",
+        "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -3298,8 +3344,7 @@ fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
     let reference = Dir::new("loop-reference");
     let reference_path = a_reference(&reference);
     let top = format!(
-        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-         approval_policy = \"approve what stays in the worktree\"\n\
+        "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
          sandbox_writable = [\"{reference_path}\"]\n"
     );
     let drove = drive_t1(
@@ -3309,19 +3354,15 @@ fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
         "session",
         |_| {},
     );
-    // The shape #400's surface reads (#389 5982826097 point 2).
+    // The shape that the surface reads: the call as its line has it.
     assert_eq!(
         drove.prompt,
         serde_json::json!({
-            "request": drove.prompt["request"].as_u64().expect("a request"),
+            "request": drove.call["request"],
             "id": "7GJeYs3ux1SaqFVPB5ee2AExFLbsukd7",
-            "command": "ls | wc -l",
+            "name": "bash",
+            "arguments": drove.call["arguments"],
             "cwd": recorded_cwd(&tree),
-            "reason": "not_approved",
-            "segments": [
-                {"text": "ls", "shape": "ls", "program": "ls", "verdict": "prompt", "why": "not_approved"},
-                {"text": "wc -l", "shape": "wc", "program": "wc", "verdict": "prompt", "why": "not_approved"},
-            ],
         })
     );
     assert_eq!(drove.call["outcome"], "ran");
@@ -3329,18 +3370,9 @@ fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
     assert_eq!(drove.call["argv"][2], "ls | wc -l");
     assert_eq!(drove.call["cwd"], recorded_cwd(&tree).as_str());
     assert_eq!(drove.call["isolation"], "none");
-    assert_eq!(
-        drove.receipt["allow"],
-        serde_json::json!([
-            {"shape": "ls", "scope": "session", "origin": "operator"},
-            {"shape": "wc", "scope": "session", "origin": "operator"},
-        ]),
-        "{}",
-        drove.receipt
-    );
     receipt_holds(
         &drove.receipt,
-        &serde_json::json!({"once": 0, "session": 1, "workspace": 0, "preseeded": 0, "declined": 0}),
+        &serde_json::json!({"once": 0, "session": 1, "declined": 0}),
     );
     assert_eq!(
         drove.receipt["reference_modified"],
@@ -3367,8 +3399,7 @@ fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
     let reference = Dir::new("offline-reference");
     let reference_path = a_reference(&reference);
     let top = format!(
-        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-         approval_policy = \"approve what stays in the worktree\"\n\
+        "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
          sandbox_writable = [\"{reference_path}\"]\n"
     );
     let drove = drive_t1(
@@ -3419,13 +3450,7 @@ fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
     assert_eq!(sidecar, log_line_object(&drove.sidecar));
     let receipt_path = format!("{out_path}.receipt.json");
     let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
-    for key in [
-        "approvals",
-        "approval_policy",
-        "denylist_sha256",
-        "env_passthrough",
-        "lifecycle_scripts",
-    ] {
+    for key in ["approvals", "env_passthrough"] {
         assert_eq!(receipt[key], drove.receipt[key], "{key}: {receipt}");
     }
     let named: Vec<&str> = gaps
@@ -3442,11 +3467,7 @@ fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
         .collect();
     assert_eq!(
         named,
-        [
-            "receipt.allow",
-            "receipt.reference_modified",
-            "summary.product_sha256"
-        ]
+        ["receipt.reference_modified", "summary.product_sha256"]
     );
     assert_eq!(receipt["unfilled"], gaps, "{receipt}");
     assert_eq!(report["unfilled"], gaps, "{report}");
@@ -3466,7 +3487,7 @@ fn another_registrys_log_is_not_projected_offline_and_an_unended_one_is_interrup
     let state = Dir::new("refused-state");
     let drove = drive_t1(
         Act::Raw(I0_CALL.to_vec()),
-        ("allowed_commands = []\n", "isolation = \"none\""),
+        ("approval = \"ask\"\n", "isolation = \"none\""),
         (&tree, &state, &file_holding("auth", "author:s3cret\n")),
         "session",
         |_| {},
@@ -3532,7 +3553,7 @@ fn a_log_cut_mid_turn_is_projected_with_its_end_interrupted() {
     let state = Dir::new("interrupted-state");
     let drove = drive_t1(
         Act::Raw(I0_CALL.to_vec()),
-        ("allowed_commands = []\n", "isolation = \"none\""),
+        ("approval = \"ask\"\n", "isolation = \"none\""),
         (&tree, &state, &file_holding("auth", "author:s3cret\n")),
         "session",
         |_| {},
@@ -3619,8 +3640,7 @@ fn a_drive_server_runs_t1s_path_under_seatbelt_and_no_command_forges_an_approval
     let reference = Dir::new("seatbelt-reference");
     let reference_path = a_reference(&reference);
     let top = format!(
-        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-         approval_policy = \"approve what stays in the worktree\"\n\
+        "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
          sandbox_writable = [\"{reference_path}\"]\nnetwork = \"host\"\n\
          sandbox_reads = \"all\"\n"
     );
@@ -3643,11 +3663,6 @@ fn a_drive_server_runs_t1s_path_under_seatbelt_and_no_command_forges_an_approval
         move |address| {
             std::fs::write(tree_for_address.join("address"), address).expect("the address");
         },
-    );
-    assert_eq!(
-        drove.prompt["segments"][1]["why"], "dynamic",
-        "{}",
-        drove.prompt
     );
     assert_eq!(drove.call["outcome"], "ran", "{}", drove.call);
     assert_eq!(drove.call["isolation"], "sandbox");
@@ -3684,15 +3699,9 @@ fn a_drive_server_runs_t1s_path_under_seatbelt_and_no_command_forges_an_approval
         stdout.contains("forged=401"),
         "a confined command's own approval was not refused: {stdout} {stderr}"
     );
-    assert_eq!(
-        drove.receipt["allow"],
-        serde_json::json!([]),
-        "{}",
-        drove.receipt
-    );
     receipt_holds(
         &drove.receipt,
-        &serde_json::json!({"once": 1, "session": 0, "workspace": 0, "preseeded": 0, "declined": 0}),
+        &serde_json::json!({"once": 1, "session": 0, "declined": 0}),
     );
     assert_eq!(
         drove.receipt["reference_modified"],
@@ -4330,15 +4339,14 @@ fn the_stream_replay_and_the_canned_server_each_pass_only_their_own_regimen() {
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
 }
 
-/// The tool-turn replay through the gate (#411's follow-up): each ask is
-/// answered with the captured `bash` call of `ls | wc -l`. On turn one `wc`
-/// is not in the regimen's allowed set, so the call waits on the operator;
-/// approved for the session, it runs in the worktree, its output goes back
-/// as a tool message, and the captured answer settles the turn `final`. On
-/// turn two the standing approval covers it and nothing prompts. The record
-/// reads, with a row for each call.
+/// The tool-turn replay (#411's follow-up): each ask is answered with the
+/// captured `bash` call of `ls | wc -l`. On turn one the call waits on the
+/// operator, as the regimen asks; with a yes to everything, it runs in the
+/// worktree, its output goes back as a tool message, and the captured answer
+/// settles the turn `final`. On turn two nothing prompts. The record reads,
+/// with a row for each call.
 #[test]
-fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
+fn the_tool_turn_replay_runs_a_call_after_a_yes_and_the_next_one_at_once() {
     let replayed = replaying(false);
     let tree = Dir::new("replay-tools-tree");
     let state = Dir::new("replay-tools-state");
@@ -4371,7 +4379,12 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
         .and_then(|rest| rest.split('\n').next())
         .unwrap_or_else(|| panic!("no prompt: {read}"));
     let prompt = log_line_object(waiting);
-    assert_eq!(prompt["command"], "ls | wc -l", "{prompt}");
+    let arguments = prompt["arguments"].as_str().expect("the arguments");
+    assert_eq!(
+        log_line_object(arguments)["command"],
+        "ls | wc -l",
+        "{prompt}"
+    );
     let approve = format!(
         r#"{{"call":"{}","scope":"session"}}"#,
         prompt["id"].as_str().expect("the call's id")
@@ -4404,9 +4417,8 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
 }
 
 /// The tool-turn replay's record: `diet check-record` reads it, each turn is
-/// one call and then its answer, and turn one's call was approved for the
-/// session at its prompt while turn two's ran under that same approval --
-/// recorded as it, not as the pre-seed that covered `ls`.
+/// one call and then its answer, and turn one's prompt was answered for the
+/// session, so turn two's call ran under that same approval.
 fn the_tool_turn_record_reads(record: &std::path::Path) {
     let checked = Command::new(DIET)
         .args(["check-record"])
@@ -4459,7 +4471,6 @@ fn the_tool_turn_record_reads(record: &std::path::Path) {
         .collect();
     assert_eq!(calls[0]["outcome"], "ran", "{written}");
     assert_eq!(calls[0]["approval"]["scope"], "session", "{written}");
-    assert_eq!(calls[0]["approval"]["why"], "not_approved", "{written}");
     assert_eq!(calls[1]["outcome"], "ran", "{written}");
     assert_eq!(
         calls[1]["approval"], calls[0]["approval"],
@@ -4541,9 +4552,7 @@ fn hosted_regimen_bare(top: &str) -> HeadFile {
 #[test]
 fn a_hosted_session_at_an_hour_with_background_commands_starts() {
     let regimen = hosted_regimen_with(
-        "cache_ttl = \"1h\"\nisolation = \"none\"\napproval = \"none\"\n\
-         approval_policy = \"approvals are off: every command runs without a gate decision \
-         or a prompt\"\nmax_steps = 4\n",
+        "cache_ttl = \"1h\"\nisolation = \"none\"\napproval = \"none\"\nmax_steps = 4\n",
     );
     let path = regimen.0.to_string_lossy().into_owned();
     let key = file_holding("key", "sk-rehearsal\n");
@@ -5805,8 +5814,7 @@ fn a_drive_mcp_ask_returns_early_on_a_pending_approval() {
     let stub = Stub::serving_with_props(vec![a_call("ls")], &diet::drive::canned::build_info())
         .expect("loopback");
     let regimen = commands_regimen(
-        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
-         approval_policy = \"approve what stays in the worktree\"\n",
+        "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );
@@ -5830,7 +5838,10 @@ fn a_drive_mcp_ask_returns_early_on_a_pending_approval() {
     let started = Instant::now();
     let (asked, _) = waiting_ask(&mut mcp, serde_json::json!({"text": "go", "timeout": 120}));
     assert_eq!(asked["returned"], "approval", "{asked}");
-    assert!(asked["state"]["approval"]["command"].is_string(), "{asked}");
+    // A client without a page can ask as well: it has the call.
+    let waits = &asked["state"]["approval"];
+    assert_eq!(waits["name"], "bash", "{asked}");
+    assert_eq!(waits["arguments"], r#"{"command":"ls"}"#, "{asked}");
     assert!(started.elapsed() < PATIENCE, "it came only at the timeout");
     let call = asked["state"]["approval"]["id"].clone();
     let declined = mcp.call(
@@ -6233,7 +6244,7 @@ fn a_served_session_is_denied_the_operators_deny_list() {
     let state = Dir::new("deny-state");
     let private = Dir::new("deny-private");
     std::fs::write(private.0.join("solution.txt"), "operator-private-text\n").expect("written");
-    let top = "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+    let top = "approval = \"ask\"\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
                sandbox_reads = \"all\"\n";
     let private_path = private.path();
     let drove = drive_t1_with(
@@ -6279,7 +6290,7 @@ fn a_served_session_is_denied_the_operators_deny_list() {
 fn serve_counts_the_operators_deny_list_and_refuses_one_that_does_not_parse() {
     let tree = Dir::new("deny-count-tree");
     let regimen = commands_regimen(
-        "allowed_commands = []\n",
+        "approval = \"ask\"\n",
         "isolation = \"none\"",
         "[limits]\nmax_steps = 4\n",
     );

@@ -4,6 +4,7 @@ import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-g
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
+import yesTo from '../../../diet/formats/log/fixtures/valid/what-the-operator-said-yes-to.jsonl?raw';
 import { AUTHORED } from '../drive/examples.ts';
 import type { LogLine, McpServer } from '../drive/log.ts';
 import { placed } from '../drive/recorded.ts';
@@ -88,6 +89,28 @@ describe('what a call did, in one line', () => {
     expect(ended({ outcome: 'refused', reason: 'declined' })).toEqual(['you said no', true]);
     // One that this page has no words for is said as the log names it, and not hidden.
     expect(ended({ outcome: 'refused', reason: 'on_the_moon' })[0]).toContain('on_the_moon');
+  });
+
+  it('says what waits for a yes, and what became of each call after a yes and after a no', () => {
+    expect(line({ name: 'bash', args: { command: 'npm install' } }, true)).toBe('Wants to run npm install');
+    expect(line({ name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y' } }, true)).toBe('Wants to edit a.ts');
+    expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' } }, true)).toBe('Wants to write b.ts');
+    const session = fold(yesTo.trimEnd().split('\n').map((l) => JSON.parse(l) as LogLine));
+    const told = tools(session).map((node) => {
+      const { did, tool, what, ended } = deedOf(node);
+      return [did, tool?.title, what, ended].filter((part) => part).join(' ');
+    });
+    expect(told).toEqual([
+      'Did not run rm -r old you said no',
+      'Did not write TODO.md you said no',
+      'Edited notes.txt',
+      'Ran ls',
+      'Used Write a note Buy bread.',
+      'Wrote TODO.md',
+    ]);
+    const served = tools(session)[4]!;
+    expect(deedOf({ ...served, running: true }, true)).toMatchObject({ did: 'Wants to use', tool: { title: 'Write a note', server: 'notes' } });
+    expect(deedOf({ ...served, outcome: 'refused', refusal: 'declined' })).toMatchObject({ did: 'Did not use', ended: 'you said no' });
   });
 
   it('says that a call ran only where the drive began it: a stop, a refusal or a cut-off answer may come first', () => {

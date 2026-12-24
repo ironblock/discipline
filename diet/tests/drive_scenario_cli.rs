@@ -237,7 +237,6 @@ fn a_windowed_canned_substrate_fires_the_budget_and_the_window_meditations() {
              substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -286,7 +285,6 @@ fn a_declared_context_window_moves_the_refill_point_and_one_above_is_clamped() {
              substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -381,7 +379,6 @@ fn a_declared_context_window_sizes_the_budget_meditation_and_stands_alone_withou
              substrate = \"{substrate}\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -476,7 +473,6 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
             "substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n",
             "isolation = \"none\"\n",
             "approval = \"none\"\n",
-            "approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n",
             "tool_surface = \"standard\"\n",
             "[limits]\nmax_steps = 2\n",
             "[sampler]\ntemperature = 0.6\ntop_p = 0.95\nseed = 7\n",
@@ -650,9 +646,7 @@ fn a_dry_run_prints_the_plan_a_live_run_would_spend() {
     let live = dir.join("live.toml");
     let sonnet = std::fs::read_to_string(root().join("diet/drive/sonnet-5-5.toml"))
         .expect("the Sonnet regimen");
-    let runs = "isolation = \"none\"\napproval = \"none\"\napproval_policy = \"approvals are \
-                off: every command runs without a gate decision or a prompt\"\n\n\
-                [limits]\nmax_steps = 4\n\n";
+    let runs = "isolation = \"none\"\napproval = \"none\"\n\n[limits]\nmax_steps = 4\n\n";
     let at = sonnet.find("[reasoning]").expect("a reasoning table");
     std::fs::write(&live, format!("{}{runs}{}", &sonnet[..at], &sonnet[at..]))
         .expect("the live regimen");
@@ -964,7 +958,7 @@ fn a_local_rungs_dry_run_plans_its_requests_without_a_spend() {
         &regimen,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("allowed_commands", "# allowed_commands")
+            .replace("approval = ", "# approval = ")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             // It runs no commands: no sandbox, and none Linux refuses.
             .replace("sandbox_reads", "# sandbox_reads"),
@@ -2526,7 +2520,6 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
                  substrate_reasoning = \"off\"\n\
                  substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
                  isolation = \"none\"\napproval = \"none\"\n\
-                 approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
                  tool_surface = \"standard\"\n[limits]\nmax_steps = {max_steps}\n\
                  [sampler]\ntemperature = 0.6\nseed = 7\n"
             ),
@@ -2645,7 +2638,6 @@ fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
              substrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              tool_surface = \"standard\"\n{TOTAL_REFILL}[limits]\nmax_steps = {max_steps}\n\
              [sampler]\ntemperature = 0.6\nseed = 7\n"
         ),
@@ -3005,9 +2997,8 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
     std::fs::write(
         dir.join("sealed.toml"),
         format!(
-            "{top}allowed_commands = [\"cat\"]\nisolation = \"sandbox\"\nnetwork = \"none\"\n\
+            "{top}isolation = \"sandbox\"\nnetwork = \"none\"\n\
              sandbox_reads = \"all\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"read\"]\nmeditation_empty = \"refill\"\nrefill_session = \"sealed\"\n\
              sealed = [\"source\"]\nsealed_notice = \"Please work from your notes from here on.\"\n\
              [limits]\nmax_steps = 4\n\n[sampler]{sampler}"
@@ -3235,7 +3226,6 @@ fn a_native_refill_carries_a_sealed_files_path_and_never_its_content() {
         format!(
             "{top}tool_surface = \"standard\"\nisolation = \"sandbox\"\nnetwork = \"none\"\n\
              sandbox_reads = \"all\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              meditation_carry = \"native_summary\"\nrefill_session = \"sealed\"\n\
              sealed = [\"source\"]\nsealed_notice = \"Please work from your notes from here on.\"\n\
              [limits]\nmax_steps = 4\n\n[sampler]{sampler}"
@@ -5118,9 +5108,7 @@ fn hosted_regimen(dir: &Path, name: &str, rung: Option<(&str, &str)>, extra: &st
         None => sonnet,
     };
     let commands = format!(
-        "isolation = \"none\"\napproval = \"none\"\napproval_policy = \"approvals are \
-         off: every command runs without a gate decision or a prompt\"\n{extra}\n\n\
-         [limits]\nmax_steps = 4\n\n"
+        "isolation = \"none\"\napproval = \"none\"\n{extra}\n\n[limits]\nmax_steps = 4\n\n"
     );
     let at = sonnet.find("[reasoning]").expect("a reasoning table");
     let path = dir.join(name);

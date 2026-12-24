@@ -634,7 +634,7 @@ describe('HttpTransport: what a wrap has the server read again (#1035)', () => {
 });
 
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
-  const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const waiting = { request: 3, id: 'call_1', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/git/experiments/t1' };
   const watched = (transport: HttpTransport) => {
     const seen: unknown[] = [];
     transport.watchPrompt((prompt) => seen.push(prompt?.id));
@@ -647,6 +647,18 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     last().emit('waiting', waiting);
     last().emit('answered', { request: 3, id: 'call_1' });
     expect(seen).toEqual([undefined, 'call_1', undefined]);
+  });
+
+  it('has all that the event says of the call, and nothing that does not read', () => {
+    const { transport, last } = stand();
+    const seen: unknown[] = [];
+    transport.watchPrompt((prompt) => seen.push(prompt));
+    const write = { request: 4, id: 'call_2', name: 'write', arguments: '{"path":"a.ts","content":"x"}', cwd: '~/wt', replaces: { text: 'y' } };
+    const tool = { request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', server: 'notes', title: 'Write a note' };
+    for (const prompt of [waiting, write, { ...write, id: 'call_4', replaces: {} }, tool]) last().emit('waiting', prompt);
+    expect(seen).toEqual([undefined, waiting, write, { ...write, id: 'call_4', replaces: {} }, tool]);
+    last().emit('waiting', { ...tool, cwd: 1, server: null, replaces: 'y' });
+    expect(seen.at(-1)).toEqual({ request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', title: 'Write a note' });
   });
 
   it('clears it on the call’s tool_call line, found by request and id', () => {
@@ -682,6 +694,7 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     const { transport, last } = stand();
     const seen = watched(transport);
     last().emit('waiting', { id: 'call_1' });
+    last().emit('waiting', { ...waiting, arguments: {} });
     expect(seen).toEqual([undefined]);
   });
 });

@@ -18,7 +18,6 @@ substrate_hardware = "b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9
 # No sandbox. Each system refuses in words of its own, and this runs on Linux too.
 isolation = "none"
 approval = "none"
-approval_policy = "approvals are off: every command runs without a gate decision or a prompt"
 tool_surface = "standard"
 # An edit of a file whose text the context does not show is refused.
 edit_requires_shown = "on"

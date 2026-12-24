@@ -733,6 +733,11 @@ p.ex-wrong {
   background: var(--page);
 }
 
+/* What it is about scrolls, so that the answers stay in the window. */
+.ex-question :is(pre, .ex-diff) {
+  max-height: clamp(5rem, 100vh - 22rem, 24rem);
+}
+
 .ex-question :is(h2, p) {
   margin: 0;
 }

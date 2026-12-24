@@ -23,7 +23,7 @@
 //!   a command that they ran. The line names each ([`staying`]).
 //! * The model and the level of effort, as they are now. Where the lines that
 //!   hold say another, the session says them again, in a line of its own.
-//! * The commands that they allowed.
+//! * Their yes to everything until the session ends.
 //!
 //! A phase goes back with the turn, and so does a tangent that was closed since:
 //! both say where the conversation stood. A call that the turn left running in the

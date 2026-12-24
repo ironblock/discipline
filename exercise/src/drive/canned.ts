@@ -140,6 +140,8 @@ export class CannedTransport implements DriveTransport {
   #waiting: Waiting | undefined;
   /** The operator's decision on each call, by its label: added to its `tool_call` line. */
   readonly #decided = new Map<string, NonNullable<Extract<Unplaced, { kind: 'tool.end' }>['approval']>>();
+  /** The operator's yes to everything until the session ends, once they gave it. */
+  #yes: Extract<Unplaced, { kind: 'tool.end' }>['approval'];
   readonly #opened = performance.now();
   #next = 0;
 
@@ -238,7 +240,7 @@ export class CannedTransport implements DriveTransport {
   }
 
   /**
-   * The operator's answer (`serve`'s `POST /approve`, ruled on #389): a scope plays the rest of the beat on from
+   * The operator's answer (`serve`'s `POST /approve`, ruled on #389): a yes plays the rest of the beat on from
    * now, the call carrying the decision; `decline` refuses the call and plays the script's way on instead.
    */
   #approve(call: string, scope: Decision): Ack {
@@ -252,7 +254,8 @@ export class CannedTransport implements DriveTransport {
       this.#schedule(waiting.scripted.declined.map((e) => ({ ...e, t: now + e.t })), now);
       return { ok: true };
     }
-    this.#decided.set(call, { scope, decided_at: now, why: waiting.prompt.reason });
+    this.#decided.set(call, { scope, decided_at: now });
+    if (scope === 'session') this.#yes = { scope, decided_at: now };
     const shift = now - waiting.t;
     this.#schedule(
       waiting.held.map((h): Unplaced => ({ ...h.event, t: h.event.t + shift })),
@@ -328,15 +331,19 @@ export class CannedTransport implements DriveTransport {
   #play(event: Unplaced, ahead: readonly Unplaced[]): boolean {
     this.#emit(event, ahead);
     if (event.kind !== 'tool.begin' || !event.prompt) return false;
+    // A yes to everything answers for this one too.
+    if (this.#yes) {
+      this.#decided.set(event.id, this.#yes);
+      return false;
+    }
     const held = [...this.#timers.values()].sort((a, b) => a.event.t - b.event.t);
     for (const timer of this.#timers.keys()) clearTimeout(timer);
     this.#timers.clear();
     // What is due now and not yet played is held too: `ahead` from this event on.
     const due = ahead.filter((e) => !held.some((h) => h.event === e));
     const request = this.#placer.seqOf(event.after) ?? -1;
-    const command = typeof event.args['command'] === 'string' ? event.args['command'] : JSON.stringify(event.args);
     this.#setWaiting({
-      prompt: { request, id: event.id, command, cwd: event.cwd ?? '', reason: event.prompt.reason, segments: event.prompt.segments },
+      prompt: { request, id: event.id, name: event.tool, arguments: JSON.stringify(event.args), ...(event.cwd !== undefined ? { cwd: event.cwd } : {}) },
       scripted: event.prompt,
       t: event.t,
       held: [...due.map((e, i) => ({ event: e, ahead: due.slice(i + 1) })), ...held].sort((a, b) => a.event.t - b.event.t),

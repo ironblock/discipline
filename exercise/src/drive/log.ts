@@ -89,21 +89,22 @@ export type Tool = Open<'bash' | 'read' | 'write' | 'edit' | 'grep' | 'glob'>;
 export type ToolOutcome = Open<V0.ToolOutcome>;
 
 /**
- * Why the drive refused a call (v3, #297 Q2, ruled 5973541934; v4, #388): among them `denylist`, the command
- * matched the destructive denylist, and `declined`, the operator declined its prompt.
+ * Why the drive refused a call (v3, #297 Q2, ruled 5973541934; v4, #388): among them `declined`, the operator said no,
+ * and, up to v60, `denylist`, the command matched the destructive denylist.
  */
 export type ToolRefusal = Open<V0.ToolRefusal>;
 
 /**
- * Under what a call ran (log v4, #388): the operator's decision on its prompt, or the pre-seeded session set.
- * `once` covers the exact line once; `session` and `workspace` its shape from then on (#298 5981578399 point 5).
+ * Under what a call ran (log v4, #388): the operator's decision on its prompt. `once` is a yes to that call, and
+ * `session` to everything from then on. Up to v60 that was a yes to the commands of one shape, as `workspace` was, and
+ * `preseeded` was the set of commands that the session began with.
  */
 export type ApprovalScope = Open<V0.ApprovalScope>;
 
 /**
- * A call's approval, on its `tool_call` line (log v4, #388): present when it ran under a decision or a pre-seed.
- * `decided_at` is session time (the line's clock), absent for `preseeded`; `why` is the reason its prompting
- * segment prompted (an open set of words), absent for `preseeded`. The format's, with its scope open.
+ * A call's approval, on its `tool_call` line (log v4, #388): present when it ran under a decision, and on a command of a
+ * session that does not ask. `decided_at` is session time (the line's clock), absent where nobody decided it. `why`, up
+ * to v60, is why the call was held (an open set of words). The format's, with its scope open.
  */
 export type Approval = Omit<V0.Approval, 'scope'> & { readonly scope: ApprovalScope };
 

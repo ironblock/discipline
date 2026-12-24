@@ -25,7 +25,6 @@ api_retry_after_max_seconds = 60
 
 isolation = "none"
 approval = "none"
-approval_policy = "approvals are off: every command runs without a gate decision or a prompt"
 
 [limits]
 max_steps = 4

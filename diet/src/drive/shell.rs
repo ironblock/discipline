@@ -4,7 +4,7 @@
 //!
 //! Each runs as the model's own `bash` call does: under the session's
 //! confinement, with its environment, its output cap and its default
-//! timeout. Nothing asks to approve it, since the operator typed it.
+//! timeout. Nothing asks before it, since the operator typed it.
 //!
 //! **The model is told of it with the operator's next message** ([`note`]),
 //! and of nothing before that. One that still runs then is told of with the

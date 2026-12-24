@@ -154,7 +154,7 @@ The list of sessions gets the facts of each session from the shell, which has `d
 
 When the session begins to wait on the operator, the page asks the shell to tell them (`src/drive/notices.ts`), and the shell sends a system notification only while its window is not focused. The command, `notify`, is granted to the `main` window alone, and none of the notification plugin's own commands is. A click on a notification brings the window forward. The moments are those the page already shows:
 
-- a command waiting on approval: *a command waits on you*, with the command's first line;
+- a call that waits for a yes: *a command waits for you*, *a change to a file waits for you* or *a tool of NAME waits for you*, with the command's first line, the file or the tool;
 - a meditation held for the operator (#150's gate): *the meditation is held*;
 - the model's phase proposal (#651): *the model proposes a phase move*, with its from and to.
 

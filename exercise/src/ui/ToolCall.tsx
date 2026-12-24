@@ -33,10 +33,10 @@ const PEEK = 3;
  * And what became of it, as the log's `tool_call` says (v3, #297): a call
  * the drive refused says so and why, and printed nothing; one that failed
  * under its policy says that, never a plain failure; what confined it, where
- * the log says. A call the gate held for the operator (#389) waits on them,
- * answered in the dock under the composer; one that ran under a decision says
- * which, why it prompted and how long the operator took (log v4's `approval`,
- * #388), all from its line, so a replay draws it as the session did.
+ * the log says. A call that waits for the operator's yes (#389) is answered in
+ * the dock under the composer; one that ran under a decision says which, and how
+ * long the operator took (log v4's `approval`, #388), all from its line, so a
+ * replay draws it as the session did.
  */
 export function ToolBlock({ node, caller, first = false }: { readonly node: Folded<ToolNode>; readonly caller?: Folded<AssistantNode> | undefined; readonly first?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -135,7 +135,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
     ),
     title: 'the tool of an MCP server; what it said is under the call',
   };
-  // What it ran under: the operator's decision and why the gate held it, or the pre-seeded set.
+  // What it ran under: the operator's decision, or that the session does not ask.
   const approval = node.approval && approvalOf(node.approval.scope);
   const approved = node.approval &&
     approval && {
@@ -221,7 +221,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         </>
       }
     >
-      {node.cwd !== undefined || prompt ? <div className="ex-tool__cwd">in {node.cwd ?? prompt?.cwd}</div> : null}
+      {node.cwd !== undefined ? <div className="ex-tool__cwd">in {node.cwd}</div> : null}
       {node.approval?.why !== undefined ? <div className="ex-tool__held" title={`held: ${node.approval.why}`}>held: {heldOf(node.approval.why).label}</div> : null}
       {edit ? (
         <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(undone ? { notApplied: true } : {})} />

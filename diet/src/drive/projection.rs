@@ -3225,7 +3225,8 @@ impl<'a> Walk<'a> {
     /// call with no result answered as one a cancel reached before it ran. It
     /// joins once a call of it had run, by its line; or, in a session that
     /// asked nobody before a call, once an answer had called for one, since
-    /// that call was run at once.
+    /// that call was run at once. So was each one after the operator had said
+    /// yes to everything.
     fn last_turn(&mut self, lines: &[log::Line]) -> (Option<u32>, bool) {
         let Some(turn) = self.asks.keys().next_back().copied() else {
             return (None, false);
@@ -3244,8 +3245,17 @@ impl<'a> Walk<'a> {
                 // The conversation went back to before the turn.
                 Line::TangentClose { .. } => unanswered = false,
                 Line::ToolCall {
-                    turn: of, request, ..
-                } => ran |= of == turn && !self.capped.contains(&request),
+                    turn: of,
+                    request,
+                    ref approval,
+                    ..
+                } => {
+                    ran |= of == turn && !self.capped.contains(&request);
+                    // An older one says why, and was for one kind of command.
+                    ran_at_once |= approval.as_ref().is_some_and(|given| {
+                        given.scope == log::ApprovalScope::Session && given.why.is_none()
+                    });
+                }
                 Line::SessionStart { approvals_off, .. } => {
                     ran_at_once = approvals_off == Some(true);
                 }

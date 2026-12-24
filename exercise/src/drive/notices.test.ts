@@ -5,17 +5,23 @@ import type { Waits } from './notices.ts';
 import type { Prompt } from './transport.ts';
 
 /** The moments the session waits on the operator (#1049), each told once, when it begins. */
-const PROMPT: Prompt = { request: 3, id: 'call-1', command: 'ls | wc -l', cwd: '~/wt', reason: 'dynamic', segments: [] };
+const asks = (name: string, args: object, more: Partial<Prompt> = {}): Prompt => ({ request: 3, id: 'call-1', name, arguments: JSON.stringify(args), ...more });
+const PROMPT = asks('bash', { command: 'ls | wc -l' }, { cwd: '~/wt' });
 const NONE: Waits = {};
 
 describe('notices: a moment that waits on the operator is told once, as it begins', () => {
-  it('tells a command that waits on approval, by its command', () => {
-    expect(notices(NONE, { waiting: PROMPT })).toEqual([{ title: 'a command waits on you', body: 'ls | wc -l' }]);
+  it('tells a call that waits for a yes, by the command, the file or the tool', () => {
+    const told = (waiting: Prompt) => notices(NONE, { waiting });
+    expect(told(PROMPT)).toEqual([{ title: 'a command waits for you', body: 'ls | wc -l' }]);
+    expect(told(asks('edit', { file_path: 'a.ts', old_string: 'x', new_string: 'y' }))).toEqual([{ title: 'a change to a file waits for you', body: 'a.ts' }]);
+    expect(told(asks('write', { path: 'a.ts', content: 'x' }, { replaces: {} }))).toEqual([{ title: 'a change to a file waits for you', body: 'a.ts' }]);
+    expect(told(asks('write', { path: 'b.ts', content: 'x' }))).toEqual([{ title: 'a new file waits for you', body: 'b.ts' }]);
+    expect(told(asks('mcp__tickets__create', { text: 'x' }, { server: 'tickets', title: 'Create a ticket' }))).toEqual([{ title: 'a tool of tickets waits for you', body: 'Create a ticket' }]);
   });
 
   it('tells the same wait no second time, and the next one again', () => {
     expect(notices({ waiting: PROMPT }, { waiting: PROMPT })).toEqual([]);
-    expect(notices({ waiting: PROMPT }, { waiting: { ...PROMPT, id: 'call-2', command: 'pwd' } })).toEqual([{ title: 'a command waits on you', body: 'pwd' }]);
+    expect(notices({ waiting: PROMPT }, { waiting: { ...asks('bash', { command: 'pwd' }), id: 'call-2' } })).toEqual([{ title: 'a command waits for you', body: 'pwd' }]);
     expect(notices({ waiting: PROMPT }, NONE)).toEqual([]);
   });
 
@@ -30,7 +36,7 @@ describe('notices: a moment that waits on the operator is told once, as it begin
 
   it('cuts a long command to one line the notification can show', () => {
     const long = `${'x'.repeat(200)}\nsecond line`;
-    const [told] = notices(NONE, { waiting: { ...PROMPT, command: long } });
+    const [told] = notices(NONE, { waiting: asks('bash', { command: long }) });
     expect(told?.body).toBe(`${'x'.repeat(119)}…`);
   });
 });

@@ -288,8 +288,8 @@
   pointer-events: auto;
 }
 
-/* A command waiting on the operator (#389) docks over the composer, in a row of its own. */
-.ex-session__composer > .ex-approval {
+/* A question waiting on the operator (#389) docks over the composer, in a row of its own. */
+.ex-session__composer > .ex-question {
   grid-row: 1;
 }
 

@@ -1671,13 +1671,7 @@ fn a_turn_that_had_run_nothing_comes_back_unsent() {
         ]),
         looping(),
         None,
-        Some(tools(
-            Confinement::Unconfined,
-            &tree,
-            &["true"],
-            None,
-            Decider::Operator,
-        )),
+        Some(asking(&tree)),
         None,
         Some(interviewing(&[])),
     );

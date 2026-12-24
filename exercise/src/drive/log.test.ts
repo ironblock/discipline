@@ -247,6 +247,7 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(levers('a-v7-imperative-delivery-after-an-ask.jsonl')).toEqual({ approvals: 'gate', forkDelivery: 'imperative' });
     expect(levers('a-v7-session-sending-thinking-off.jsonl')).toEqual({ approvals: 'gate', reasoning: 'thinking off' });
     expect(levers('a-v7-session-sending-a-reasoning-effort.jsonl')).toEqual({ approvals: 'gate', reasoning: 'effort medium' });
+    expect(levers('what-the-operator-said-yes-to.jsonl')).toMatchObject({ approvals: 'ask' });
     // Before v7 the log has no approval lever to declare: undeclared, not assumed.
     expect(levers('an-answered-turn.jsonl')).toEqual({});
   });

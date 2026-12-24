@@ -112,6 +112,13 @@ export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'
 /** How long a text may be that a call was given, to stand in its line. */
 const SHORT = 200;
 
+/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
+export function givenOf({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
+  const names = Object.keys(args);
+  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
+  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
+}
+
 /** The first short text that a call to a server's tool was given, which most often names what it is about. */
 const aboutOf = ({ args }: Pick<ToolNode, 'args'>): string | undefined =>
   Object.values(args).find((value): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= SHORT && !value.includes('\n'));
@@ -130,7 +137,7 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
   const known = said !== undefined;
   const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
   const what = said ?? (node.served ? (aboutOf(node) ?? '') : node.tool);
-  if (asks) return { did: 'Wants to run', what, failed: false };
+  if (asks) return { did: `Wants to ${verb}`, what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
     const ruled = node.ruled === undefined ? {} : { ended: node.ruled.choice === 'stay' ? 'you said not yet' : 'you said yes' };
