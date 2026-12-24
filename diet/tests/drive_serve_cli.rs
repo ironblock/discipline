@@ -1636,6 +1636,58 @@ fn names_in(dir: &Dir) -> Vec<String> {
         .collect()
 }
 
+/// On a Mac, `git` asks Xcode where it is, which takes seconds. A session's commands
+/// have the answers that are kept from before, from the first one on.
+#[test]
+fn a_sessions_commands_have_what_xcode_has_answered_before() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    let stub = Stub::serving_with_props(
+        vec![
+            a_call("cat \"$TMPDIR/xcrun_db\""),
+            Act::Raw(ANSWERED.to_vec()),
+        ],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n\
+               env_passthrough = [\"XDG_STATE_HOME\", \"DEVELOPER_DIR\"]\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (Dir::new("xcode"), file_holding("auth", "author:s3cret\n"));
+    let state = Dir::new("xcode-state");
+    std::fs::create_dir(state.0.join("discipline")).expect("a folder");
+    let kept = state.0.join("discipline/xcrun_db");
+    std::fs::write(kept, "what Xcode has answered").expect("a file");
+    let named = [&regimen, &auth].map(|file| file.0.to_string_lossy().into_owned());
+    let served = start_with(
+        &stub.url(),
+        &[
+            "--regimen",
+            &named[0],
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &named[1],
+        ],
+        // No Xcode is there, so nothing new is asked.
+        &[
+            ("XDG_STATE_HOME", &state.path()),
+            ("DEVELOPER_DIR", &tree.path()),
+        ],
+    );
+    let _ = post_authed(
+        &served.listening,
+        "/commands",
+        r#"{"kind":"ask","text":"go"}"#,
+    );
+    let read = events_authed(&served.listening, |read| {
+        read.contains(r#""reason":"final""#)
+    });
+    assert!(read.contains("what Xcode has answered"), "{read}");
+}
+
 /// A serve leaves nothing in the temporary folder: one that refuses its start,
 /// and one whose session has ended.
 #[test]

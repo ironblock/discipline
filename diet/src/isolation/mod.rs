@@ -130,6 +130,7 @@ pub mod bwrap;
 pub mod declared;
 pub mod policy;
 pub mod seatbelt;
+pub mod xcode;
 
 use std::error::Error;
 use std::ffi::OsStr;
