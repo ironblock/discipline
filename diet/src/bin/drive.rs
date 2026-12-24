@@ -4754,7 +4754,9 @@ fn mcp_tools_usage() -> String {
          \"tools_tokens\": 412, \"tools_sha256\": ...}]}, `tools_tokens` being about how many\n\
          tokens the tools add to every request. A server that did not start has `failed`\n\
          in their place, which says why, and `said`, the last lines that it wrote to its\n\
-         standard error. `late` names those that had not answered when their time was over.\n\
+         standard error. `unfilled` lists where the block of a server still has a\n\
+         placeholder such as ${TOKEN}: `env.NAME`, `args`, `command` or `cwd`.\n\
+         `late` names those that had not answered when their time was over.\n\
          A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
          context window of the model in tokens, the line has `room`: about how many tokens\n\
          of tools it has room for beside the rest of a request. When the tools take more,\n\
@@ -4816,7 +4818,17 @@ fn mcp_tools(args: &[String]) -> ExitCode {
     let listed = servers.logged();
     let listed = listed
         .iter()
-        .map(diet::formats::log::mcp_server_value)
+        .zip(&named)
+        .map(|(server, named)| {
+            let mut listed = diet::formats::log::mcp_server_value(server);
+            let unfilled: Vec<Value> = named.unfilled().into_iter().map(Value::String).collect();
+            if let Value::Object(listed) = &mut listed
+                && !unfilled.is_empty()
+            {
+                listed.insert("unfilled".to_owned(), Value::Array(unfilled));
+            }
+            listed
+        })
         .collect();
     let mut line = BTreeMap::from([
         ("ok".to_owned(), Value::Boolean(true)),

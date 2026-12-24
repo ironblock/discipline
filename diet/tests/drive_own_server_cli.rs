@@ -3708,6 +3708,7 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
             "missing": {"command": "no-such-mcp-server"},
             "notes": mcp_stand_in(&[], &json!({})),
             "off": {"command": "no-such-mcp-server", "disabled": true},
+            "remote": {"type": "http", "url": "https://a.test/a-key-of-theirs"},
         }),
     );
     let (log, record) = kept_in(&desk, "1");
@@ -3719,7 +3720,13 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
     let lines = session.ask("read the notes", &log);
     let servers = lines[0]["mcp_servers"].as_array().expect("the servers");
     let names: Vec<&Value> = servers.iter().map(|server| &server["name"]).collect();
-    assert_eq!(names, ["bare", "broken", "missing", "notes"]);
+    assert_eq!(names, ["bare", "broken", "missing", "notes", "remote"]);
+    let remote = servers[4]["failed"].as_str().expect("why");
+    assert!(
+        remote.starts_with("It is reached over the network, "),
+        "{remote}"
+    );
+    assert!(!lines[0].to_string().contains("a-key-of-theirs"));
     assert_eq!(
         servers[1]["failed"],
         "It stopped before it listed its tools."
@@ -3728,7 +3735,7 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
     assert!(said.starts_with("It cannot start with broken "), "{said}");
     assert_eq!(
         servers[2]["failed"],
-        "Its program was not found on the PATH."
+        "The program `no-such-mcp-server` was not found on the PATH."
     );
     assert_eq!(servers[2].get("said"), None);
 
@@ -4264,17 +4271,15 @@ fn a_drive_server_refuses_a_block_of_mcp_servers_that_it_cannot_start() {
         assert!(!why.contains(key), "{why}");
         (code, why)
     };
-    let remote = json!({"notes": {"url": format!("https://a.test/{key}")}});
-    let block = mcp_block(&desk, &remote);
+    let block = desk.kept.at("mcp.json");
+    let broken = format!("{{\"notes\": {{\"command\": \"{key}\",}}}}");
+    std::fs::write(&block, broken).expect("a block");
     let (code, why) = refusing(&block);
     assert_eq!(code, Some(1), "{why}");
-    assert!(
-        why.starts_with(&format!(
-            "The MCP servers in {block} cannot be started. The server `notes` is reached over \
-             the network."
-        )),
-        "{why}"
-    );
+    let says = "This is not valid JSON. Take out the comma before the marked place (line 1, \
+                column 44).";
+    let whole = format!("The MCP servers in {block} cannot be started. {says}");
+    assert_eq!(why, whole);
     let (code, why) = refusing(&desk.kept.at("none.json"));
     assert_eq!(code, Some(1), "{why}");
     assert!(why.contains("cannot be read"), "{why}");
@@ -4361,13 +4366,23 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     }
     let left = std::fs::read_dir(&temporary).expect("the folder").count();
     assert_eq!(left, 0, "{temporary}");
+    // One whose block still has a placeholder is started all the same, and the
+    // line says where.
+    let token = json!({"TOKEN": "${input:token}"});
+    let two = json!({"notes": mcp_stand_in(&["notes", "${DAY}"], &token),
+        "others": mcp_stand_in(&[], &json!({}))});
+    let (_, line) = tried("/dev/stdin", &two.to_string());
+    assert_eq!(line["servers"][0]["unfilled"], json!(["env.TOKEN", "args"]));
+    assert_eq!(line["servers"][1].get("unfilled"), None, "{line}");
+    assert!(line["servers"][0]["tools"].is_array(), "{line}");
     // The desktop app writes what is in no file yet to its stdin.
     let text = std::fs::read_to_string(&block).expect("the block");
     let (_, piped) = tried("/dev/stdin", &text);
     assert_eq!(piped["servers"][1], servers[1]);
 
     let (code, line) = tried("/dev/stdin", "{\"notes\": {\"command\": \"x\",}}");
-    let why = "The text is no JSON. It breaks at line 1, column 27: nothing stands after a comma.";
+    let why = "This is not valid JSON. Take out the comma before the marked place (line 1, \
+               column 27).";
     assert_eq!(code, Some(1), "{line}");
     assert_eq!(line, json!({"ok": false, "error": why, "at": 26}));
     let (code, line) = tried(&desk.kept.at("none.json"), "");
