@@ -1595,7 +1595,7 @@ fn serve(args: &[String]) -> ExitCode {
         session.stop_after(calls);
     }
     // What a `serve` that was killed could not remove.
-    std::thread::spawn(|| diet::isolation::remove_left_spills(&std::env::temp_dir()));
+    std::thread::spawn(|| diet::isolation::remove_left_behind(&std::env::temp_dir()));
     // Every session keeps its refills' carries beside its log (#948), and the
     // files that a turn is about to change (#1180).
     if let Some(dir) = &attaching.recording {
@@ -1769,11 +1769,10 @@ fn keep_log(
     render: diet::drive::serve::Render,
     file: std::fs::File,
 ) {
-    let confinement = session.confinement();
+    let end = session.ending();
     diet::drive::serve::write_through(session, render, file, move |why| {
-        if let Some(confinement) = &confinement {
-            confinement.end_session();
-        }
+        end();
+        diet::isolation::remove_own();
         let _ = fail(EXIT_OUTPUT, &format!("the log could not be written: {why}"));
         std::process::exit(i32::from(EXIT_OUTPUT));
     });
@@ -4885,7 +4884,7 @@ fn main() -> ExitCode {
     if std::env::var_os(isolation::SCRUBBED).is_none() {
         return scrubbed(&args);
     }
-    if let Some(done) = subcommand(&args) {
+    if let Some(done) = subcommand(&args).inspect(|_| isolation::remove_own()) {
         return done;
     }
     if args

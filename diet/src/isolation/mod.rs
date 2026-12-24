@@ -1208,24 +1208,43 @@ impl Drop for Spill {
     }
 }
 
-/// How the name of a spill file begins. The id of its process follows.
+/// How the name of a spill file begins.
 const SPILL_NAMED: &str = "diet-output-";
 
-/// Remove the spill files in `dir` whose process runs no more: one that was
-/// killed could not remove its own.
-pub fn remove_left_spills(dir: &Path) {
-    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = file.file_name();
-        let process = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(SPILL_NAMED)?.split('-').next())
-            .filter(|id| id.parse::<u32>().is_ok());
-        let runs = |id: &str| {
-            let asked = seatbelt::kill().args(["-0", "--", id]).output();
-            asked.is_ok_and(|asked| asked.status.success())
-        };
-        if process.is_some_and(|id| !runs(id)) {
-            let _ = std::fs::remove_file(file.path());
+/// Remove from `dir` what a process kept there that runs no more: its spill
+/// files, the folder of its session's commands ([`Policy::session_tmpdir`]), and
+/// that of its background commands' files. One that was killed could not do that
+/// itself. A folder that a background command may still write into stays.
+pub fn remove_left_behind(dir: &Path) {
+    use crate::drive::background::{DIR_NAMED, runs_in};
+    let named = [SPILL_NAMED, policy::TMPDIR_NAMED, DIR_NAMED];
+    remove_kept(dir, &named, |process, path| {
+        let asked = seatbelt::kill().args(["-0", "--", process]).output();
+        let runs = asked.is_ok_and(|asked| asked.status.success());
+        !runs && !runs_in(path)
+    });
+}
+
+/// Remove this process's spill files and the folder of its session's commands
+/// from the system's temporary folder. It is for the end of the process, also of
+/// one that refused its start. The folder of its background commands' files goes
+/// with the session ([`crate::drive::session::Session::ending`]).
+pub fn remove_own() {
+    let own = std::process::id().to_string();
+    let named = [SPILL_NAMED, policy::TMPDIR_NAMED];
+    remove_kept(&std::env::temp_dir(), &named, |process, _| process == own);
+}
+
+/// Remove from `dir` each thing that `goes`, by the id of the process that kept it
+/// and its path. Its name begins with one of `named`, and the id follows.
+fn remove_kept(dir: &Path, named: &[&str], goes: impl Fn(&str, &Path) -> bool) {
+    for kept in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (name, path) = (kept.file_name(), kept.path());
+        let after = |named: &&str| name.to_str()?.strip_prefix(*named)?.split('-').next();
+        let process = named.iter().find_map(after);
+        let process = process.filter(|id| id.parse::<u32>().is_ok());
+        if process.is_some_and(|process| goes(process, &path)) {
+            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir_all(&path));
         }
     }
 }
@@ -5762,34 +5781,56 @@ for _ in range(20000):
         }
     }
 
-    /// A process that was killed leaves its spill files. The next start removes
-    /// them, and none of a process that runs.
+    /// A process that was killed leaves what it kept in the temporary folder. The
+    /// next start removes that, and nothing of a process that runs, nothing that
+    /// a command still writes into, and nothing under another name.
     #[test]
-    fn the_spills_of_a_process_that_runs_no_more_are_removed() {
-        let ground = Ground::make("left-spills");
+    fn what_a_process_that_runs_no_more_kept_is_removed() {
+        let ground = Ground::make("left-behind");
         let mut gone = process::Command::new("/usr/bin/true")
             .spawn()
             .expect("it runs");
         gone.wait().expect("it ended");
-        let left = format!("diet-output-{}-0", gone.id());
-        let ours = format!("diet-output-{}-0", process::id());
-        for name in [&left, &ours, "diet-output-mine", "diet-outputs-1-0"] {
-            std::fs::write(ground.tree.join(name), "").expect("a file");
-        }
-        super::remove_left_spills(&ground.tree);
-        let mut names: Vec<String> = std::fs::read_dir(&ground.tree)
-            .expect("a folder")
-            .map(|file| file.expect("a file").file_name().into_string())
-            .collect::<Result<_, _>>()
-            .expect("text");
-        names.sort();
-        let mut kept = [
-            "diet-output-mine".to_owned(),
-            ours,
-            "diet-outputs-1-0".to_owned(),
+        let mut job =
+            seatbelt::spawn_leading_a_group(process::Command::new("/bin/sleep").arg("60"))
+                .expect("it runs");
+        let (gone, ours) = (gone.id(), process::id());
+        let status = |pid: u32| Some(format!(r#"{{"id":"bg_1","status":"running","pid":{pid}}}"#));
+        let kept = [
+            (format!("diet-output-{ours}-0"), None),
+            (format!("diet-commands-{ours}-1"), None),
+            (format!("diet-background-{gone}-2"), status(job.id())),
+            // As they were named before.
+            (format!("diet-session-{gone}-1"), None),
+            (format!("diet-background-1798056362075-{gone}"), None),
+            ("diet-output-mine".to_owned(), None),
         ];
-        kept.sort();
-        assert_eq!(names, kept);
+        let goes = [
+            (format!("diet-output-{gone}-0"), None),
+            (format!("diet-commands-{gone}-1"), None),
+            (format!("diet-background-{gone}-1"), status(gone)),
+        ];
+        for (name, status) in kept.iter().chain(&goes) {
+            let at = ground.tree.join(name);
+            if name.starts_with("diet-output") {
+                fs::write(&at, "printed").expect("a file");
+                continue;
+            }
+            fs::create_dir(&at).expect("a folder");
+            fs::write(at.join("shell-bg_1.output"), "printed").expect("a file");
+            if let Some(status) = status {
+                fs::write(at.join("shell-bg_1.status"), status).expect("a file");
+            }
+        }
+        super::remove_left_behind(&ground.tree);
+        for (name, _) in &kept {
+            assert!(ground.tree.join(name).exists(), "{name}");
+        }
+        for (name, _) in &goes {
+            assert!(!ground.tree.join(name).exists(), "{name}");
+        }
+        job.kill().expect("ended");
+        job.wait().expect("waited for");
     }
 
     /// PROBE: what a command that prints much leaves in memory at its timeout.

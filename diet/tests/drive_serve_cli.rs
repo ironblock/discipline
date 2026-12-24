@@ -1572,13 +1572,14 @@ fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
     let counts = |file: &str| {
         format!("trap '' TERM; for n in $(seq 1200); do echo $n > {file}; sleep 0.1; done")
     };
-    let left = format!("({}) > /dev/null 2>&1 &", counts("left"));
+    // The second call leaves one running, prints so much that its output has a
+    // file, and goes on.
+    let left = format!(
+        "({}) > /dev/null 2>&1 & seq 500000; echo yes > printed; sleep 60",
+        counts("left")
+    );
     let stub = Stub::serving_with_props(
-        vec![
-            a_background_call(&counts("background")),
-            a_call(&left),
-            Act::Raw(ANSWERED.to_vec()),
-        ],
+        vec![a_background_call(&counts("background")), a_call(&left)],
         &diet::drive::canned::build_info(),
     )
     .expect("loopback");
@@ -1588,10 +1589,13 @@ fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
         Dir::new("unwritten"),
         file_holding("auth", "author:s3cret\n"),
     );
-    let log_file = file_holding("log", "");
+    let (log_file, temporary) = (file_holding("log", ""), Dir::new("unwritten-temporary"));
     let named = [&regimen, &auth, &log_file].map(|file| file.0.to_string_lossy().into_owned());
     let (mut child, address, _head) = start_through_sh(
-        "ulimit -f 64; trap '' XFSZ",
+        &format!(
+            "ulimit -f 64; trap '' XFSZ; export TMPDIR='{}'",
+            temporary.path()
+        ),
         &stub.url(),
         &[
             "--regimen",
@@ -1607,7 +1611,10 @@ fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
     let _ = post_authed(&address, "/commands", r#"{"kind":"ask","text":"go"}"#);
     let count = |file: &str| std::fs::read_to_string(tree.0.join(file)).unwrap_or_default();
     let give_up = Instant::now() + PATIENCE;
-    while count("background").is_empty() || count("left").is_empty() {
+    while ["background", "left", "printed"]
+        .iter()
+        .any(|file| count(file).is_empty())
+    {
         assert!(Instant::now() < give_up, "the commands do not run");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1619,6 +1626,62 @@ fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
     let counted = ["background", "left"].map(count);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(["background", "left"].map(count), counted, "they run on");
+    assert_eq!(names_in(&temporary), [""; 0], "it left something");
+}
+
+/// What is in the folder `dir`.
+fn names_in(dir: &Dir) -> Vec<String> {
+    let held = std::fs::read_dir(&dir.0).expect("the folder");
+    held.map(|held| held.expect("a file").file_name().to_string_lossy().into())
+        .collect()
+}
+
+/// A serve leaves nothing in the temporary folder: one that refuses its start,
+/// and one whose session has ended.
+#[test]
+fn a_drive_server_leaves_nothing_in_the_temporary_folder() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = std::net::TcpListener::local_addr(&taken).expect("its address");
+    let port = port.port().to_string();
+    let stub = Stub::serving_with_props(
+        vec![
+            a_background_call("echo printed; sleep 60"),
+            Act::Raw(ANSWERED.to_vec()),
+        ],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (Dir::new("leaves"), file_holding("auth", "author:s3cret\n"));
+    let named = [&regimen, &auth].map(|file| file.0.to_string_lossy().into_owned());
+    let (tree_path, temporary) = (tree.path(), Dir::new("leaves-temporary"));
+    let args = [
+        "--regimen",
+        &named[0],
+        "--worktree",
+        &tree_path,
+        "--auth-file",
+        &named[1],
+    ];
+    let temporary_path = temporary.path();
+    let env = [("TMPDIR", temporary_path.as_str())];
+    let refused = [&args[..], &["--port", &port]].concat();
+    let (code, said) = run_briefly_as_with("m", &stub.url(), &refused, &env);
+    assert!(said.contains("cannot listen on"), "{code:?}: {said}");
+    assert_eq!(names_in(&temporary), [""; 0], "it refused its start");
+    let mut served = start_with(&stub.url(), &args, &env);
+    let address = served.listening.clone();
+    let _ = post_authed(&address, "/commands", r#"{"kind":"ask","text":"go"}"#);
+    events_authed(&address, |read| read.contains(r#""reason":"final""#));
+    assert_ne!(names_in(&temporary), [""; 0], "its commands have a folder");
+    let _ = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
+    assert_eq!(exit_of(&mut served.child), Some(0));
+    assert_eq!(names_in(&temporary), [""; 0], "its session has ended");
 }
 
 #[test]
