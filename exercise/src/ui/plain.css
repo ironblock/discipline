@@ -374,8 +374,8 @@ button.ex-line {
   line-height: 1.55;
 }
 
-/* Where there are no files, its word begins where every line does. And it stands in the room that an answer keeps for the
-   button that copies it, before that one. */
+/* Where there are no files, its word begins where every line does. Under an answer it stands in the room that is kept there
+   for the button that copies it, and after that one, whatever that one says. */
 .ex-came[data-alone] .ex-push {
   margin-left: -0.6rem;
 }
@@ -385,8 +385,11 @@ button.ex-line {
   margin-top: -1.4rem;
 }
 
-.ex-trunk__node:has(> .ex-came[data-alone]) .ex-answer__copy {
-  left: 3.25rem;
+.ex-answer + .ex-came[data-alone] .ex-push {
+  margin-left: 4.25rem;
+  /* As that one is, so that the two words stand on one line. */
+  padding-block: 0;
+  line-height: 1.5;
 }
 
 /* A turn that was taken back, where it stood: what the person had said stands out from the words around it. */
@@ -398,6 +401,11 @@ button.ex-line {
 
 .ex-undone > .ex-line > .ex-line__what {
   color: var(--ink);
+}
+
+.ex-undone > .ex-mark code {
+  font: 13px / 1.5 var(--face-mono);
+  overflow-wrap: anywhere;
 }
 
 .ex-paths > p {
@@ -424,7 +432,7 @@ button.ex-line {
 }
 
 .ex-under > pre,
-.ex-question > pre,
+.ex-question pre,
 pre.ex-under {
   margin: 0;
   max-height: 24rem;
@@ -645,9 +653,15 @@ p.ex-wrong {
 }
 
 /* A question: the one thing on the page that asks. */
-.ex-question {
+.ex-question,
+.ex-question__about {
   display: grid;
   gap: 0.55rem;
+}
+
+.ex-question {
+  /* A path or a name that is wider than the window breaks, and pushes no answer out of it. */
+  overflow-wrap: anywhere;
   margin-bottom: 0.6rem;
   padding: 0.8rem 1rem;
   border: 1px solid var(--warn);
@@ -655,7 +669,7 @@ p.ex-wrong {
   background: var(--page);
 }
 
-.ex-question > :is(h2, p) {
+.ex-question :is(h2, p) {
   margin: 0;
 }
 
@@ -663,7 +677,7 @@ p.ex-wrong {
   font: 600 15px / 1.4 var(--face-sans);
 }
 
-.ex-question > ul {
+.ex-question ul {
   display: grid;
   gap: 0.35rem;
   margin: 0;
@@ -769,6 +783,17 @@ p.ex-wrong {
 }
 
 .ex-box__says {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+/* While it says nothing, its row is not there. */
+.ex-box__field > .ex-box__says:empty {
+  position: absolute;
+}
+
+/* Between the button on the left and the ones on the right. */
+.ex-box__bar > :is(.ex-box__says, .ex-box__space) {
   flex: 1 1 0;
   min-width: 0;
 }

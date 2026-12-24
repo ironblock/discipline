@@ -42,7 +42,7 @@ export type Open<Known extends string> = Known | (string & {});
 
 // ------------------------------------------------------------------ v0's sets, from `diet`
 
-export type { GapEnd, HeadMessage, Role, State } from '../../../diet/formats/log/log.ts';
+export type { FileStays, GapEnd, HeadMessage, Role, State } from '../../../diet/formats/log/log.ts';
 
 /**
  * The most bytes of one of a command's two output streams that a file of the recording holds, and the most that the file
@@ -489,6 +489,20 @@ export type LineOf<K extends Kind> = Extract<LogLine, { readonly kind: K }>;
 export interface TakenBack {
   readonly undone: TurnUndone;
   readonly said: readonly (Ask | Steer)[];
+  /** The last thing that the model said in it, as far as it came. */
+  readonly answer: string;
+  /** Whether a command of the model's ran in it. */
+  readonly ran: boolean;
+}
+
+/** What the model said last on the trunk in TURN, the lines of one. */
+function answerIn(turn: readonly LogLine[]): string {
+  const last = turn.findLast((line) => line.kind === 'request' && line.lane === 'trunk')?.seq;
+  for (const line of turn) {
+    if (line.kind === 'response' && line.to_request === last) return line.text;
+    if ((line.kind === 'cancelled' || line.kind === 'request.failed') && line.request === last) return line.partial ?? '';
+  }
+  return '';
 }
 
 /**
@@ -498,18 +512,32 @@ export interface TakenBack {
  */
 export function heldAndTakenBack(lines: readonly LogLine[]): { readonly held: readonly LogLine[]; readonly takenBack: readonly TakenBack[] } {
   if (!lines.some((line) => line.kind === 'turn.undone')) return { held: lines, takenBack: [] };
-  let held: LogLine[] = [];
+  const held: LogLine[] = [];
   const takenBack: TakenBack[] = [];
   for (const line of lines) {
     if (line.kind === 'turn.undone') {
-      const goes = ({ seq }: LogLine) => seq >= line.from && line.stays?.includes(seq) !== true;
-      const turn = held.filter(goes);
+      // From the end back, since the turn is the last one: a log may be long, and many turns of it taken back.
+      let at = held.length;
+      while (at > 0 && held[at - 1]!.seq >= line.from) at -= 1;
+      const since = held.splice(at);
+      const stays = new Set(line.stays);
+      const turn = since.filter(({ seq }) => !stays.has(seq));
       const ask = turn.find((own): own is Ask => own.kind === 'ask');
-      // Said while a turn ran: in this one, or in the one before it, which may have ended first.
-      const joined = turn.flatMap((own) => (own.kind === 'steered' ? [own.steer] : []));
-      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...held.filter((own): own is Steer => own.kind === 'steer' && joined.includes(own.seq))] });
-      // What was said while the turn before ran, and began this one, goes with it.
-      held = held.filter((own) => !goes(own) && own.seq !== ask?.steer && !joined.includes(own.seq));
+      // Said while a turn ran: in this one, or in the one before it, which may have ended first. That goes with this turn too,
+      // and so does what was said while the turn before ran and began this one.
+      const joined = new Set(turn.flatMap((own) => (own.kind === 'steered' ? [own.steer] : [])));
+      const steers = since.filter((own): own is Steer => own.kind === 'steer' && joined.has(own.seq));
+      const before = new Set([...joined].filter((seq) => seq < line.from));
+      if (ask?.steer !== undefined) before.add(ask.steer);
+      for (let i = held.length - 1; i >= 0 && before.size > 0; i -= 1) {
+        const own = held[i]!;
+        if (!before.delete(own.seq)) continue;
+        held.splice(i, 1);
+        if (own.kind === 'steer' && joined.has(own.seq)) steers.unshift(own);
+      }
+      const ran = turn.some((own) => own.kind === 'tool_call' && own.name === 'bash' && own.outcome !== 'refused');
+      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...steers], answer: answerIn(turn), ran });
+      held.push(...since.filter(({ seq }) => stays.has(seq) && !joined.has(seq)));
     }
     held.push(line);
   }

@@ -78,6 +78,7 @@ use super::tool_loop::{
 };
 
 mod undoing;
+pub use undoing::{InTheWay, Wants};
 
 vocabulary! {
     /// What the session is doing.
@@ -278,6 +279,9 @@ vocabulary! {
         /// An undo of a turn before which the session's log does not say how the
         /// conversation stood (#1180).
         NotRebuilt => "not-rebuilt",
+        /// An undo that would take back files which the operator may have saved, or
+        /// that can take none back: it asks them first (#1180).
+        AsksFirst => "asks-first",
     }
 }
 
@@ -1317,6 +1321,9 @@ pub enum Event {
         from: u64,
         /// The lines since that hold on.
         stays: Vec<u64>,
+        /// The commands that the turn had left running in the background, and that
+        /// were stopped for it.
+        stopped: Vec<String>,
         /// What became of the files that it had changed.
         files: Box<log::UndoneFiles>,
     },
@@ -8447,11 +8454,13 @@ pub fn line_of(logged: &Logged) -> log::Line {
             turn,
             from,
             stays,
+            stopped,
             files,
         } => log::Event::TurnUndone {
             turn: *turn,
             from: *from,
             stays: stays.clone(),
+            stopped: stopped.clone(),
             files: files.clone(),
         },
         Event::WrapAccepted { call, from, entry } => log::Event::WrapAccepted {
@@ -8886,6 +8895,7 @@ fn refusal_of(refusal: Refusal) -> log::Refusal {
         Refusal::NoCommands => log::Refusal::NoCommands,
         Refusal::NothingToUndo => log::Refusal::NothingToUndo,
         Refusal::NotRebuilt => log::Refusal::NotRebuilt,
+        Refusal::AsksFirst => log::Refusal::AsksFirst,
     }
 }
 
@@ -24027,6 +24037,7 @@ pub(in crate::drive) mod tests {
             turn: 2,
             from: 40,
             stays: vec![95],
+            stopped: vec!["npm run dev".to_owned()],
             files: Box::default(),
         });
         let mut kinds = std::collections::BTreeSet::new();
@@ -24787,6 +24798,7 @@ pub(in crate::drive) mod tests {
             turn: 2,
             from: 40,
             stays: vec![95],
+            stopped: vec!["npm run dev".to_owned()],
             files: Box::default(),
         });
         lines
@@ -25337,7 +25349,7 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             tags(&Refusal::ALL.iter().map(|it| it.tag()).collect::<Vec<_>>()),
             "in-flight ended nothing-in-flight nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands nothing-to-undo not-rebuilt"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands nothing-to-undo not-rebuilt asks-first"
         );
         assert_eq!(
             tags(

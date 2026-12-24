@@ -30,6 +30,10 @@
 //! background is stopped. The model would not know of it, and it could write the
 //! files again. A program that a command left running by itself, as with `&`, is
 //! not: the session does not know of it.
+//!
+//! **What the operator has to know before** is asked first ([`InTheWay`]), by the
+//! session and not by the surface: only the session has seen the files as the turn
+//! left them, and it can be some seconds until it has.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -40,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::super::call_changes::Keys;
 use super::super::resume::{self, Before};
 use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn};
-use super::super::{attach, background, shell, tool_loop};
+use super::super::{attach, background, shell, standard, tool_loop};
 use super::{CommandKind, Event, Logged, Refusal, Rejected, Session, Shared, State, line_of};
 use crate::client::shape::{Message, RequestShape};
 use crate::client::stream::{Cancel, Streaming};
@@ -488,7 +492,44 @@ fn why(stays: Stays) -> log::FileStays {
         Stays::Unwritable => log::FileStays::Unwritable,
         Stays::Ignored => log::FileStays::Ignored,
         Stays::Outside => log::FileStays::Outside,
+        Stays::AsAsked => log::FileStays::AsAsked,
     }
+}
+
+/// Why no file goes back in a session that keeps no copies of them.
+const NO_COPIES: &str = "This session keeps no copies of the project's files.";
+
+/// What stands in the way of an undo, beside the tag of its refusal. The paths are
+/// as the lines of the log have them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTheWay {
+    /// Why the log does not say how the conversation stood, in one clause
+    /// ([`Refusal::NotRebuilt`]).
+    NotRebuilt(String),
+    /// These files would go back, and changed while a command of the turn ran. The
+    /// operator may have saved one of them then, so they are asked first
+    /// ([`Refusal::AsksFirst`]). How many more there are.
+    ByCommand(Vec<String>, Option<u64>),
+    /// No file of the turn's can go back, so the operator is asked whether they want
+    /// the conversation back alone ([`Refusal::AsksFirst`]).
+    NoFile {
+        /// Why, in a sentence, where that is one reason for all of them.
+        why: Option<String>,
+        /// The ones that are known, each with its own reason where there is none for
+        /// all; and how many more.
+        left: Vec<(String, Option<log::FileStays>)>,
+        more: Option<u64>,
+    },
+}
+
+/// What the operator wants of the files that changed while a command of the turn
+/// ran ([`InTheWay::ByCommand`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wants {
+    /// They go back like the others.
+    Back,
+    /// They stay as they are.
+    Leave,
 }
 
 /// The lines that hold on when a turn is taken back, of `since`: its `ask`, and
@@ -610,8 +651,8 @@ impl State {
     }
 
     /// Asks each call to stop that a turn after line `from` left running in the
-    /// background. Whether there is one that runs.
-    fn stop_programs(&mut self, from: u64) -> bool {
+    /// background: the commands of the ones that still run.
+    fn stop_programs(&mut self, from: u64) -> Vec<String> {
         let started: BTreeSet<&str> = self
             .log
             .iter()
@@ -622,10 +663,10 @@ impl State {
                 _ => None,
             })
             .collect();
-        let mut runs = false;
+        let mut runs = Vec::new();
         for job in self.jobs.values_mut() {
             if job.status == background::Status::Running && started.contains(job.id.as_str()) {
-                runs = true;
+                runs.push(self.shown_roots.text(&job.command));
                 if !std::mem::replace(&mut job.stopping, true) {
                     background::stop_group(job.pid);
                 }
@@ -634,22 +675,86 @@ impl State {
         runs
     }
 
-    /// Puts the files back that the turn of the `ask` line `from` changed.
-    fn files_back(&mut self, from: u64) -> log::UndoneFiles {
+    /// What the operator is asked before the turn of the `ask` line `from` is taken
+    /// back: nothing where all of the turn's files go back that can, and none but its
+    /// `edit`s and `write`s can have written them.
+    fn asks_first(&self, from: u64) -> Option<InTheWay> {
+        let wrote = self.could_change(from)?;
+        let shown = |path: &String| self.shown_roots.text(path);
+        let no_file = |why: String, named: Vec<&String>| InTheWay::NoFile {
+            why: Some(why),
+            more: more(named.len()),
+            left: (named.into_iter().take(NAMED))
+                .map(|path| (shown(path), None))
+                .collect(),
+        };
+        // The ones that the calls name are known also where there is no copy.
+        let all_stay = |why: String| Some(no_file(why, wrote.iter().collect()));
+        let Some(files) = &self.files else {
+            return all_stay(NO_COPIES.to_owned());
+        };
+        let turn = match &files.turns.iter().find(|(ask, _)| *ask == from)?.1 {
+            Ok(turn) => turn,
+            Err(why) => return all_stay(why.to_string()),
+        };
+        let copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let ahead = match copies.ahead(turn) {
+            Ok(ahead) => ahead,
+            Err(why) => {
+                let named: Vec<&String> = the_turns(turn).map(|change| &change.path).collect();
+                return (!named.is_empty()).then(|| no_file(why.to_string(), named));
+            }
+        };
+        if !ahead.by_command.is_empty() {
+            let named = ahead.by_command.iter().take(NAMED).map(shown);
+            return Some(InTheWay::ByCommand(
+                named.collect(),
+                more(ahead.by_command.len()),
+            ));
+        }
+        (!ahead.goes && !ahead.left.is_empty()).then(|| InTheWay::NoFile {
+            why: None,
+            more: more(ahead.left.len()),
+            left: (ahead.left.iter().take(NAMED))
+                .map(|(path, stays)| (shown(path), Some(why(*stays))))
+                .collect(),
+        })
+    }
+
+    /// The files that the `edit`s and `write`s since line `from` wrote, as the log says
+    /// it. None where no call since then can have changed a file: no command ran either.
+    fn could_change(&self, from: u64) -> Option<BTreeSet<String>> {
+        let (mut wrote, mut any) = (BTreeSet::new(), false);
+        for logged in self.log.iter().rev().take_while(|logged| logged.seq > from) {
+            let Event::ToolCalled(line) = &logged.event else {
+                continue;
+            };
+            let began = line.outcome != log::ToolOutcome::Refused;
+            if began && line.name == tool_loop::BASH {
+                any = true;
+            } else if began
+                && !line.failed
+                && [standard::EDIT, standard::WRITE].contains(&line.name.as_str())
+                && let Some(named) = standard::shown_file(&line.name, &line.arguments)
+            {
+                any = true;
+                let within = self.worktree.as_deref().map(|tree| held(tree, &named));
+                wrote.insert(within.unwrap_or(named));
+            }
+        }
+        any.then_some(wrote)
+    }
+
+    /// Puts the files back that the turn of the `ask` line `from` changed, but for
+    /// the ones that the operator wants to `leave`.
+    fn files_back(&mut self, from: u64, leave: bool) -> log::UndoneFiles {
+        let changed = self.could_change(from).is_some();
         let all_stay = |why: String| log::UndoneFiles {
-            all_stay: Some(why),
+            all_stay: changed.then_some(why),
             ..log::UndoneFiles::default()
         };
         let Some(files) = &mut self.files else {
-            let ran =
-                self.log.iter().rev().any(|logged| {
-                    logged.seq > from && matches!(logged.event, Event::ToolCalled(_))
-                });
-            return if ran {
-                all_stay("This session keeps no copies of the project's files.".to_owned())
-            } else {
-                log::UndoneFiles::default()
-            };
+            return all_stay(NO_COPIES.to_owned());
         };
         let Some(at) = files.turns.iter().position(|(ask, _)| *ask == from) else {
             return log::UndoneFiles::default();
@@ -660,7 +765,7 @@ impl State {
         };
         let into = files.beside.join(format!("undone-{}-{from}", files.opened));
         let mut copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        let back = match copies.undo(&did, &into) {
+        let back = match copies.undo(&did, leave, &into) {
             Ok(back) => back,
             Err(why) => return all_stay(why.to_string()),
         };
@@ -872,22 +977,33 @@ impl<S: Streaming + 'static> Session<S> {
     /// file that somebody has changed since stays as it is, and so does what the
     /// operator did with their own hand, the model and the level of effort.
     ///
+    /// Where a file would go back that the operator may have saved while a command
+    /// ran, or where no file can, they are asked first: the undo is refused with what
+    /// stands in its way. It goes through once it says what they want of the files
+    /// (`wants`).
+    ///
     /// # Errors
     ///
     /// Refused, and logged unless the session has ended: [`Refusal::Ended`];
     /// [`Refusal::InFlight`] as [`Self::change_model`]'s;
     /// [`Refusal::NothingToUndo`]; [`Refusal::Stale`] where `turn` is not the last;
     /// [`Refusal::TangentOpen`] where the open tangent has no turn; and
-    /// [`Refusal::NotRebuilt`], with why in one clause. Nothing has changed then,
-    /// but that those calls are stopped.
-    pub fn undo(&self, turn: u32) -> Result<u64, (Rejected, Option<String>)> {
+    /// [`Refusal::AsksFirst`] and [`Refusal::NotRebuilt`], with what stands in the
+    /// way. Nothing has changed then, but that those calls are stopped where it is
+    /// the last of these.
+    pub fn undo(
+        &self,
+        turn: u32,
+        wants: Option<Wants>,
+    ) -> Result<u64, (Rejected, Option<InTheWay>)> {
         let between = || {
             let state = self.between_turns(CommandKind::Undo);
             state.map_err(|refused| (refused, None))
         };
         let refused = |state, because| Err((self.refused(state, CommandKind::Undo, because), None));
-        let until = Instant::now() + STOPS_WITHIN;
         let mut state = between()?;
+        // The calls that it stops, and until when it waits for them.
+        let mut stops: Option<(Vec<String>, Instant)> = None;
         let from = loop {
             let Some((from, last)) = state.last_turn() else {
                 return refused(state, Refusal::NothingToUndo);
@@ -898,9 +1014,20 @@ impl<S: Streaming + 'static> Session<S> {
             if state.tangent_since(from) {
                 return refused(state, Refusal::TangentOpen);
             }
-            let runs = state.stop_programs(from) && Instant::now() < until;
-            if !runs && state.files.as_ref().is_none_or(Files::rests) {
-                break from;
+            if state.files.as_ref().is_none_or(Files::rests) {
+                if stops.is_none()
+                    && wants.is_none()
+                    && let Some(asks) = state.asks_first(from)
+                {
+                    let refused = self.refused(state, CommandKind::Undo, Refusal::AsksFirst);
+                    return Err((refused, Some(asks)));
+                }
+                let run = state.stop_programs(from);
+                let until = Instant::now() + STOPS_WITHIN;
+                let (_, until) = stops.get_or_insert_with(|| (run.clone(), until));
+                if run.is_empty() || Instant::now() >= *until {
+                    break from;
+                }
             }
             // Whatever began meanwhile goes first.
             drop(
@@ -921,15 +1048,16 @@ impl<S: Streaming + 'static> Session<S> {
             Ok(before) => before,
             Err(why) => {
                 let refused = self.refused(state, CommandKind::Undo, Refusal::NotRebuilt);
-                return Err((refused, Some(why)));
+                return Err((refused, Some(InTheWay::NotRebuilt(why))));
             }
         };
-        let files = Box::new(state.files_back(from));
+        let files = Box::new(state.files_back(from, wants == Some(Wants::Leave)));
         let then = state.go_back(from, &stays, before);
         let undone = state.push(Event::TurnUndone {
             turn,
             from,
             stays,
+            stopped: stops.map(|(stopped, _)| stopped).unwrap_or_default(),
             files,
         });
         if let Some(then) = then {

@@ -6376,7 +6376,11 @@ fn an_undo_restores_the_files_and_the_trunk_of_the_turn_before() {
                 Some("new\n")
             );
             std::fs::write(tree.0.join("c"), "one\nthree\nmine\n").expect("a file");
-            let undo = serde_json::json!({"kind": "undo", "turn": 2});
+            // A command changed these two, so the person is asked first.
+            let asks = serde_json::json!({"kind": "undo", "turn": 2});
+            let asked = serde_json::json!({"refused": "asks-first", "by_command": ["a", "made"]});
+            assert_eq!(sat.does(&asks), (409, asked));
+            let undo = serde_json::json!({"kind": "undo", "turn": 2, "files": "back"});
             let (code, said) = sat.does(&undo);
             assert_eq!(code, 200, "{said}");
             assert_eq!(sat.does(&undo).0, 409, "it is not the last turn now");

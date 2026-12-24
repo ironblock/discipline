@@ -781,7 +781,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                               <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} {...(undoes && session.state !== 'ended' ? { onPutBack: putBack } : {})} />
                             )}
                           </ClockContext.Provider>
-                          {plain && (beside.changed.has(node.id) || undo?.last === node.id) ? <TurnCame changed={beside.changed.get(node.id)} onUndo={undo?.last === node.id ? takeBack : undefined} /> : null}
+                          {plain && (beside.changed.has(node.id) || undo?.last === node.id) ? <TurnCame changed={beside.changed.get(node.id)} onUndo={undo?.last === node.id ? takeBack : undefined} again={undo?.again} /> : null}
                           {!plain && !curtain && branches.length > 0 ? (
                             <button
                               type="button"

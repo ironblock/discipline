@@ -1,10 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { MouseEvent, ReactNode, RefObject } from 'react';
 
-import type { Disposition } from '../drive/transport.ts';
+import type { AsksFirst, Disposition } from '../drive/transport.ts';
 import { count } from './format.ts';
+import { NOT_LOOKED_AT, staysBecause } from './plain.ts';
 import { Segments } from './Segments.tsx';
-import { CONFIRM_AFTER_MS } from './typing.ts';
+import { composes, CONFIRM_AFTER_MS } from './typing.ts';
 
 /**
  * What the box of the plain page draws of its own (`Composer.tsx`, which holds what the box does): the questions over it,
@@ -39,6 +40,7 @@ export function Question({ title, label, children, answers, why, opened = false 
   readonly opened?: boolean;
 }) {
   const asked = useRef<HTMLElement>(null);
+  const about = useId();
   // Before it could be read, a press was meant for what stood there: another button, or the question before this one. Right
   // after an answer, it is the second half of a double click. The time says both. The browser counts the clicks of someone
   // who presses on and on as one long double click, so its count (`press`) would never let them answer.
@@ -52,9 +54,11 @@ export function Question({ title, label, children, answers, why, opened = false 
     if (opened) asked.current?.querySelector<HTMLElement>('input:checked, button:enabled')?.focus({ preventScroll: true });
   }, []);
   return (
-    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label}>
+    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label} aria-describedby={about}>
       <h2>{title}</h2>
-      {children}
+      <div id={about} className="ex-question__about">
+        {children}
+      </div>
       <div className="ex-question__answers">
         {answers.map((answer) => (
           <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} onMouseDown={(e) => e.preventDefault()} onClick={answered(answer.onPick)}>
@@ -99,35 +103,73 @@ export function HeldQuestion({ unaddressed, idle, onAnyway }: { readonly unaddre
 }
 
 /** How many files a question names. */
-const NAMED = 5;
+export const NAMED = 5;
+
+/** The first of FILES, a line each, and how many MORE there are. */
+function Named({ files, more }: { readonly files: readonly { readonly path: string; readonly why?: string }[]; readonly more: number }) {
+  const others = Math.max(0, files.length - NAMED) + more;
+  if (files.length + more === 0) return null;
+  return (
+    <ul>
+      {files.slice(0, NAMED).map(({ path, why }) => (
+        <li key={path}>
+          <span>
+            <code>{path}</code>
+            {why !== undefined ? `, because ${why}` : null}
+          </span>
+        </li>
+      ))}
+      {others > 0 ? <li>{`and ${count(others)} more`}</li> : null}
+    </ul>
+  );
+}
 
 /**
- * Whether to take the last turn back, though these files changed while a command of it ran: the person may have saved one of
- * them then, and nobody can tell. OUT: they said yes, and the drive is at it.
+ * What the drive asks FIRST of a person who takes the last turn back, and what they answer: that the turn goes, with the
+ * files that a command may not have changed alone or without them, or that nothing is done. RAN: a command ran in the turn.
+ * OUT: they said yes, and the drive is at it.
  */
-export function UndoQuestion({ paths, more, out, onYes, onNo }: { readonly paths: readonly string[]; readonly more: number; readonly out: boolean; readonly onYes: () => void; readonly onNo: () => void }) {
-  const [file, one] = paths.length + more === 1 ? ['This file', 'it'] : ['These files', 'one of them'];
-  const others = Math.max(0, paths.length - NAMED) + more;
+export function UndoQuestion({ first, ran, opened, out, onUndo, onCancel }: {
+  readonly first: AsksFirst;
+  readonly ran: boolean;
+  readonly opened: boolean;
+  readonly out: boolean;
+  readonly onUndo: (files: 'back' | 'leave') => void;
+  readonly onCancel: () => void;
+}) {
+  useEffect(() => {
+    const escape = (e: globalThis.KeyboardEvent) => {
+      // An open dialog's Esc closes the dialog, and is no answer here.
+      if (e.key !== 'Escape' || composes(e) || e.defaultPrevented || out || document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      onCancel();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  });
+  const undo = { says: out ? 'Undoing the turn…' : 'Undo the turn', disabled: out };
+  const cancel = { says: 'Cancel', apart: true, disabled: out, onPick: onCancel } as const;
+  const notLookedAt = ran ? <p>{NOT_LOOKED_AT}</p> : null;
+  if ('left' in first)
+    return (
+      <Question title="Take back only the conversation?" label="take back only the conversation" opened={opened} answers={[{ ...undo, onPick: () => onUndo('leave') }, cancel]}>
+        <p>{first.allStay === undefined ? 'No file can go back:' : `No file can go back. ${first.allStay}`}</p>
+        <Named files={first.left.map(({ path, why }) => ({ path, ...(why !== undefined ? { why: staysBecause(why) } : {}) }))} more={first.more} />
+        {notLookedAt}
+      </Question>
+    );
+  const [file, these, one] = first.byCommand.length + first.more === 1 ? ['This file', 'this file', 'it'] : ['These files', 'these files', 'one of them'];
   return (
     <Question
-      title="Take the last turn back?"
-      label="take the last turn back"
-      opened
-      answers={[
-        { says: out ? 'Taking it back…' : 'Take it back', disabled: out, onPick: onYes },
-        { says: 'Leave it', apart: true, disabled: out, onPick: onNo },
-      ]}
+      title="Undo the last turn?"
+      label="undo the last turn"
+      opened={opened}
+      answers={[{ ...undo, onPick: () => onUndo('back') }, { says: `Undo, but leave ${these}`, disabled: out, onPick: () => onUndo('leave') }, cancel]}
     >
       <p>{file} changed while a command ran:</p>
-      <ul>
-        {paths.slice(0, NAMED).map((path) => (
-          <li key={path}>
-            <code>{path}</code>
-          </li>
-        ))}
-        {others > 0 ? <li>{`and ${count(others)} more`}</li> : null}
-      </ul>
+      <Named files={first.byCommand.map((path) => ({ path }))} more={first.more} />
       <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
+      {notLookedAt}
     </Question>
   );
 }

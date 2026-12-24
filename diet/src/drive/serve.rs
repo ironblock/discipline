@@ -43,7 +43,10 @@
 //! * `{"kind": "undo", "turn": <turn>}` takes the last turn back, and the files
 //!   that it changed ([`Session::undo`], #1180). It answers `{"undone": <seq>}`,
 //!   the line that says what became of them. A refusal of it that says
-//!   `not-rebuilt` says `why` too.
+//!   `not-rebuilt` says `why` too. One that says `asks-first` says what the
+//!   operator has to know before ([`stands_in_the_way`]). The command goes through once
+//!   it has `files`, which says what they want of the files that a command may not
+//!   have changed alone: `back`, or `leave`.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -127,7 +130,8 @@ use std::time::{Duration, Instant};
 use super::attach::{self, Attaching, Unattachable, Upload};
 use super::paths::Paths;
 use super::session::{
-    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
+    CommandKind, Forking, GapEnd, IdleGap, InTheWay, Logged, Refusal, Rejected, Said, Session,
+    Settlement, Wants,
 };
 use super::tool_loop::{Decision, Prompt};
 use crate::client::stream::Streaming;
@@ -1444,9 +1448,13 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
-            Command::Undo(turn) => match self.session.undo(turn) {
+            Command::Undo(turn, wants) => match self.session.undo(turn, wants) {
                 Ok(seq) => (200, BTreeMap::from([("undone".to_owned(), integer(seq))])),
-                Err(refused) => said(Err(refused)),
+                Err((rejection, way)) => {
+                    let (status, mut body) = rejected(rejection);
+                    body.extend(way.into_iter().flat_map(stands_in_the_way));
+                    (status, body)
+                }
             },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
@@ -1603,7 +1611,7 @@ enum Command {
     /// Stop the one whose `shell` line this is.
     StopShell(u64),
     /// Take this turn back, the last one (#1180).
-    Undo(u32),
+    Undo(u32, Option<Wants>),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1743,11 +1751,17 @@ impl Command {
             },
             CommandKind::Cancel | CommandKind::Undo => {
                 let turn = match object.get("turn") {
-                    Some(Value::Integer(turn)) => u32::try_from(*turn).ok(),
-                    _ => None,
+                    Some(Value::Integer(turn)) => u32::try_from(*turn).ok()?,
+                    _ => return None,
                 };
-                turn.map(|turn| match kind {
-                    CommandKind::Undo => Self::Undo(turn),
+                let wants = match object.get("files") {
+                    None => None,
+                    Some(Value::String(files)) if files == "back" => Some(Wants::Back),
+                    Some(Value::String(files)) if files == "leave" => Some(Wants::Leave),
+                    Some(_) => return None,
+                };
+                Some(match kind {
+                    CommandKind::Undo => Self::Undo(turn, wants),
                     _ => Self::Cancel(turn),
                 })
             }
@@ -2042,7 +2056,7 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         CommandKind::Shell => &["kind", "command"],
         CommandKind::StopShell => &["kind", "shell"],
         // Nor does an undo: the gap that it comes in leaves with the turn.
-        CommandKind::Undo => &["kind", "turn"],
+        CommandKind::Undo => &["kind", "turn", "files"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -2516,6 +2530,36 @@ fn respond_with(stream: &mut TcpStream, status: u16, headers: &str, body: &Value
     let _ = stream.write_all(reply.as_bytes());
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// What the refusal of an undo says beside its tag (#1180). With `not-rebuilt` that
+/// is `why`. With `asks-first` it is what the operator has to know before: that the
+/// files `by_command` would go back, and that they may have saved one of them while a
+/// command ran; or that no file can go back. `all_stay` says why in a sentence, where
+/// that is one reason for all. `left` names each that is known, with its own `why`
+/// where it is not. `more` counts the ones that have no name here.
+fn stands_in_the_way(way: InTheWay) -> BTreeMap<String, Value> {
+    let (mut out, more) = match way {
+        InTheWay::NotRebuilt(why) => (vec![("why", Value::String(why))], None),
+        InTheWay::ByCommand(files, more) => {
+            let files = files.into_iter().map(Value::String).collect();
+            (vec![("by_command", Value::Array(files))], more)
+        }
+        InTheWay::NoFile { why, left, more } => {
+            let left = left.into_iter().map(|(path, why)| {
+                let why = why.map(|why| ("why", why.tag().to_owned()));
+                let said = [("path", path)].into_iter().chain(why);
+                let said = said.map(|(key, text)| (key.to_owned(), Value::String(text)));
+                Value::Object(said.collect())
+            });
+            let left = ("left", Value::Array(left.collect()));
+            let why = why.map(|why| ("all_stay", Value::String(why)));
+            (why.into_iter().chain([left]).collect(), more)
+        }
+    };
+    out.extend(more.map(|more| ("more", integer(more))));
+    let named = out.into_iter().map(|(key, value)| (key.to_owned(), value));
+    named.collect()
 }
 
 /// A keep the operator made before (#1021): refused `restates`, naming the
@@ -4074,8 +4118,8 @@ mod tests {
         }
     }
 
-    /// An `undo` names a turn, and nothing else (#1180). It is answered with its
-    /// line, or with why it is refused.
+    /// An `undo` names a turn, and what the operator wants of the files, and nothing
+    /// else (#1180). It is answered with its line, or with why it is refused.
     #[test]
     fn an_undo_names_its_turn_and_is_answered_with_its_line() {
         let (session, server) = serve(Canned::new([deltas(&["Yes."])]), quick());
@@ -4083,11 +4127,26 @@ mod tests {
             r#"{"kind":"undo"}"#,
             r#"{"kind":"undo","turn":"1"}"#,
             r#"{"kind":"undo","turn":-1}"#,
+            r#"{"kind":"undo","turn":1,"files":"some"}"#,
+            r#"{"kind":"undo","turn":1,"files":true}"#,
         ] {
             assert_eq!(status(&post(&server, bad, "")), 400, "{bad}");
         }
         let stray = post(&server, r#"{"kind":"undo","turn":1,"idle_gap":{}}"#, "");
         assert_eq!(body(&stray), r#"{"stray_keys":["idle_gap"]}"#);
+        for (files, wants) in [
+            ("", None),
+            (r#","files":"back""#, Some(Wants::Back)),
+            (r#","files":"leave""#, Some(Wants::Leave)),
+        ] {
+            let object = json::line(&format!(r#"{{"kind":"undo","turn":1{files}}}"#));
+            let posted = Command::from_object(&object.expect("an object"));
+            let command = posted.map(|posted| posted.command);
+            let Some(Command::Undo(1, said)) = command else {
+                panic!("no undo of turn 1: {files}");
+            };
+            assert_eq!(said, wants);
+        }
         let undo = r#"{"kind":"undo","turn":1}"#;
         let refused = post(&server, undo, "");
         assert_eq!(status(&refused), 409, "{refused}");
@@ -4102,6 +4161,40 @@ mod tests {
         let last = session.events_from(0).last().map(|logged| logged.seq);
         let said: serde_json::Value = serde_json::from_str(body(&undone)).expect("an object");
         assert_eq!(said, serde_json::json!({"undone": last}));
+    }
+
+    /// What an undo asks first stands beside its tag: the files that the operator may
+    /// have saved, or that no file can go back and why, for all of them or for each.
+    #[test]
+    fn what_stands_in_the_way_of_an_undo_is_said_beside_its_tag() {
+        let said = |way| {
+            let mut body = String::new();
+            json::render(&Value::Object(stands_in_the_way(way)), &mut body);
+            serde_json::from_str::<serde_json::Value>(&body).expect("an object")
+        };
+        let files = || vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(
+            said(InTheWay::ByCommand(files(), Some(3))),
+            serde_json::json!({"by_command": ["a", "b"], "more": 3})
+        );
+        let no_file = |why: Option<&str>, own| InTheWay::NoFile {
+            why: why.map(str::to_owned),
+            left: files().into_iter().map(|path| (path, own)).collect(),
+            more: None,
+        };
+        assert_eq!(
+            said(no_file(Some("It is late."), None)),
+            serde_json::json!({"all_stay": "It is late.", "left": [{"path": "a"}, {"path": "b"}]})
+        );
+        let ignored = |path| serde_json::json!({"path": path, "why": "ignored"});
+        assert_eq!(
+            said(no_file(None, Some(crate::formats::log::FileStays::Ignored))),
+            serde_json::json!({"left": [ignored("a"), ignored("b")]})
+        );
+        assert_eq!(
+            said(InTheWay::NotRebuilt("it is lost".to_owned())),
+            serde_json::json!({"why": "it is lost"})
+        );
     }
 
     /// A session that is not on the operator's own server keeps the effort that

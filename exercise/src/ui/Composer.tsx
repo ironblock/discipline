@@ -6,7 +6,7 @@ import { read } from '../drive/files.ts';
 import type { FileSource } from '../drive/files.ts';
 import type { FileRef } from '../drive/log.ts';
 import type { PhaseDocument, PhaseEvidence, Returned, SessionState } from '../session/fold.ts';
-import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
+import type { Ack, AsksFirst, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
@@ -559,30 +559,38 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   });
   // What an undo put in the box last.
   const undid = useRef<Undoable>(undefined);
-  // The turn that the person is asked about before it is taken back; and whether the drive is taking one back.
-  const [asking, setAsking] = useState<Undoable>();
+  // What the drive asks the person before it takes the last turn back; and whether it is at it.
+  const [asking, setAsking] = useState<{ readonly first: AsksFirst; readonly ran: boolean; readonly opened: boolean }>();
   const [taking, setTaking] = useState(false);
   // Another turn is the last one now, or one runs: the question is over.
+  const lastNow = useRef(undo?.last);
+  lastNow.current = undo?.last;
   useEffect(() => {
     if (!taking) setAsking(undefined);
   }, [state, undo?.last]);
   /**
    * Take the last turn back (#1180). What the person had said in it is in the box then, so that they can change it and send it
-   * again. What an undo before this one put there goes, unless they have changed it. The line of its turn has it still. Where
-   * files changed while a command ran, they are asked first, and SURE is that they said yes.
+   * again. What an undo before this one put there goes, unless they have changed it. The line of its turn has it still. The
+   * drive may ask first what is to become of the FILES, and does nothing until they have said it.
    */
-  const takeBack = async (sure = false) => {
+  const takeBack = async (files?: 'back' | 'leave') => {
     if (!dispatch || sending.current) return;
     if (!idle) return state === 'turn' ? setRefusal('not taken: the model still works. Stop it first') : answer({ ok: false, refused: 'in-flight' });
     if (!undo) return answer({ ok: false, refused: 'nothing-to-undo' });
-    if (undo.byCommand.length > 0 && !sure) return setAsking(undo);
     sending.current = true;
     setTaking(true);
-    const ack = await dispatch({ kind: 'undo', turn: undo.turn }).finally(() => {
+    const typed = box.current;
+    const ack = await dispatch({ kind: 'undo', turn: undo.turn, ...(files !== undefined ? { files } : {}) }).finally(() => {
       sending.current = false;
       setTaking(false);
-      setAsking(undefined);
     });
+    if (!ack.ok && ack.asks) {
+      setRefusal(undefined);
+      // The keyboard goes to the question, unless they write on: a space would answer it.
+      if (lastNow.current === undo.last) setAsking({ first: ack.asks, ran: undo.ran, opened: box.current === typed });
+      return;
+    }
+    setAsking(undefined);
     answer(ack);
     if (!ack.ok) return;
     const before = undid.current;
@@ -601,11 +609,10 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   };
   const undoing = asking ? (
     <UndoQuestion
-      paths={asking.byCommand}
-      more={asking.more}
+      {...asking}
       out={taking}
-      onYes={() => void takeBack(true)}
-      onNo={() => {
+      onUndo={(files) => void takeBack(files)}
+      onCancel={() => {
         setAsking(undefined);
         if (JUST_UNDO.test(box.current)) setDraft('');
         focus.bring();
@@ -734,7 +741,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     const words = () => {
       if (state === 'ended') return 'This session has ended. You can still copy what you typed.';
       if (link !== 'live') return draft.trim() === '' ? undefined : 'What you typed is kept.';
-      if (taking) return 'Taking it back…';
+      if (taking) return 'Undoing the turn…';
       if (cancelling) return 'Press Esc again to stop.';
       if (list.found && list.choices.length > 0) return shell ? 'Tab takes the path. Enter runs the command. Esc closes the list.' : 'Enter takes it. Esc closes the list.';
       if (refusal !== undefined) return asSentence(refusal);
@@ -745,6 +752,11 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
       return pictures > 0 ? picturesGiven(pictures) : undefined;
     };
+    const says = (
+      <p className="ex-box__says" role="status">
+        {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
+      </p>
+    );
     return (
       <form
         className="ex-box"
@@ -800,6 +812,9 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               placeholder={held ? 'Answer the question first' : asks && steering ? 'The model gets what you say here after your answer' : steering ? 'Say something while it works' : state === 'turn' ? '' : 'Ask for something'}
               rows={1}
             />
+            {/* It has a row of its own. What it says of a connection that is down comes by itself, and stands between the
+                buttons instead: there it moves nothing. */}
+            {link === 'live' ? says : null}
             <div className="ex-box__bar">
               {upload ? (
                 <>
@@ -807,9 +822,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                   <Round field={input} type="button" shape="attach" label="Attach a picture" title="Attach a PNG picture: or paste or drop one here" disabled={!attachable} onClick={() => picker.current?.click()} />
                 </>
               ) : null}
-              <span className="ex-box__says" role="status">
-                {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
-              </span>
+              {link === 'live' ? <span className="ex-box__space" /> : says}
               {model}
               {/* Each of the two has a place of its own, also while it is away. In one place they would change under the pointer,
                   and whoever clicks twice, fast or slowly, would stop what they just sent, or send again what they just stopped. */}
@@ -939,7 +952,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               : cancelling
                 ? 'cancel the turn? esc again'
                 : taking
-                  ? 'taking it back…'
+                  ? 'undoing the turn…'
                   : list.found && list.choices.length > 0
                     ? shell
                       ? SHELL_LIST_LINE

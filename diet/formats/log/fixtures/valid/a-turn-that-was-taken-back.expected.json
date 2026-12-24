@@ -305,11 +305,20 @@
       "from": 1,
       "kept_in": "~/drives/undone-1790000000000-1",
       "kind": "turn.undone",
+      "left": [
+        {
+          "path": "app.js",
+          "why": "as-asked"
+        }
+      ],
       "seq": 29,
       "stays": [
         16,
         18,
         19
+      ],
+      "stopped": [
+        "npm run dev"
       ],
       "t": 145,
       "turn": 1

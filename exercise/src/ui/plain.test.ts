@@ -10,7 +10,7 @@ import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import type { TurnChanges } from './plain.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -146,7 +146,7 @@ describe('what goes on now', () => {
     const waits = { kind: 'files.awaited', request: day.log.findLast((line) => line.kind === 'request')!.seq, call: 'call-1' };
     const did = () => deedOf(nodes(day.session()).findLast((node) => node.kind === 'tool') as ToolNode).did;
     day.put(waits);
-    expect([now(day), did()]).toEqual(['Copies the project’s files first, so that this turn can be taken back', 'Waits to run']);
+    expect([now(day), did()]).toEqual(['Copying the project’s files first, so that this turn can be taken back', 'Waiting to run']);
     day.put({ ...waits, wait_ms: 4_012 });
     expect([now(day), did()]).toEqual(['Working', 'Running']);
   });
@@ -262,12 +262,22 @@ describe('what an undo takes back', () => {
     day.asks('Now the README.').step({ says: 'Done.' }).ends();
     // A command of their own stands under the turn, and is not of it.
     day.put({ kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
-    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', byCommand: [], more: 0 });
-    // The files that they may have saved while a command ran are named, and no others.
-    day.changes([{ path: 'README.md', added: 1, removed: 0 }, { path: 'docs/index.html', added: 9, removed: 9, by_command: true }], { more: 3 });
-    expect(undoableIn(day.session())).toMatchObject({ byCommand: ['docs/index.html'], more: 3 });
-    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1 });
-    expect(undoableIn(day.undoes().session()), 'all of it is taken back').toBeUndefined();
+    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', ran: false, again: false });
+    expect(undoableIn(flag().session()), 'a command ran').toMatchObject({ ran: true });
+    // After an undo it is one more, until they ask something new.
+    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, ran: false, again: true });
+    expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
+    expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
+  });
+
+  it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command ran', () => {
+    const undone = (day: Day) => nodes(day.undoes().session()).findLast((node) => node.kind === 'undone')!;
+    const bash = { name: 'bash', args: { command: 'npm test' }, gave: '12 passed' };
+    const day = new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] });
+    expect(undone(new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] }).step({ says: 'They pass.' }).ends())).toMatchObject({ answer: 'They pass.', ran: true });
+    day.put({ kind: 'cancelled', request: day.put({ kind: 'request', lane: 'trunk', turn: 1 }), partial: 'They all' });
+    expect(undone(day.ends('cancelled'))).toMatchObject({ answer: 'They all', ran: true });
+    expect(undone(new Day().asks('Test it.').fails('http', 'It is busy.').ends('failed'))).toMatchObject({ answer: '', ran: false });
   });
 
   it('leaves files that a person must know of, each with why, and the others by their number', () => {
@@ -278,6 +288,11 @@ describe('what an undo takes back', () => {
     expect(leftAsItIs({ ...none, left: left('changed-meanwhile') })).toEqual(['0.ts stays as it is, because you or another program changed it too while the turn ran.']);
     expect(leftAsItIs({ ...none, left: left('older', 'older', 'older', 'older') }).at(-1)).toBe('1 more file stays as it is.');
     expect(leftAsItIs({ left: left('older', 'older', 'older', 'older'), leftMore: 1_000 }).at(-1)).toBe('1,001 more files stay as they are.');
+    // The ones that they wanted to stay are nothing to warn them of, and have a sentence of their own.
+    const asked = { left: left('as-asked', 'ignored', 'as-asked'), leftMore: 0 };
+    expect(leftAsItIs(asked)).toEqual(['1.ts stays as it is, because git ignores it, so there is no copy of what it was.']);
+    expect([asked, { ...asked, leftMore: 98 }, { ...none, left: left('as-asked') }, { ...none, left: left('ignored') }].map(leftAsAsked)).toEqual(['2 files stay as they are, as you asked.', '100 files stay as they are, as you asked.', '0.ts stays as it is, as you asked.', undefined]);
+    expect(leftAsItIs({ ...asked, leftMore: 98 })).toHaveLength(1);
     expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The turn’s commits stay, and the last one is abcdef0.']);
     expect(leftAsItIs({ ...none, allStay: 'There is no git here to keep copies of the files.' })).toEqual(['The files stay as the turn left them. There is no git here to keep copies of the files.']);
     // A word that a later diet has is not hidden.

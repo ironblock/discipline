@@ -291,10 +291,11 @@
 //! about those, here and wherever an undo came.
 //! The line names each file that went `back`, each that is `left` as it is and
 //! why, the `commit` that stays, and the folder that they are `kept_in` as the
-//! turn had left them; or it says why `all_stay` as they are. The command `undo`
-//! arrives, with the refusals `nothing-to-undo` and `not-rebuilt`.
-//! Each is refused in a log that declares an earlier version. For a reader of
-//! earlier logs, the migration is nothing: no turn was ever taken back.
+//! turn had left them; or it says why `all_stay` as they are. `stopped` names the
+//! commands that the turn had left running, and that the undo ended. The command
+//! `undo` arrives, with the refusals `nothing-to-undo`, `not-rebuilt` and
+//! `asks-first`. Each is refused in a log that declares an earlier version. For a
+//! reader of earlier logs, the migration is nothing: no turn was ever taken back.
 //!
 //! v58 (#1209) names what stood beside the conversation that a session is
 //! carried with. The `carried_from` of its start has `beside_sha256`, as
@@ -966,6 +967,9 @@ vocabulary! {
         Ignored => "ignored",
         /// The same, of a file outside the project folder.
         Outside => "outside",
+        /// It changed while a command of the turn ran, and the operator wanted it to
+        /// stay.
+        AsAsked => "as-asked",
     }
 }
 
@@ -1362,6 +1366,9 @@ vocabulary! {
         /// An undo of a turn before which the conversation cannot be rebuilt
         /// from the log (v59, #1180).
         NotRebuilt => "not-rebuilt",
+        /// An undo that would take back files which the operator may have saved, or
+        /// that can take none back: it asks them first (v59, #1180).
+        AsksFirst => "asks-first",
     }
 }
 
@@ -2975,6 +2982,9 @@ pub enum Event {
         from: u64,
         /// The lines since that hold on, by `seq`, in order.
         stays: Vec<u64>,
+        /// The commands that the turn had left running in the background, and that
+        /// were stopped for it.
+        stopped: Vec<String>,
         /// What became of the files that the turn had changed.
         files: Box<UndoneFiles>,
     },
@@ -6945,6 +6955,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             turn: fields.turn("turn")?,
             from: fields.count("from")?,
             stays: fields.optional_counts("stays")?.unwrap_or_default(),
+            stopped: fields.optional_strings("stopped")?.unwrap_or_default(),
             files: Box::new(fields.undone_files()?),
         },
         Kind::Shell => Event::Shell {
@@ -9168,7 +9179,7 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         || (tags == Tags::Refusal
             && matches!(
                 Refusal::from_tag(tag),
-                Some(Refusal::NothingToUndo | Refusal::NotRebuilt)
+                Some(Refusal::NothingToUndo | Refusal::NotRebuilt | Refusal::AsksFirst)
             ))
     {
         return UNDO;
@@ -9739,6 +9750,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must_undo("turn", Count),
                 must_undo("from", Count),
                 may_undo("stays", Holds::Counts),
+                may_undo("stopped", Holds::Strings),
                 may_undo("back", Holds::Strings),
                 may_undo("back_more", Count),
                 may_undo("left", Holds::LeftFiles),
@@ -11383,6 +11395,7 @@ fn to_value(line: &Line) -> Value {
             turn,
             from,
             stays,
+            stopped,
             files,
         } => {
             put("turn", count(u64::from(*turn)));
@@ -11390,6 +11403,10 @@ fn to_value(line: &Line) -> Value {
             if !stays.is_empty() {
                 let stays = stays.iter().map(|seq| count(*seq));
                 put("stays", Value::Array(stays.collect()));
+            }
+            if !stopped.is_empty() {
+                let stopped = stopped.iter().map(|command| text(command));
+                put("stopped", Value::Array(stopped.collect()));
             }
             for (key, value) in undone_files_value(files) {
                 put(key, value);
@@ -14655,6 +14672,7 @@ mod tests {
                 turn: 7,
                 from: asked + 10,
                 stays: (ran..ran + 6).chain([ran + 8]).collect(),
+                stopped: vec!["npm run dev".to_owned()],
                 files: Box::new(UndoneFiles {
                     back: vec!["docs/page.md".to_owned()],
                     back_more: Some(11),
@@ -16067,7 +16085,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands nothing-to-undo not-rebuilt"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands nothing-to-undo not-rebuilt asks-first"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -16115,7 +16133,7 @@ mod tests {
         );
         assert_eq!(
             tags(FileStays::ALL.iter().map(|it| it.tag()).collect()),
-            "changed-since not-the-turns changed-meanwhile older no-copy in-the-way unwritable ignored outside"
+            "changed-since not-the-turns changed-meanwhile older no-copy in-the-way unwritable ignored outside as-asked"
         );
     }
 

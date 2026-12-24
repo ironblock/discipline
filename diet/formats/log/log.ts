@@ -11,7 +11,7 @@ export const OUTPUT_FILE_MOST = 268435456;
 export const BACKGROUND_OUTPUT_MOST = 1073741824;
 
 export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "effort.changed", "ask.returned", "earlier.left_out", "shell", "shell.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped", "files.awaited", "files.changed", "turn.undone"] as const;
-export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long", "effort-fixed", "no-commands", "nothing-to-undo", "not-rebuilt"] as const;
+export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long", "effort-fixed", "no-commands", "nothing-to-undo", "not-rebuilt", "asks-first"] as const;
 export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
 export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
 export type Authority = (typeof AUTHORITIES)[number];
@@ -172,6 +172,7 @@ export type Refusal =
   | "no-commands"
   | "nothing-to-undo"
   | "not-rebuilt"
+  | "asks-first"
 ;
 
 export type FailReason =
@@ -371,6 +372,7 @@ export type FileStays =
   | "unwritable"
   | "ignored"
   | "outside"
+  | "as-asked"
 ;
 
 export interface HeadMessage {
@@ -1288,6 +1290,7 @@ export type TurnUndoneLine = {
   turn: number;
   from: number;
   stays?: number[];
+  stopped?: string[];
   back?: string[];
   back_more?: number;
   left?: LeftFile[];

@@ -915,7 +915,10 @@ describe('a turn that was taken back (#1180)', () => {
     expect(drawn(third + 1)).toEqual(['undone', 'undone', 'shell', 'undone']);
     const undone = nodes(third + 1).filter((node) => node.kind === 'undone');
     expect(undone.map(({ text }) => text)).toEqual(['Start the dev server.', 'Now open the page.', 'Open it on port 5182.']);
+    expect(undone[0]).toMatchObject({ left: [{ path: 'app.js', why: 'as-asked' }], stopped: ['npm run dev'] });
+    expect(undone.map(({ answer }) => answer)).toEqual(['Started.', 'It is open.', 'It is open there.']);
     expect(undone[1]).toMatchObject({
+      stopped: [],
       back: ['docs/page.md', 'old.md'],
       backMore: 11,
       left: [{ path: '.env', why: 'ignored' }, { path: '/tmp/page.html', why: 'outside' }, { path: 'src/page.ts', why: 'changed-since' }],

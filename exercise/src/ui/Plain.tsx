@@ -12,8 +12,8 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
-import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { NAMED, press } from './PlainBox.tsx';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -198,15 +198,27 @@ function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly o
   );
 }
 
+/** How much of a command stands in a sentence. */
+const COMMAND_SHOWN = 80;
+
+/** COMMAND in one line, as far as it fits in a sentence. */
+function inOneLine(command: string): string {
+  const [line = '', ...more] = command.trim().split('\n');
+  return line.length > COMMAND_SHOWN || more.length > 0 ? `${line.slice(0, COMMAND_SHOWN)}…` : line;
+}
+
 /**
- * A turn that the person took back, in one line. It opens to what they had said, and to what became of the files. A file that
- * is not as it was before the turn is named under the line, also while that is closed.
+ * A turn that the person took back, in one line. It opens to what they had said, to the model's answer, and to what became of
+ * the files. A file that is not as it was before the turn is named under the line, also while that is closed. So is a command
+ * that the undo stopped, and with many files the folder that has what the turn had written.
  */
 export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNode>; readonly onPutBack?: PutBack }) {
   const target = useTarget() === node.id;
   const [chosen, choose] = useState<boolean>();
   const open = chosen ?? target;
   const back = node.back.length + node.backMore;
+  const many = back > NAMED;
+  const asked = leftAsAsked(node);
   return (
     <div className="ex-undone" role="group" aria-label="you took this back" id={node.id} data-id={node.id} data-target={target ? '' : undefined}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
@@ -219,6 +231,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
         <div className="ex-under">
           <Prose text={node.text} kind="ask" />
           {node.files ? <Files files={node.files} /> : null}
+          {node.answer !== '' ? <Prose text={node.answer} kind="answer" /> : null}
           <p className="ex-mark">
             The model has nothing of this turn.
             {onPutBack ? (
@@ -228,8 +241,9 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
             ) : null}
           </p>
           <Paths says="As before the turn:" paths={node.back} more={node.backMore} />
-          {node.keptIn !== undefined ? <Paths says="What the turn had written is in this folder:" paths={[node.keptIn]} more={0} /> : null}
-          {node.left.length > STAYS_SHOWN ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => `${path}, because ${staysBecause(why)}`)} more={node.leftMore} /> : null}
+          {node.keptIn !== undefined && !many ? <Paths says={KEPT_IN} paths={[node.keptIn]} more={0} /> : null}
+          {node.left.length > STAYS_SHOWN || asked !== undefined ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => `${path}, because ${staysBecause(why)}`)} more={node.leftMore} /> : null}
+          {node.ran ? <p className="ex-mark">{NOT_LOOKED_AT}</p> : null}
         </div>
       ) : null}
       {leftAsItIs(node).map((says) => (
@@ -237,9 +251,27 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
           {says}
         </p>
       ))}
+      {asked !== undefined ? <p className="ex-mark">{asked}</p> : null}
+      {node.stopped.map((command, i) => (
+        <p key={i} className="ex-mark">
+          <span>
+            The undo stopped a command that still ran in the background: <code>{inOneLine(command)}</code>
+          </span>
+        </p>
+      ))}
+      {node.keptIn !== undefined && many ? (
+        <p className="ex-mark">
+          <span>
+            {KEPT_IN} <code>{node.keptIn}</code>
+          </span>
+        </p>
+      ) : null}
     </div>
   );
 }
+
+/** What is said of the folder that has what an undo changed and took away. */
+const KEPT_IN = 'What the turn had written is in this folder:';
 
 /** Files by their PATHS, and how many MORE there are, under what is said of them. Nothing where there are none. */
 function Paths({ says, paths, more }: { readonly says: string; readonly paths: readonly string[]; readonly more: number }) {
@@ -686,9 +718,9 @@ function sameChanges(was: TurnChanges | undefined, is: TurnChanges | undefined):
   return was.more === is.more && was.changes.length === is.changes.length && was.changes.every((change, i) => same(change, is.changes[i]!));
 }
 
-/** Under a turn that is over: the files that it CHANGED, and under the last one the way to take it back. */
+/** Under a turn that is over: the files that it CHANGED, and under the last one the way to take it back; AGAIN, where the person has just taken back the one after it. */
 export const TurnCame = memo(
-  function TurnCame({ changed, onUndo }: { readonly changed: TurnChanges | undefined; readonly onUndo: (() => Promise<void>) | undefined }) {
+  function TurnCame({ changed, onUndo, again = false }: { readonly changed: TurnChanges | undefined; readonly onUndo: (() => Promise<void>) | undefined; readonly again?: boolean | undefined }) {
     const [open, setOpen] = useState(false);
     const lines = changed?.more === 0 ? linesOf(changed.changes) : undefined;
     const files = changed ? changed.changes.length + changed.more : 0;
@@ -704,7 +736,7 @@ export const TurnCame = memo(
               {lines ? <Counted {...lines} /> : null}
             </button>
           ) : null}
-          {onUndo ? <Undo onUndo={onUndo} /> : null}
+          {onUndo ? <Undo onUndo={onUndo} again={again} /> : null}
         </div>
         {changed && open ? (
           <div className="ex-under">
@@ -714,14 +746,14 @@ export const TurnCame = memo(
       </div>
     );
   },
-  (was, is) => was.onUndo === is.onUndo && sameChanges(was.changed, is.changed),
+  (was, is) => was.onUndo === is.onUndo && was.again === is.again && sameChanges(was.changed, is.changed),
 );
 
 /**
  * Takes the last turn back. Once that is done, this button stands under the turn before it, and often in the same place on the
  * screen. So a press before a person could have seen that is a second press of the one before, and takes nothing back.
  */
-function Undo({ onUndo }: { readonly onUndo: () => Promise<void> }) {
+function Undo({ onUndo, again }: { readonly onUndo: () => Promise<void>; readonly again: boolean }) {
   const [out, setOut] = useState(false);
   const since = useRef(performance.now());
   const takes = async () => {
@@ -732,7 +764,7 @@ function Undo({ onUndo }: { readonly onUndo: () => Promise<void> }) {
   };
   return (
     <button type="button" className="ex-push" data-bare="" disabled={out} title="Takes back your last message, and what the model did after it. The files that it changed go back too." {...press(() => void takes())}>
-      {out ? 'Undoing…' : 'Undo'}
+      {out ? 'Undoing…' : again ? 'Undo this turn too' : 'Undo'}
     </button>
   );
 }

@@ -31,14 +31,15 @@
 //! the file system keeps, and while no command of the person's own did. One
 //! that somebody changed between two calls stays too, whatever a later call wrote
 //! into it: each call that can change a file notes those as it begins
-//! ([`Copies::note`]). And where the turn left the project at a commit that does
-//! not come from the one before, as after a switch to another branch, every
-//! file stays ([`NoState::Elsewhere`]).
+//! ([`Copies::note`]). And where the turn left the project on another branch,
+//! every file stays, since what differs there is the branch's
+//! ([`NoState::Elsewhere`]).
 //!
 //! **What nobody can tell** is who wrote a file while a command ran. A person
 //! may have saved it then. So the turn says which files these are
-//! ([`Change::by_command`]), and an undo loses none of them: it first puts each
-//! file that it changes or takes away into a folder, as the turn had left it
+//! ([`Change::by_command`]), and a person can be asked before they go back
+//! ([`Copies::ahead`]). And an undo loses none of them: it first puts each file
+//! that it changes or takes away into a folder, as the turn had left it
 //! ([`Copies::undo`]).
 //!
 //! **A store goes with its session** ([`Copies::close`]). What a session left
@@ -126,9 +127,9 @@ pub enum NoState {
     /// The turn's calls did not wait for it any longer, and so changed files
     /// while it was taken.
     Late,
-    /// The turn left the project at a commit that does not come from the one
-    /// that it began at.
-    Elsewhere,
+    /// The turn left the project at another commit, and on another branch, which
+    /// this names, or on none.
+    Elsewhere(Option<String>),
     /// Anything else, in the words of what failed.
     Failed(String),
 }
@@ -144,9 +145,12 @@ impl fmt::Display for NoState {
             Self::Late => f.write_str(
                 "The turn went on before the first copy of the project's files was made.",
             ),
-            Self::Elsewhere => f.write_str(
-                "The turn moved the project to a commit that does not come from the one \
-                 before, as a switch to another branch does.",
+            Self::Elsewhere(Some(branch)) => write!(
+                f,
+                "The turn switched the project to another branch, {branch}."
+            ),
+            Self::Elsewhere(None) => f.write_str(
+                "The turn switched the project to another commit, which is on no branch.",
             ),
             Self::Failed(why) => write!(f, "No copies of the files could be made: {why}"),
         }
@@ -179,6 +183,8 @@ pub enum Stays {
     Ignored,
     /// The same, of a file outside the project folder.
     Outside,
+    /// It changed while a command of the turn ran, and the person wants it to stay.
+    AsAsked,
 }
 
 /// A file as the file system says it is.
@@ -280,8 +286,10 @@ fn permit(_: &Path, _: u32) {}
 struct State {
     tree: String,
     files: Arc<BTreeMap<String, Looked>>,
-    /// The commit that the project was at, in a repository that has one.
+    /// The commit that the project was at, in a repository that has one, and the
+    /// branch, where it was on one.
     commit: Option<String>,
+    branch: Option<String>,
     at: SystemTime,
 }
 
@@ -345,11 +353,27 @@ pub struct Turn {
     /// The commit that the project was at after the turn, where that is another
     /// than before. An undo leaves it there.
     pub commit: Option<String>,
-    /// Whether that one does not come from the one before.
-    elsewhere: bool,
+    /// Why every file stays, where the turn left the project on another branch.
+    elsewhere: Option<NoState>,
     /// The trees that hold the files as they were before the turn, and after.
     trees: (String, String),
 }
+
+/// What an undo would do to the files of a turn as they stand now
+/// ([`Copies::ahead`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ahead {
+    /// Whether any would go back.
+    pub goes: bool,
+    /// The ones that would, though a person may have saved them while a command ran
+    /// ([`Change::by_command`]).
+    pub by_command: Vec<String>,
+    /// The turn's own that would stay, and why.
+    pub left: Vec<(String, Stays)>,
+}
+
+/// The files of a turn that go back, and the ones that stay, with why.
+type Parted<'a> = (Vec<&'a Change>, Vec<(String, Stays)>);
 
 /// What an undo did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -567,7 +591,7 @@ impl Copies {
             .ok_or_else(|| NoState::Failed("the turn's beginning was not seen".to_owned()))??;
         let ended = self.take()?;
         let theirs = theirs();
-        let elsewhere = began.commit != ended.commit && !self.comes_from(&began, &ended);
+        let elsewhere = elsewhere(&began, &ended);
         let mut changes = self.differences(&began, &ended)?;
         let before: BTreeMap<(u64, u64), (&String, Stat)> = began
             .files
@@ -588,7 +612,7 @@ impl Copies {
             change.stays = judged(change, (calls, wrote), theirs, (began.at, came));
             change.by_command = change.is.is_some()
                 && change.stays.is_none()
-                && !elsewhere
+                && elsewhere.is_none()
                 && !wrote.contains(&change.path);
         }
         self.count_lines(&began.tree, &ended.tree, &mut changes)?;
@@ -600,19 +624,6 @@ impl Copies {
             elsewhere,
             trees: (began.tree, ended.tree),
         })
-    }
-
-    /// Whether the commit that the turn ended at has the one that it began at
-    /// among those before it, or it is the project's first.
-    fn comes_from(&self, began: &State, ended: &State) -> bool {
-        match (&began.commit, &ended.commit) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(was), Some(is)) => {
-                git_reading(&self.project, &["merge-base", "--is-ancestor", was, is])
-                    .is_some_and(|said| said.status.success())
-            }
-        }
     }
 
     /// Each file that a call `wrote` and that none of `states` has, though it is
@@ -707,31 +718,48 @@ impl Copies {
             .collect())
     }
 
-    /// Puts the files back that `turn` changed, each that still is as the turn
-    /// left it. Each of these is first copied to its path in the folder `into`,
-    /// which is not there yet: so whatever was in it is there still.
+    /// What an undo of `turn` would do now. Nothing is done.
     ///
     /// # Errors
     ///
-    /// What kept every file from going back. None has changed then.
-    pub fn undo(&mut self, turn: &Turn, into: &Path) -> Result<Back, NoState> {
-        if turn.elsewhere {
-            return Err(NoState::Elsewhere);
+    /// Why no file would go back.
+    pub fn ahead(&self, turn: &Turn) -> Result<Ahead, NoState> {
+        let (goes, left) = self.parted(turn, false)?;
+        let own = |path: &str| {
+            let mut own = turn.changes.iter().filter(|change| change.is_the_turns());
+            own.any(|change| change.path == path)
+        };
+        Ok(Ahead {
+            by_command: (goes.iter().filter(|change| change.by_command))
+                .map(|change| change.path.clone())
+                .collect(),
+            goes: !goes.is_empty(),
+            left: left.into_iter().filter(|(path, _)| own(path)).collect(),
+        })
+    }
+
+    /// The files that `turn` changed, as they stand now: the ones that go back, and
+    /// the ones that stay, with why. Where they are to `leave`, the ones stay that
+    /// changed while a command ran.
+    fn parted<'a>(&self, turn: &'a Turn, leave: bool) -> Result<Parted<'a>, NoState> {
+        if let Some(why) = &turn.elsewhere {
+            return Err(why.clone());
         }
-        let mut out = Back::default();
+        let mut left: Vec<(String, Stays)> = Vec::new();
         let mut chosen: Vec<&Change> = Vec::new();
         let (unseen, changes): (Vec<&Change>, Vec<&Change>) =
             turn.changes.iter().partition(|change| change.is_unseen());
-        out.left.extend(unseen.iter().filter_map(|change| {
+        left.extend(unseen.iter().filter_map(|change| {
             Looked::at(&self.project.join(&change.path))?;
             Some((change.path.clone(), change.stays?))
         }));
         for (change, now) in changes.iter().zip(self.now(&changes)?) {
+            let asked = (leave && change.by_command).then_some(Stays::AsAsked);
             match now {
                 Now::AsBefore => {}
-                Now::Else => out.left.push((change.path.clone(), Stays::ChangedSince)),
-                Now::AsLeft => match change.stays {
-                    Some(why) => out.left.push((change.path.clone(), why)),
+                Now::Else => left.push((change.path.clone(), Stays::ChangedSince)),
+                Now::AsLeft => match change.stays.or(asked) {
+                    Some(why) => left.push((change.path.clone(), why)),
                     None => chosen.push(change),
                 },
             }
@@ -741,26 +769,45 @@ impl Copies {
             let was = change.was.as_ref().and_then(|was| was.blob.as_ref());
             let copied = was.is_none_or(|(_, blob)| readable.contains(blob));
             if !copied {
-                out.left.push((change.path.clone(), Stays::NoCopy));
+                left.push((change.path.clone(), Stays::NoCopy));
             }
             copied
         });
-        out.left.extend(
+        left.extend(
             without_what_is_in_the_way(&self.project, &mut chosen)
                 .into_iter()
                 .map(|path| (path, Stays::InTheWay)),
         );
-        if !chosen.is_empty() {
-            let failed = self.put_back(&chosen, into).inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(into);
-            })?;
-            out.kept = chosen.iter().any(|change| change.is.is_some());
-            for change in &chosen {
-                if failed.contains(&change.path) {
-                    out.left.push((change.path.clone(), Stays::Unwritable));
-                } else {
-                    out.back.push(change.path.clone());
-                }
+        left.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok((chosen, left))
+    }
+
+    /// Puts the files back that `turn` changed, each that still is as the turn
+    /// left it. Each of these is first copied to its path in the folder `into`,
+    /// which is not there yet: so whatever was in it is there still. Where they are
+    /// to `leave`, the ones stay that changed while a command ran.
+    ///
+    /// # Errors
+    ///
+    /// What kept every file from going back. None has changed then.
+    pub fn undo(&mut self, turn: &Turn, leave: bool, into: &Path) -> Result<Back, NoState> {
+        let (chosen, left) = self.parted(turn, leave)?;
+        let mut out = Back {
+            left,
+            ..Back::default()
+        };
+        if chosen.is_empty() {
+            return Ok(out);
+        }
+        let failed = self.put_back(&chosen, into).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(into);
+        })?;
+        out.kept = chosen.iter().any(|change| change.is.is_some());
+        for change in &chosen {
+            if failed.contains(&change.path) {
+                out.left.push((change.path.clone(), Stays::Unwritable));
+            } else {
+                out.back.push(change.path.clone());
             }
         }
         out.left.sort_by(|a, b| a.0.cmp(&b.0));
@@ -840,16 +887,28 @@ impl Copies {
         self.add(changed)?;
         self.store.kept += more;
         let tree = self.tree(&self.index())?;
-        let commit = git_reading(&self.project, &["rev-parse", "-q", "--verify", "HEAD"])
-            .filter(|said| said.status.success())
-            .map(|said| line(&said));
+        let (commit, branch) = self.head();
         self.files = Arc::clone(&files);
         Ok(State {
             tree,
             files,
             commit,
+            branch,
             at,
         })
+    }
+
+    /// The commit that the project is at, and the branch: neither before the first
+    /// commit, and no branch where a commit alone was checked out.
+    fn head(&self) -> (Option<String>, Option<String>) {
+        let asked = ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"];
+        let said = git_reading(&self.project, &asked).filter(|said| said.status.success());
+        let said = said.map_or_else(String::new, |said| {
+            String::from_utf8_lossy(&said.stdout).into_owned()
+        });
+        let mut lines = said.lines().map(str::to_owned);
+        let commit = lines.next();
+        (commit, lines.next().filter(|branch| branch != "HEAD"))
     }
 
     /// Takes the state whole into the other store, since the one in use is full.
@@ -1490,6 +1549,22 @@ fn stands_beside(path: &str) -> bool {
     digits.is_some_and(|it| !it.is_empty() && it.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// Why every file stays, where the turn left the project at another commit and on
+/// another branch, or on none. A commit that was made anew on the same branch is the
+/// turn's own.
+fn elsewhere(began: &State, ended: &State) -> Option<NoState> {
+    let moved = began.commit.is_some() && began.commit != ended.commit;
+    let there = ended.branch.as_deref();
+    if !moved || (there.is_some() && ended.branch == began.branch) {
+        return None;
+    }
+    let name = |branch: &str| {
+        let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+        name.to_owned()
+    };
+    Some(NoState::Elsewhere(there.map(name)))
+}
+
 /// Why `change`'s file stays at an undo, as far as that is known when the turn
 /// has ended. `calls` says when the turn's calls ran, and `wrote` names the files
 /// that its `edit`s and `write`s wrote. `theirs` says when the person's own
@@ -1889,7 +1964,7 @@ mod tests {
         let name = names.find(|name| !place.0.join(name).exists());
         let name = name.expect("a name");
         let before = place.files(&copies.project.to_string_lossy());
-        let back = copies.undo(turn, &place.0.join(&name));
+        let back = copies.undo(turn, false, &place.0.join(&name));
         let back = back.expect("it can be said");
         assert_eq!(back.kept, place.0.join(&name).exists());
         let kept = if back.kept {
@@ -2123,7 +2198,7 @@ mod tests {
         });
         let (after, into) = (place.all("project"), place.0.join("undone"));
         fs::create_dir_all(into.join("b")).expect("something in the way");
-        let said = copies.undo(&done, &into);
+        let said = copies.undo(&done, false, &into);
         assert!(matches!(said, Err(NoState::Failed(_))), "{said:?}");
         assert_eq!(place.all("project"), after);
         assert!(!into.exists());
@@ -2438,12 +2513,12 @@ mod tests {
         assert_eq!(done.changes.len(), 6);
     }
 
-    /// Where a turn left the project at a commit that does not come from the one
-    /// before, every file stays, and that is said: after a switch to another branch,
-    /// a commit made anew, and a reset. One on top of it stays, and so does the
-    /// project's first, and the files go back.
+    /// Where a turn left the project on another branch, every file stays, and that is
+    /// said: what differs there is the branch's. So it is at a commit on no branch. A
+    /// commit on the same branch stays, and the files go back: one on top of the one
+    /// before, one made anew, an older one after a reset, and the project's first.
     #[test]
-    fn a_turn_that_went_to_another_commit_leaves_the_files_there() {
+    fn a_turn_that_went_to_another_branch_leaves_the_files_there() {
         let place = Place::repository("elsewhere");
         place.write("a", "one\n");
         place.commit();
@@ -2454,30 +2529,44 @@ mod tests {
         }
         let mut copies = place.copies();
         for moves in [
-            &["reset", "-q", "--hard", "HEAD~1"][..],
-            &["commit", "-q", "--amend", "-m", "anew"],
-            &["checkout", "-q", "other"],
+            &["commit", "-q", "--allow-empty", "-m", "on top"][..],
+            &["commit", "-q", "--amend", "--allow-empty", "-m", "anew"],
+            &["reset", "-q", "--hard", "HEAD~2"],
         ] {
+            let before = place.all("project");
+            let done = turn(&mut copies, || {
+                place.git(moves);
+                place.write("a", &format!("{moves:?}\n"));
+            });
+            assert!(done.commit.is_some());
+            let ahead = copies.ahead(&done).expect("it would go back");
+            assert_eq!(ahead.by_command, named(&["a"]), "a command did it");
+            assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+            assert_eq!(place.all("project"), before, "{moves:?}");
+        }
+        for (moves, why) in [
+            (&["checkout", "-q", "other"][..], Some("other")),
+            (&["checkout", "-q", "--detach", "HEAD@{1}"][..], None),
+        ] {
+            place.git(&["checkout", "-q", "--", "."]);
             let done = turn(&mut copies, || {
                 place.git(moves);
                 place.write("new", &format!("{moves:?}\n"));
             });
             assert!(done.changes.iter().all(|change| !change.by_command));
+            let why = NoState::Elsewhere(why.map(str::to_owned));
+            assert_eq!(copies.ahead(&done), Err(why.clone()));
             let (before, into) = (place.all("project"), place.0.join("undone"));
-            assert_eq!(copies.undo(&done, &into), Err(NoState::Elsewhere));
+            assert_eq!(copies.undo(&done, false, &into), Err(why));
             assert_eq!(place.all("project"), before, "{moves:?}");
             assert!(!into.exists());
         }
-        for branch in ["other", "new"] {
-            let done = turn(&mut copies, || {
-                place.git(&["checkout", "-q", "-B", branch]);
-                place.write("a", branch);
-                place.commit();
-            });
-            assert!(done.commit.is_some());
-            assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
-        }
-        assert_eq!(place.all("project")["a"].1, b"one\n");
+        // A new branch at the same commit holds what the one before held.
+        let done = turn(&mut copies, || {
+            place.git(&["checkout", "-q", "-b", "new"]);
+            place.write("a", "new\n");
+        });
+        assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
         let place = Place::repository("first");
         place.write("a", "one\n");
         let mut copies = place.copies();
@@ -2487,6 +2576,56 @@ mod tests {
         });
         assert!(done.commit.is_some());
         assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+    }
+
+    /// Before an undo it can be asked what it would do, and nothing is done by that.
+    /// Of the files that a command may not have changed alone, a person can want that
+    /// they stay. The others go back then.
+    #[test]
+    fn what_an_undo_would_do_is_known_before_it() {
+        let place = Place::repository("ahead");
+        place.write(".gitignore", ".env\n");
+        for path in [".env", "edited", "gone", "ran", "since"] {
+            place.write(path, "before\n");
+        }
+        let mut copies = place.copies();
+        let changes = |wrote: &[&str], copies: &mut Copies| {
+            copies.begin().expect("a state");
+            let from = SystemTime::now();
+            for path in [".env", "edited", "made", "ran", "since"] {
+                place.write(path, "after\n");
+            }
+            place.remove("gone");
+            let wrote = named(wrote).into_iter().collect();
+            let call = (from, SystemTime::now());
+            copies.end((&[call], &wrote), Vec::new).expect("a state")
+        };
+        let done = changes(&[".env", "edited"], &mut copies);
+        place.write("since", "mine\n");
+        let after = place.all("project");
+        let ahead = copies.ahead(&done).expect("some would go back");
+        let left = [
+            (".env".to_owned(), Stays::Ignored),
+            ("since".to_owned(), Stays::ChangedSince),
+        ];
+        assert_eq!((ahead.goes, ahead.left), (true, left.to_vec()));
+        assert_eq!(ahead.by_command, named(&["made", "ran"]));
+        assert_eq!(place.all("project"), after);
+        let back = copies.undo(&done, true, &place.0.join("undone"));
+        let back = back.expect("some go back");
+        assert_eq!(back.back, named(&["edited", "gone"]));
+        let stay = |path: &str| (path.to_owned(), Stays::AsAsked);
+        assert_eq!(back.left[1..3], ["made", "ran"].map(stay));
+        for path in ["made", "ran"] {
+            assert_eq!(place.all("project")[path].1, b"after\n");
+        }
+        // What the turn did not change is no file of its that stays.
+        copies.begin().expect("a state");
+        place.write("ran", "mine\n");
+        let done = copies.end((&[long_ago()], &BTreeSet::new()), Vec::new);
+        let done = done.expect("a state");
+        assert_eq!(copies.ahead(&done), Ok(Ahead::default()));
+        assert_eq!(undo(&place, &mut copies, &done).left.len(), 1);
     }
 
     /// A turn that did not wait for the first copy cannot be taken back, and that is

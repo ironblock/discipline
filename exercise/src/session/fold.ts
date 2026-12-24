@@ -404,6 +404,10 @@ export interface UndoneNode extends Provenance {
   /** What they had said in it, and the files that they had attached. */
   readonly text: string;
   readonly files?: readonly FileRef[];
+  /** The last thing that the model said in it, as far as it came. Empty where it said nothing. */
+  readonly answer: string;
+  /** Whether a command of the model's ran in it: git's ignored files that it changed are not known. */
+  readonly ran: boolean;
   /** The files that are again as they were before it, and the ones that stay as they are, each with why; and how many more of each. */
   readonly back: readonly string[];
   readonly backMore: number;
@@ -415,6 +419,8 @@ export interface UndoneNode extends Provenance {
   readonly keptIn?: string;
   /** Why every file stays as it is, where none went back. */
   readonly allStay?: string;
+  /** The commands that it had left running, and that the undo stopped. */
+  readonly stopped: readonly string[];
   readonly endedAt: number;
 }
 
@@ -1938,13 +1944,15 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           });
         }
         case 'undone': {
-          const { undone, said } = slot;
+          const { undone, said, answer, ran } = slot;
           const files = said.flatMap((own) => own.files ?? []);
           return brand<UndoneNode>({
             kind: 'undone',
             id: id(undone.seq),
             text: said.map(({ text }) => text).join('\n\n'),
             ...(files.length > 0 ? { files } : {}),
+            answer,
+            ran,
             back: undone.back ?? [],
             backMore: undone.back_more ?? 0,
             left: undone.left ?? [],
@@ -1952,6 +1960,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(undone.commit !== undefined ? { commit: undone.commit } : {}),
             ...(undone.kept_in !== undefined ? { keptIn: undone.kept_in } : {}),
             ...(undone.all_stay !== undefined ? { allStay: undone.all_stay } : {}),
+            stopped: undone.stopped ?? [],
             endedAt: undone.t,
             ...provenance(undone, ...said),
           });

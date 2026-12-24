@@ -22,7 +22,7 @@ import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { PHASE_PROPOSED, PHASE_PROPOSED_WITH_MEMORY } from '../drive/served/phase-proposal.ts';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
 import { respelled } from '../drive/spelling.ts';
-import type { Command, Prompt } from '../drive/transport.ts';
+import type { AsksFirst, Command, Prompt } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import type { Session } from '../session/fold.ts';
 import type { Picking } from '../ui/Models.tsx';
@@ -45,7 +45,11 @@ const PICKING: Picking = {
   effort: async () => ({ ok: true }),
 };
 
-type PageArgs = Omit<SessionViewProps, 'session' | 'surface' | 'composer'> & { readonly session: () => Session };
+type PageArgs = Omit<SessionViewProps, 'session' | 'surface' | 'composer'> & {
+  readonly session: () => Session;
+  /** What the drive asks before an undo. */
+  readonly asks?: AsksFirst;
+};
 
 /**
  * The plain page: what a session's page is until its details are opened. One story for each of its states, since nothing
@@ -57,7 +61,7 @@ const meta = {
   parameters: { layout: 'fullscreen' },
   globals: { details: 'off' },
   args: { session: () => flag().session() },
-  render: ({ session, ...props }) => (
+  render: ({ session, asks, ...props }) => (
     <SessionView
       session={session()}
       surface={{ curtain: true, gaps: false }}
@@ -65,7 +69,7 @@ const meta = {
       composer={{
         phases: [],
         tangents: true,
-        dispatch: async (command) => (sent.push(command), { ok: true }),
+        dispatch: async (command) => (sent.push(command), asks && command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks } : { ok: true }),
         upload: async () => ({ ok: false, refused: 'not-a-png' }),
         paths: async () => ({ paths: ['src/', 'src/cli.rs', 'src/report.rs'] }),
         slashCommands: async () => ({ commands: [{ name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged.', from: 'person' }], left_out: [] }),
@@ -203,8 +207,8 @@ export const Copying: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    await expect(status(canvasElement)).toMatch(/^Copies the project’s files first, so that this turn can be taken back/);
-    await expect(line(canvasElement, 'npm test').textContent).toMatch(/^Waits to run/);
+    await expect(status(canvasElement)).toMatch(/^Copying the project’s files first, so that this turn can be taken back/);
+    await expect(line(canvasElement, 'npm test').textContent).toMatch(/^Waiting to run/);
     await plainly(canvasElement);
   },
 };
@@ -272,15 +276,42 @@ export const AsksBeforeUndo: Story = {
         .ends()
         .changes(['src/cli.ts', 'src/index.ts', 'src/report.ts'].map((path) => ({ path, added: 4, removed: 4, by_command: true })))
         .session(),
+    asks: { byCommand: ['src/cli.ts', 'src/index.ts', 'src/report.ts'], more: 0 },
   },
   play: async ({ canvasElement }) => {
     sent.length = 0;
     await read();
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
-    const asks = within(canvasElement).getByRole('alertdialog', { name: 'take the last turn back' });
+    const asks = await within(canvasElement).findByRole('alertdialog', { name: 'undo the last turn' });
     await expect(within(asks).getAllByRole('listitem').map((file) => file.textContent)).toEqual(['src/cli.ts', 'src/index.ts', 'src/report.ts']);
     await expect(asks.textContent).toContain('If you saved something in one of them then, that goes back too.');
-    await expect(sent).toEqual([]);
+    await expect(asks.textContent).toContain('Files that git ignores, such as .env or node_modules, are not looked at.');
+    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Undo, but leave these files', 'Cancel']);
+    await expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+    await plainly(canvasElement);
+  },
+};
+
+/** Where no file of the turn can go back, that is said before the conversation goes, and not after it. */
+export const AsksWithNoFile: Story = {
+  name: 'the person takes back a turn, and none of its files can go back',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Go to the old branch, and put a line in the README.')
+        .step({ calls: [{ name: 'bash', args: { command: 'git checkout old && echo "The old one." >> README.md' }, gave: '' }] })
+        .step({ says: 'You are on the old branch now.' })
+        .ends()
+        .changes([{ path: 'README.md', added: 1, removed: 0 }])
+        .session(),
+    asks: { left: [{ path: 'README.md' }, { path: 'src/cli.ts' }], more: 0, allStay: 'The turn switched the project to another branch, old.' },
+  },
+  play: async ({ canvasElement }) => {
+    await read();
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
+    const asks = await within(canvasElement).findByRole('alertdialog', { name: 'take back only the conversation' });
+    await expect(asks.textContent).toMatch(/^Take back only the conversation\?No file can go back\. The turn switched the project to another branch, old\.README\.mdsrc\/cli\.ts/);
+    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Cancel']);
     await plainly(canvasElement);
   },
 };
@@ -297,7 +328,7 @@ export const TakenBack: Story = {
         .asks('Now run it on port 5190, and\nput that in the settings.')
         .step({ says: 'It runs there.' })
         .ends()
-        .undoes({ back: ['src/main.rs', 'src/port.rs'], kept_in: '~/sessions/2026-01-03_tally/undone-1790000000000-9', left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
+        .undoes({ stopped: ['cargo run -- --port 5190'], back: ['src/main.rs', 'src/port.rs'], kept_in: '~/sessions/2026-01-03_tally/undone-1790000000000-9', left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
         .session(),
   },
   play: async ({ canvasElement }) => {
@@ -307,13 +338,14 @@ export const TakenBack: Story = {
       '.env stays as it is, because git ignores it, so there is no copy of what it was.',
       'README.md stays as it is, because it was changed after the turn.',
       'The turn’s commits stay, and the last one is 4f1c2d9.',
+      'The undo stopped a command that still ran in the background: cargo run -- --port 5190',
     ]);
     // The model has the turn before it, and that one can be taken back now.
     await expect(canvasElement.querySelectorAll('.ex-said')).toHaveLength(1);
-    await expect(within(canvasElement).getByRole('button', { name: 'Undo' }).getBoundingClientRect().bottom).toBeLessThan(back.getBoundingClientRect().top);
+    await expect(within(canvasElement).getByRole('button', { name: 'Undo this turn too' }).getBoundingClientRect().bottom).toBeLessThan(back.getBoundingClientRect().top);
     await plainly(canvasElement);
     await userEvent.click(back);
-    await expect(back.nextElementSibling?.textContent).toContain('put that in the settings.');
+    await expect(back.nextElementSibling?.textContent).toMatch(/put that in the settings\.It runs there\./);
     await expect(back.nextElementSibling?.textContent).toContain('As before the turn:src/main.rssrc/port.rsWhat the turn had written is in this folder:~/sessions/2026-01-03_tally/undone-1790000000000-9');
     await plainly(canvasElement);
   },

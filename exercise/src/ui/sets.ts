@@ -322,6 +322,7 @@ export const refusalOf = registry<Refusal>({
   'effort-fixed': { label: 'not taken: this session keeps the effort it started with', level: 'quiet' },
   // An undo (#1180).
   'nothing-to-undo': { label: 'not taken: there is no turn of this session to take back', level: 'quiet' },
+  'asks-first': { label: 'not taken yet: the drive asks first what is to become of the files', level: 'quiet' },
   'not-rebuilt': { label: 'not taken: the session’s log does not say how the conversation stood before that turn', level: 'warn' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },

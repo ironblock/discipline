@@ -359,12 +359,18 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
-  it('takes back a turn by its number, and says why serve did not (#1180)', async () => {
+  it('takes back a turn by its number, and says why serve did not, and what it asks first (#1180)', async () => {
     const posted: Record<string, unknown>[] = [];
-    const { transport } = stand({ commands: (body) => (posted.push(body), body['turn'] === 2 ? new Response('{"undone":40}', { status: 200 }) : new Response('{"refused":"stale"}', { status: 409 })) });
-    await expect(transport.dispatch({ kind: 'undo', turn: 2 })).resolves.toEqual({ ok: true });
-    await expect(transport.dispatch({ kind: 'undo', turn: 1 })).resolves.toEqual({ ok: false, refused: 'stale' });
-    expect(posted).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 1 }]);
+    const refusals = ['{"refused":"stale"}', '{"refused":"asks-first","by_command":["a.ts"],"more":2}', '{"refused":"asks-first","left":[{"path":".env","why":"ignored"}]}', '{"refused":"asks-first","all_stay":"It is late.","left":[]}'];
+    const { transport } = stand({ commands: (body) => (posted.push(body), body['files'] !== undefined ? new Response('{"undone":40}', { status: 200 }) : new Response(refusals.shift(), { status: 409 })) });
+    const undoes = (files?: 'back' | 'leave') => transport.dispatch({ kind: 'undo', turn: 2, ...(files ? { files } : {}) });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'stale' });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 2 } });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { left: [{ path: '.env', why: 'ignored' }], more: 0 } });
+    await expect(undoes()).resolves.toEqual({ ok: false, refused: 'asks-first', asks: { left: [], more: 0, allStay: 'It is late.' } });
+    await expect(undoes('leave')).resolves.toEqual({ ok: true });
+    await expect(undoes('back')).resolves.toEqual({ ok: true });
+    expect(posted.slice(3)).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2, files: 'leave' }, { kind: 'undo', turn: 2, files: 'back' }]);
   });
 
   it('asks serve for its server’s models, each once, and has none where serve has no list (#1182)', async () => {

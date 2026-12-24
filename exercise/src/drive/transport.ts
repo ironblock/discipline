@@ -10,7 +10,7 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { FileSource } from './files.ts';
-import type { LogLine, Open } from './log.ts';
+import type { FileStays, LogLine, Open } from './log.ts';
 import type { Model } from './shell.ts';
 
 /**
@@ -88,8 +88,11 @@ export type Command =
   | { readonly kind: 'correction'; readonly refused: number; readonly answer: 'accept' | 'reject' }
   /** The operator retires an entry of their own (#1050). */
   | { readonly kind: 'retire-entry'; readonly id: string }
-  /** The operator takes the last turn back (#1180), by its number, with the files that it changed. */
-  | { readonly kind: 'undo'; readonly turn: number }
+  /**
+   * The operator takes the last turn back (#1180), by its number, with the files that it changed. FILES answers what the
+   * drive asks first ({@link AsksFirst}): the files that changed while a command ran go back like the others, or stay.
+   */
+  | { readonly kind: 'undo'; readonly turn: number; readonly files?: 'back' | 'leave' }
   /** The operator picks another of the server's models (#1182): the next message goes to it. */
   | { readonly kind: 'change-model'; readonly model: string }
   /** The operator asks for another level of effort from the next message on (#1182): none is the server's own default. */
@@ -206,18 +209,29 @@ export type Refusal = Open<
   /** `diet`'s answer to a change of effort (#1182) in a session that keeps the one it started with. */
   | 'effort-fixed'
   /** `diet`'s answers to an undo (#1180): the session holds no turn; its log does not say how the conversation stood before
-   * the last one. */
+   * the last one; the person has to be asked first. */
   | 'nothing-to-undo'
   | 'not-rebuilt'
+  | 'asks-first'
 >;
 
 /**
+ * What a person has to know before an undo (#1180). These files would go back, and they changed while a command ran, so the
+ * person may have saved one of them then. Or no file can go back: `allStay` says why, where that is one reason for all, and
+ * otherwise each file has its own. MORE of them have no name here.
+ */
+export type AsksFirst =
+  | { readonly byCommand: readonly string[]; readonly more: number }
+  | { readonly left: readonly { readonly path: string; readonly why?: FileStays }[]; readonly more: number; readonly allStay?: string };
+
+/**
  * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
- * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
+ * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept), or with what an undo
+ * asks first.
  */
 export type Ack =
   | { readonly ok: true; readonly answer?: Readonly<Record<string, unknown>> }
-  | { readonly ok: false; readonly refused: Refusal; readonly entry?: string };
+  | { readonly ok: false; readonly refused: Refusal; readonly entry?: string; readonly asks?: AsksFirst };
 
 /** What an upload came to: the digest an ask names it by, and its size; or why it was not kept. */
 export type Uploaded = { readonly ok: true; readonly sha256: string; readonly bytes: number } | { readonly ok: false; readonly refused: Refusal };
