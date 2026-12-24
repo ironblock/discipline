@@ -31,6 +31,7 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
   - The older questions, after an error and after every ten steps (`trouble` and `open` in `interview_warrant`). The one after a long output (`evidence`) is asked once, because no other question runs beside the working model. The model answers it with `NONE`.
   - Answers through the record tools (`capture_modality = "tools"`), because a session answers in one way.
   - Two things that a person can do while the model works: move a running command to the background, and take back a message that the model has not read yet. A scenario has no step for them.
+  - A picture that the model server refuses (`image_refused` in `request.retried`). Only a server that nobody registered is sent the message again without it.
   - A rebuild after a number of turns or at a share of the window, and a native summary (`native-summary.jsonl`).
   - What only an experiment turns on, such as `refill_session`, `sealed` and `call_changes`.
 - **Its replies are routed by `when`,** one for each request. A request that nobody wrote a reply for fails the run, and takes no other's.
