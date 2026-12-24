@@ -73,7 +73,7 @@ Then **Start session** keeps these seven things and starts a session. The next l
 | exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
 | Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
 
-The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
+The app asks you first when the model is working on a turn. The turn stops then, and what it changed in your files stays, because an undo ends with its session. The app also asks when a command of yours runs, which stops too. It asks the same when you quit it or close its window. On Linux the key is Ctrl, and Settings… is in the File menu.
 
 The first page of a session leads to the same list, with **Earlier sessions**, when the app has kept some. The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session that you ended is an old one like the others, and Cancel then says that the session has ended. A session in which nothing was asked is not listed.
 
@@ -134,7 +134,7 @@ The page renders model output and holds a credential, so its CSP (`tauri.conf.js
 
 When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does, and waits until the session has ended. The session's log is whole then. The app does not wait for the record. The sidecar goes on by itself, writes the record and exits, which can take minutes for a long session. The same happens when another session takes this one's place. The app kills a sidecar that has not ended its session after ten seconds. A `SIGKILL` of the app leaves the sidecar running.
 
-A logout or a restart of the Mac quits the app in the same way, so the log is whole then too. macOS can stop the sidecar before it has written the record. `diet-drive record` writes a lost record again from the log ([`diet/drive/BEGIN.md`](../../diet/drive/BEGIN.md)).
+A logout or a restart of the Mac quits the app in the same way, so the log is whole then too. The app does not ask you first then, whatever the session is doing, because a question that nobody answers would hold up the Mac. It does not ask for a signal either. macOS can stop the sidecar before it has written the record. `diet-drive record` writes a lost record again from the log ([`diet/drive/BEGIN.md`](../../diet/drive/BEGIN.md)).
 
 When a profile names a port, its sidecar holds that port until it exits. When you open the app again before that, the start fails. The window then says that the address is in use, and no file is emptied. **Try again** works once the record is written.
 
