@@ -15,7 +15,7 @@ import { ENTER, place } from './placement.ts';
 import type { Placed, Side, Span } from './placement.ts';
 import { Composer } from './Composer.tsx';
 import { EffortLevel } from './Effort.tsx';
-import { GoesOn } from './GoesOn.tsx';
+import { EarlierSessions, GoesOn } from './GoesOn.tsx';
 import type { Box, ComposerProps } from './Composer.tsx';
 import { Memory, isUnseen } from './Memory.tsx';
 import { chain } from './chain.ts';
@@ -60,6 +60,8 @@ export interface SessionViewProps {
   readonly composer?: Omit<ComposerProps, 'state' | 'phase'>;
   /** Opens the session that this one goes on from, to read. Absent: the page has no way to it. */
   readonly onReadEarlier?: () => Promise<void>;
+  /** Shows the list of the kept sessions. Absent: the page has no way to it, or none is kept. */
+  readonly onSessions?: () => Promise<void>;
   /** A recording plays here, which takes no message: the plain page has no box then. */
   readonly playing?: boolean;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
@@ -110,7 +112,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, playing = false, follow = false, approving = NOTHING_WAITS, files, wrapPreview, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, onSessions, playing = false, follow = false, approving = NOTHING_WAITS, files, wrapPreview, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -753,16 +755,19 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     {plain ? (
                       // A server that has stopped by then is said over it.
                       era.index === 0 && era.nodes.every((node) => node.kind === 'server') && session.state === 'awaiting' && !session.goesOnFrom ? (
-                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} />
+                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} {...(onSessions ? { onSessions } : {})} />
                       ) : null
                     ) : era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' ? (
-                      <p className="ex-hint">
-                        Your turn. Ask for something, and the answer lands here.
-                        {/* Only a session that interviews has side calls to promise (BEGIN's dry run: the floor's has none). */}
-                        {session.levers.table?.['fork_warrant'] === 'none'
-                          ? null
-                          : ' Behind the curtain, side calls run in the slots to the right while you read, and what they learn lands in working memory.'}
-                      </p>
+                      <>
+                        <p className="ex-hint">
+                          Your turn. Ask for something, and the answer lands here.
+                          {/* Only a session that interviews has side calls to promise (BEGIN's dry run: the floor's has none). */}
+                          {session.levers.table?.['fork_warrant'] === 'none'
+                            ? null
+                            : ' Behind the curtain, side calls run in the slots to the right while you read, and what they learn lands in working memory.'}
+                        </p>
+                        {onSessions && !session.goesOnFrom ? <EarlierSessions onOpen={onSessions} /> : null}
+                      </>
                     ) : null}
                     {era.nodes.filter((node) => shown.has(node.id)).map((node, i, nodes) => {
                       const branches = session.branches.get(node.id) ?? [];

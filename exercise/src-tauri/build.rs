@@ -13,6 +13,7 @@ fn main() {
             "open_settings",
             "try_again",
             "go_back",
+            "open_sessions",
             "list_sessions",
             "read_session",
             "show_session",

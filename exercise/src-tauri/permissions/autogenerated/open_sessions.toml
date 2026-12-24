@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-sessions"
+description = "Enables the open_sessions command without any pre-configured scope."
+commands.allow = ["open_sessions"]
+
+[[permission]]
+identifier = "deny-open-sessions"
+description = "Denies the open_sessions command without any pre-configured scope."
+commands.deny = ["open_sessions"]

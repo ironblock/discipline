@@ -27,7 +27,10 @@
 //! session from its log (`serve --resume`), in its own project folder, with the
 //! server and the model that the settings hold. The page of an old session draws
 //! what a model wrote, as a session's does. So it is given that session's log and
-//! pictures, and it can ask to go on with that session and with no other.
+//! pictures, and it can ask to go on with that session and with no other. The page
+//! of the session that runs can have the list shown ([`open_sessions`]), which its
+//! first page offers when something is kept (`?sessions=yes`). It is told nothing
+//! of what is in it.
 //!
 //! The page names no path. The project folder is the one that the person picks
 //! in the system's own panel, which the shell opens, and every file that the
@@ -70,10 +73,14 @@
 //! The sidecar admits the webview's origin (`--allow-origin`), which `serve`
 //! answers across origins (#719's CORS). When the app exits, by a quit or by a
 //! termination signal, it ends the session and leaves `serve` to write its
-//! record ([`quit`]).
+//! record ([`quit`]). A person who quits, or closes the window, is asked first when
+//! the session is at something ([`may_quit`]). Nobody is asked for a signal, or when the
+//! system ends the app.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod leaving;
 mod login_shell;
 mod sessions;
 mod setup;
@@ -93,7 +100,9 @@ use tauri::http::HeaderMap;
 use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError, Response};
 use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{
+    AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
@@ -609,6 +618,10 @@ const QUIT_WAIT: Duration = Duration::from_secs(10);
 /// that is over. `diet-drive` gives them four seconds to end.
 const SERVERS_WAIT: Duration = Duration::from_secs(6);
 
+/// How long the page of a session that has started waits for the kept sessions to
+/// be looked through. It has no way to them when that takes longer.
+const EARLIER_WAIT: Duration = Duration::from_secs(1);
+
 /// The `Authorization` value for the drive, when it asks for one: held once
 /// the drive's start has read it, after the window opened.
 struct Credential(Mutex<Option<String>>);
@@ -937,15 +950,7 @@ fn go_back(app: AppHandle) {
 /// A sentence for the page to show, when the sessions cannot be listed.
 #[tauri::command]
 async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Value>, String> {
-    let dir = sessions_dir(&app)?;
-    let printed = if dir.is_dir() {
-        // The person's shell is asked first, away from the thread that others await on.
-        let _ = spawn_blocking(login_shell::env).await;
-        printed(diet_drive(&app, sessions::args(&dir))?.0).await
-    } else {
-        Vec::new()
-    };
-    let listed = sessions::listed(&dir, &printed)?;
+    let listed = kept_sessions(&app).await?;
     let mut now = page.now(&app)?;
     now.sessions = listed;
     let running = now.running();
@@ -954,6 +959,39 @@ async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Val
         .iter()
         .map(|old| old.told(running == Some(&old.folder)));
     Ok(told.collect())
+}
+
+/// The kept sessions, newest first, as `diet-drive` lists them.
+async fn kept_sessions(app: &AppHandle) -> Result<Vec<Old>, String> {
+    let dir = sessions_dir(app)?;
+    let printed = if dir.is_dir() {
+        // The person's shell is asked first, away from the thread that others await on.
+        let _ = spawn_blocking(login_shell::env).await;
+        printed(diet_drive(app, sessions::args(&dir))?.0).await
+    } else {
+        Vec::new()
+    };
+    sessions::listed(&dir, &printed)
+}
+
+/// Whether the app has kept a session to go back to, found out while another one
+/// starts.
+fn look_for_earlier(app: &AppHandle) -> std::sync::mpsc::Receiver<bool> {
+    let (told, has) = channel();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let kept = kept_sessions(&app).await.unwrap_or_default();
+        let _ = told.send(kept.iter().any(Old::was_asked));
+    });
+    has
+}
+
+/// The list of the kept sessions, as the menu opens it. The page of the session that
+/// runs draws what a model wrote, so it is told nothing of them.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn open_sessions(app: AppHandle) {
+    show(&app, Now::open_sessions);
 }
 
 /// The kept session that the list names ID, opened to read.
@@ -1102,6 +1140,7 @@ fn main() {
             open_settings,
             try_again,
             go_back,
+            open_sessions,
             list_sessions,
             read_session,
             show_session,
@@ -1118,6 +1157,14 @@ fn main() {
                 std::process::exit(1);
             }
             Ok(())
+        })
+        // The window is the app's only one, so closing it is a quit.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && !may_quit(window.app_handle())
+            {
+                api.prevent_close();
+            }
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|why| {
@@ -1303,34 +1350,76 @@ fn pick_folder(app: &AppHandle, from: Option<&str>) -> Option<String> {
     picked.to_str().map(str::to_owned)
 }
 
-/// Whether the session may be ended now. When a turn is running, the person is
-/// asked, since the turn is lost. Never on the main thread, which draws the
-/// question.
-fn may_end(app: &AppHandle) -> bool {
-    let running = locked(&app.state::<Sidecar>().inner().0)
+/// What a session is at that ends with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    /// The model is on a turn.
+    Turn,
+    /// A command of the person's own runs.
+    Command,
+}
+
+/// The question before WORK ends with its session: its title, what it says, and what
+/// the button that agrees says. An undo ends with the session too, so nothing takes
+/// back what a turn has changed by then.
+fn question(work: Work) -> [&'static str; 3] {
+    match work {
+        Work::Turn => [
+            "End the running turn?",
+            "The model is still working. Its turn stops, and what it changed in your files stays.",
+            "End the Turn",
+        ],
+        Work::Command => [
+            "Stop the running command?",
+            "A command of yours is still running. It stops with this session.",
+            "Stop the Command",
+        ],
+    }
+}
+
+/// What the session is at that would end with it, when it is at something.
+fn under_way(app: &AppHandle) -> Option<Work> {
+    let (listening, authorization) = locked(&app.state::<Sidecar>().inner().0)
         .as_ref()
-        .and_then(|held| Some((held.listening.clone()?, held.authorization.clone())));
-    let Some((listening, authorization)) = running else {
+        .and_then(|held| Some((held.listening.clone()?, held.authorization.clone())))?;
+    work_of(&listening, authorization.as_deref())
+}
+
+/// Whether the session may be ended now. When it is at something, the person is
+/// asked. Never on the main thread, which draws the question.
+fn may_end(app: &AppHandle) -> bool {
+    let Some(work) = under_way(app) else {
         return true;
     };
-    if turn_of(&listening, authorization.as_deref()).is_none() {
-        return true;
-    }
     let Some(_asking) = Asking::begin() else {
         return false;
     };
+    let [title, says, agrees] = question(work);
     app.dialog()
-        .message(
-            "The model is working on a turn. Another session takes this one's place, and the \
-             turn is lost.",
-        )
-        .title("End the running turn?")
+        .message(says)
+        .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "End the Turn".to_owned(),
+            agrees.to_owned(),
             "Cancel".to_owned(),
         ))
         .blocking_show()
+}
+
+/// Whether the app may end at once, for a person who quits or closes its window. When
+/// the session is at something, they are asked on another thread, since this one draws
+/// the window, and the app ends once they agree.
+fn may_quit(app: &AppHandle) -> bool {
+    if under_way(app).is_none() {
+        return true;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if may_end(&app) {
+            app.exit(0);
+        }
+    });
+    false
 }
 
 /// The setup page, filled in with what is kept.
@@ -1348,6 +1437,13 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     // ended then too; only a SIGKILL leaves it running.
     let quit = handle.clone();
     ctrlc::set_handler(move || quit.exit(0)).map_err(|why| why.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let quits = handle.clone();
+        if let Err(why) = leaving::ask_first(move || may_quit(&quits)) {
+            eprintln!("exercise: {why}");
+        }
+    }
     // A click on a notification (#1049) brings the page's window forward.
     let clicked = handle.clone();
     handle
@@ -1489,6 +1585,8 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         })
         .transpose()?;
     let titlebar = now(app).titlebar;
+    let earlier = look_for_earlier(app);
+    let has_earlier = || earlier.recv_timeout(EARLIER_WAIT).unwrap_or(false);
     // Before the handover, since the person's shell may take a while to answer.
     if !matches!(drive, Drive::Remote(_)) {
         login_shell::env();
@@ -1510,7 +1608,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         }
         locked(&app.state::<Credential>().inner().0).clone_from(&authorization);
         let args = match &drive {
-            Drive::Remote(url) => return page(url, titlebar),
+            Drive::Remote(url) => return page(url, titlebar, has_earlier()),
             Drive::Profile(profile) => profile_args(profile, auth.as_ref()),
             Drive::Own(setup) => {
                 let folder = own_folder(app, setup)?;
@@ -1529,7 +1627,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
         spawn(app, mine, args, stdin.as_deref(), authorization)?
     };
-    page(&sidecar(app, mine, events)?, titlebar)
+    page(&sidecar(app, mine, events)?, titlebar, has_earlier())
 }
 
 /// A new folder for the log and the record of the session that SETUP starts.
@@ -2031,9 +2129,20 @@ fn is_over(body: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(body).is_ok_and(|state| state["session"] == "ended")
 }
 
-/// The turn that the session at LISTENING is on, when one runs.
-fn turn_of(listening: &str, authorization: Option<&str>) -> Option<u64> {
-    running_turn(&state_of(listening, authorization)?)
+/// What the session at LISTENING is at that would end with it.
+fn work_of(listening: &str, authorization: Option<&str>) -> Option<Work> {
+    work(&state_of(listening, authorization)?)
+}
+
+/// What `GET /state` says that the session is at: a turn, or else a command of the
+/// person's own.
+fn work(body: &str) -> Option<Work> {
+    if running_turn(body).is_some() {
+        return Some(Work::Turn);
+    }
+    let state = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let commands = state["shells"].as_u64()?;
+    (commands > 0).then_some(Work::Command)
 }
 
 /// A `POST /commands` of `body`, with the credential when there is one, as
@@ -2111,11 +2220,13 @@ fn csp_admits(listening: &str) -> bool {
     })
 }
 
-/// The bundle's page, told its drive by `?drive=<url>`.
-fn page(drive: &str, titlebar: Option<f64>) -> Result<String, String> {
+/// The bundle's page, told its drive by `?drive=<url>`, and whether there are EARLIER
+/// sessions for its first page to lead to.
+fn page(drive: &str, titlebar: Option<f64>, earlier: bool) -> Result<String, String> {
     let edge = edge(titlebar);
     let mut said = vec![("drive", drive)];
     said.extend(edge.as_deref().map(|edge| ("titlebar", edge)));
+    said.extend(earlier.then_some(("sessions", "yes")));
     page_with(&said)
 }
 
@@ -2145,10 +2256,10 @@ mod tests {
 
     use super::{
         Auth, Drive, Held, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page,
-        Setup, Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive,
-        locked, no_server, old_file, old_log, openable, page, profile_args, quit, remote,
-        running_turn, sessions, shell_page, show, starting_page, status_of, stopped, turn_of,
-        until_servers_end,
+        Setup, Shell, Work, basic, chosen_auth, command_request, counted, csp_admits, end,
+        kept_drive, locked, no_server, old_file, old_log, openable, page, profile_args, question,
+        quit, remote, running_turn, sessions, shell_page, show, starting_page, status_of, stopped,
+        until_servers_end, work, work_of,
     };
 
     fn setup() -> Setup {
@@ -3066,13 +3177,40 @@ mod tests {
         assert_eq!(exit_code(events), None);
     }
 
-    /// The person is asked before a session ends only while a turn runs.
+    /// The person is asked before a session ends only while it is at something.
     #[test]
-    fn a_turn_that_runs_is_known_from_the_session_itself() {
+    fn what_a_session_is_at_is_known_from_the_session_itself() {
         let (at, _) = serve(&[RUNNING]);
-        assert_eq!(turn_of(&at, None), Some(3));
-        let (at, _) = serve(&["HTTP/1.1 200 OK\r\n\r\n{\"session\":\"idle\"}"]);
-        assert_eq!(turn_of(&at, None), None);
+        assert_eq!(work_of(&at, None), Some(Work::Turn));
+        let (at, _) = serve(&["HTTP/1.1 200 OK\r\n\r\n{\"session\":\"running\",\"shells\":1}"]);
+        assert_eq!(work_of(&at, None), Some(Work::Command));
+        let (at, _) = serve(&["HTTP/1.1 200 OK\r\n\r\n{\"session\":\"running\",\"shells\":0}"]);
+        assert_eq!(work_of(&at, None), None);
+    }
+
+    /// The question says what becomes of the turn and of the files. The model's turn
+    /// comes before a command that the person runs beside it.
+    #[test]
+    fn the_question_says_what_stops_and_what_stays() {
+        let both = r#"{"turn":{"number":3,"state":"running"},"shells":2}"#;
+        assert_eq!(work(both), Some(Work::Turn));
+        assert_eq!(
+            question(Work::Turn),
+            [
+                "End the running turn?",
+                "The model is still working. Its turn stops, and what it changed in your files \
+                 stays.",
+                "End the Turn",
+            ]
+        );
+        assert_eq!(
+            question(Work::Command),
+            [
+                "Stop the running command?",
+                "A command of yours is still running. It stops with this session.",
+                "Stop the Command",
+            ]
+        );
     }
 
     #[test]
@@ -3226,16 +3364,21 @@ mod tests {
     fn the_drive_page_names_the_traffic_lights_edge_for_the_header() {
         let drive = "http://127.0.0.1:7801";
         assert_eq!(
-            page(drive, Some(77.2)).as_deref(),
+            page(drive, Some(77.2), false).as_deref(),
             Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801&titlebar=78")
         );
         for none in [None, Some(0.0), Some(f64::NAN)] {
             assert_eq!(
-                page(drive, none).as_deref(),
+                page(drive, none, false).as_deref(),
                 Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801"),
                 "{none:?}"
             );
         }
+        // Where something is kept, the first page has a way to it.
+        assert_eq!(
+            page(drive, None, true).as_deref(),
+            Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801&sessions=yes")
+        );
     }
 
     /// The page's window is granted the shell's own commands, and the two of
@@ -3266,6 +3409,7 @@ mod tests {
                 "allow-open-settings",
                 "allow-try-again",
                 "allow-go-back",
+                "allow-open-sessions",
                 "allow-list-sessions",
                 "allow-read-session",
                 "allow-show-session",

@@ -7414,7 +7414,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// `corrections` not yet answered (#1050), by their `patch.refused`
     /// lines' `seq`; the operator's `queued_fork` waiting for the turn's
     /// next request boundary (N4), its `question` and `posted_at`; the last
-    /// `seq`; how many of its `mcp_servers` have not ended (#1184); and
+    /// `seq`; how many `shells` run, the operator's own commands; how many
+    /// of its `mcp_servers` have not ended (#1184); and
     /// whether it is `idle`: no turn running, nothing in
     /// flight, nothing queued, no prompt waiting, and the files that the last
     /// turn changed named (#1180). And where the session
@@ -7511,6 +7512,8 @@ impl<S: Streaming + 'static> Session<S> {
                     ("warming", Value::Boolean(state.warming.is_some())),
                 ]),
             ),
+            // The operator's own commands, which end with the session.
+            ("shells", number(state.shells.running().len() as u64)),
             // They end once the session has, which may take some seconds.
             (
                 "mcp_servers",
