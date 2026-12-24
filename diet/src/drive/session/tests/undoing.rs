@@ -1243,6 +1243,54 @@ fn stores(dir: &Path) -> usize {
         .count()
 }
 
+/// Whoever asks the server to wait until the session rests is answered as soon as
+/// the files have been looked at, also after a turn that changed none. No line says
+/// so then, and the answer does not wait for the server's next heartbeat.
+#[test]
+fn a_wait_for_rest_ends_with_the_look_at_the_files_though_no_line_says_so() {
+    use crate::drive::serve::{Config, Server};
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    let (tree, dir) = (scratch("undo-rest-tree"), scratch("undo-rest"));
+    furnished(&tree);
+    let (_, session) = told(&tree, &dir);
+    let state = session.shared.lock();
+    let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
+    drop(state);
+    let session = Arc::new(session);
+    let config = Config::default();
+    let beats = config.heartbeat;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+    let server = Server::start(listener, Arc::clone(&session), config, |_| String::new())
+        .expect("the server starts");
+    let kept = copies.lock().expect("no panic");
+    session.ask(&Told::to(1, ""), None).expect("accepted");
+    let lines = wait_until(&session, "the turn", settled).len();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| {
+            let (begun, address) = (Instant::now(), server.addr());
+            let mut asked = TcpStream::connect(address).expect("connected");
+            write!(
+                asked,
+                "GET /wait?until=idle&timeout=60 HTTP/1.1\r\nHost: {address}\r\n\r\n"
+            )
+            .expect("asked");
+            let mut said = String::new();
+            asked.read_to_string(&mut said).expect("answered");
+            (said.contains("\"idle\":true"), begun.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!waits.is_finished(), "nobody has looked at the files yet");
+        drop(kept);
+        let (idle, took) = waits.join().expect("no panic");
+        assert!(idle && took < beats / 2, "{took:?}");
+    });
+    assert_eq!(session.events_from(0).len(), lines, "no line came");
+    drop(server);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
 /// An undo waits until the files are copied as the turn left them, however soon it
 /// comes, and so does whoever waits for the session to rest. And where the session
 /// ends first, no line comes after its end.
