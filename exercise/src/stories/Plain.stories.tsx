@@ -1068,7 +1068,7 @@ export const RoomNotNeeded: Story = {
   name: 'the context was rebuilt, and the model has all of a short conversation',
   args: { session: () => flag().refills({ carried_entries: 2, carried_turns: 1 }).asks('Now add the flag to the README.').step({ says: 'I add it under Options.' }).ends().session() },
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.ex-between')?.textContent).toBe('The context was rebuilt, and the model still has all of this conversation.');
+    await expect(canvasElement.querySelector('.ex-between')?.textContent).toBe('The context was rebuilt, and the model still has all that it had.');
     await plainly(canvasElement);
   },
 };

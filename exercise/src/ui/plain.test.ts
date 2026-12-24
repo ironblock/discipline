@@ -407,7 +407,7 @@ describe('what an undo takes back', () => {
 });
 
 describe('what a rebuild of the context left the model', () => {
-  const WHOLE = 'The context was rebuilt, and the model still has all of this conversation.';
+  const WHOLE = 'The context was rebuilt, and the model still has all that it had.';
   const LESS = 'To make room, the model now works from notes on the older messages. You can still read them above.';
   const NO_NOTES = 'To make room, the model let go of its older work. You can still read it above.';
   const turn = (day: Day) => day.asks('Go on.').step({ says: 'Done.' }).ends();
@@ -457,8 +457,8 @@ describe('what a rebuild of the context left the model', () => {
     const after = (day: Day) => roomMade({ ...day.session(), goesOnFrom: { opened: 1, turns: 12 } }, 1);
     const kept = (carried_turns: number, carried_entries = 1) => after(turn(new Day()).refills({ carried_entries, carried_turns }));
     expect(kept(13)).toBe(WHOLE);
-    expect(kept(12)).toBe('To make room, the model now works from notes on the older messages. You can still read them, here or in the earlier session.');
-    expect(kept(12, 0)).toBe('To make room, the model let go of its older work. You can still read it, here or in the earlier session.');
+    expect(kept(12)).toBe('To make room, the model now works from notes on the older messages. You can still read them, here or in an earlier session.');
+    expect(kept(12, 0)).toBe('To make room, the model let go of its older work. You can still read it, here or in an earlier session.');
     // A rebuild while a turn of this session runs.
     const running = (steps: Record<string, number>) => after(new Day().asks('And the tests.').step({ calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' }] }).refills({ at_turn: 1, carried_entries: 1, carried_turns: 12, turn_steps_compacted: 0, ...steps }));
     expect(running({ turn_steps_kept: 1 })).toBe(WHOLE);

@@ -486,16 +486,19 @@ export function roomMade(session: Pick<Session, 'eras' | 'goesOnFrom'>, era: num
   const made = session.eras[era]?.meditation;
   const moved = made?.phase && made.phase.from !== made.phase.to ? `The model moved on to ${made.phase.to}. ` : '';
   if (made?.notesAlone) return `${moved}The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.`;
-  if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all of this conversation.`;
-  // What was said in an earlier session is not on this page.
-  const there = session.goesOnFrom ? ', here or in the earlier session' : ' above';
+  if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all that it had.`;
+  // What was said in an earlier session is not on this page. That one may go on from another.
+  const there = session.goesOnFrom ? ', here or in an earlier session' : ' above';
   // The notes are what working memory holds, or a summary that the model wrote. There may be neither.
   return made?.summary || (made?.carried?.entries ?? 0) > 0
     ? `${moved}To make room, the model now works from notes on the older messages. You can still read them${there}.`
     : `${moved}To make room, the model let go of its older work. You can still read it${there}.`;
 }
 
-/** Whether all that the model had since the session began rode along: each turn whole, and each step of the one that runs. */
+/**
+ * Whether all that the model had rode along: each turn since the session began, and each step of the one that runs. An
+ * output that an earlier rebuild cut to a line rode as that line.
+ */
 function rodeWhole({ eras, goesOnFrom }: Pick<Session, 'eras' | 'goesOnFrom'>, era: number): boolean {
   const made = eras[era]?.meditation;
   if (!made?.carried) return false;
