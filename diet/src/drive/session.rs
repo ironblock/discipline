@@ -3203,6 +3203,17 @@ impl State {
                 || self.files.as_ref().is_none_or(undoing::Files::rests))
     }
 
+    /// Whether an `end` is taken now ([`Session::end`]). It is refused while
+    /// anything else runs.
+    fn takes_an_end(&self) -> bool {
+        match self.settlement {
+            Settlement::Awaiting => true,
+            Settlement::Turn => self.waiting.as_ref().is_some_and(|w| w.answer.is_none()),
+            Settlement::Capture => self.forking.is_some() || self.pool_busy(),
+            Settlement::Ended => false,
+        }
+    }
+
     /// How many cut forks are in flight beside a trunk request (#782), in a
     /// session whose forks run during the turn; `None` otherwise.
     fn trunk_beside(&self) -> Option<u32> {
@@ -7129,13 +7140,7 @@ impl<S: Streaming + 'static> Session<S> {
         let mut state = self.shared.lock();
         // The operator's own commands end first, each with what it printed,
         // when the session ends below.
-        let ends = match state.settlement {
-            Settlement::Awaiting => true,
-            Settlement::Turn => state.waiting.as_ref().is_some_and(|w| w.answer.is_none()),
-            Settlement::Capture => state.forking.is_some() || state.pool_busy(),
-            Settlement::Ended => false,
-        };
-        if ends && !state.shells.running().is_empty() {
+        if state.takes_an_end() && !state.shells.running().is_empty() {
             state.shells.stop_all();
             let run = |state: &mut State| !state.shells.running().is_empty();
             let wait = self
@@ -7183,6 +7188,34 @@ impl<S: Streaming + 'static> Session<S> {
             stop.ask();
         }
         outcome
+    }
+
+    /// End the session whatever it is at, for an operator who is gone (#1252). They
+    /// would stop what runs first, since [`Self::end`] is refused meanwhile, and so
+    /// does this. It returns once the session has ended.
+    pub fn end_anyway(&self) {
+        let mut state = self.shared.lock();
+        while state.settlement != Settlement::Ended {
+            // One that was taken already ends the session once what ran has stopped.
+            let ends =
+                state.settlement == Settlement::Awaiting || (state.takes_an_end() && !state.ending);
+            let flight = state.flight.as_ref();
+            let runs = flight.is_some_and(|flight| !flight.cancel.is_asked());
+            let turn = state.turns;
+            drop(state);
+            if ends {
+                let _ = self.end(None);
+            } else if runs {
+                let _ = self.cancel(turn, None);
+            }
+            let goes_on = |state: &mut State| state.settlement != Settlement::Ended;
+            let waited = self.shared.changed.wait_timeout_while(
+                self.shared.lock(),
+                Duration::from_millis(50),
+                goes_on,
+            );
+            state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     /// Answer the prompt waiting on call `call` (#298 point 8): `decline`
@@ -37438,6 +37471,71 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "the session's end", ended);
         assert_eq!(returned(&log), [unsent]);
         reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A session whose operator is gone ends whatever it is at (#1252): at rest,
+    /// while the model answers, while a prompt waits for them, and while the model is
+    /// asked before a rebuild. What runs is stopped first, as they would stop it, so
+    /// no `end` is refused. The model is asked nothing more, and a message that waits
+    /// comes back unsent.
+    #[test]
+    fn a_session_whose_operator_is_gone_ends_whatever_it_is_at() {
+        let tree = scratch("nobody-there");
+        let gate = Gate::new();
+        let calls = || bash("call-1", "touch made");
+        let asked = |session: &Session<Canned>| {
+            session.ask("look", None).expect("accepted");
+        };
+
+        let at_rest = Session::open(Canned::new([deltas(&["Hi."])]), template());
+        asked(&at_rest);
+        wait_until(&at_rest, "the turn", settled);
+
+        let answer = vec![Step::Hold(gate.clone()), calls()];
+        let answering = wrapping(&tree, vec![answer, deltas(&["never"])], Vec::new());
+        asked(&answering);
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
+        let unsent = held(&answering, "use pnpm");
+
+        let prompting = Session::open_looping(
+            Canned::new([vec![calls()], deltas(&["never"])]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
+        );
+        asked(&prompting);
+        waiting_on(&prompting);
+
+        let gate = Gate::new();
+        let rows = vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())];
+        let rebuilt = rebuilding(&tree, true, vec![deltas(&["It is there."]), rows]);
+        asked(&rebuilt);
+        wait_until(&rebuilt, "the turn", settled);
+        rebuilt.declare_meditation(None).expect("admitted");
+        assert!(gate.wait_for_a_waiter(), "nothing was asked first");
+
+        for (session, requests, last_turn, back) in [
+            (&at_rest, 1, SettleReason::Final, vec![]),
+            (&answering, 1, SettleReason::Cancelled, vec![unsent]),
+            (&prompting, 1, SettleReason::Cancelled, vec![]),
+            (&rebuilt, 2, SettleReason::Final, vec![]),
+        ] {
+            session.end_anyway();
+            let log = session.events_from(0);
+            assert!(ended(&log), "{log:#?}");
+            assert_eq!(settled_as(&log), Some(last_turn), "{log:#?}");
+            assert_eq!(returned(&log), back);
+            assert_eq!(session.shared.transport.sent().len(), requests);
+            let refused = |logged: &Logged| matches!(logged.event, Event::Refused { .. });
+            assert!(!log.iter().any(refused), "{log:#?}");
+            assert!(rebuilds(&log).is_empty(), "{log:#?}");
+            reads_whole(session);
+            // It has ended, so there is nothing more to end.
+            session.end_anyway();
+            assert_eq!(session.events_from(0).len(), log.len());
+        }
+        assert!(!tree.join("made").exists(), "a command ran");
         tidy(&[&tree]);
     }
 
