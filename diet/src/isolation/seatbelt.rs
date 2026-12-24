@@ -544,11 +544,9 @@ impl Seatbelt {
                 said: "nothing was composed".to_owned(),
             });
         };
-        let output =
-            super::output_of(|| Command::new(program).args(rest).output()).map_err(|why| {
-                Unavailable::ProfileRefused {
-                    said: format!("{program} could not be run: {why}"),
-                }
+        let output = super::output_of(|| super::said_by(Command::new(program).args(rest)))
+            .map_err(|why| Unavailable::ProfileRefused {
+                said: format!("{program} could not be run: {why}"),
             })?;
         if output.status.success() {
             return Ok(self);
@@ -606,6 +604,11 @@ const KILL: &str = "/bin/kill";
 /// A `kill` command, by absolute path.
 pub(super) fn kill() -> Command {
     Command::new(KILL)
+}
+
+/// Ask every process of `group` to end.
+pub(crate) fn term_group(group: u32) {
+    let _ = super::said_by(kill().args(["-TERM", "--", &format!("-{group}")]));
 }
 
 /// Kill every process of `group`.

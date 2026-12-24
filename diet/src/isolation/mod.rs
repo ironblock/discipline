@@ -994,7 +994,9 @@ impl Confinement {
         };
 
         let (mut child, printed) = spawned(|| {
-            let (stdout, stderr) = (std::io::pipe()?, std::io::pipe()?);
+            // No other program starts before these are private ([`started`]).
+            let pipes = || Ok::<_, std::io::Error>((std::io::pipe()?, std::io::pipe()?));
+            let (stdout, stderr) = one_at_a_time(pipes)?;
             let mut command = Command::new(program);
             // Only the variables the policy names, on every backend (#29,
             // planning 5981606817). Before this the command inherited the
@@ -1219,7 +1221,7 @@ pub fn remove_left_behind(dir: &Path) {
     use crate::drive::background::{DIR_NAMED, runs_in};
     let named = [SPILL_NAMED, policy::TMPDIR_NAMED, DIR_NAMED];
     remove_kept(dir, &named, |process, path| {
-        let asked = seatbelt::kill().args(["-0", "--", process]).output();
+        let asked = said_by(seatbelt::kill().args(["-0", "--", process]));
         let runs = asked.is_ok_and(|asked| asked.status.success());
         !runs && !runs_in(path)
     });
@@ -1658,8 +1660,7 @@ fn collected(
                 (limit.warn)();
             }
             if ran >= limit.after {
-                let target = format!("-{group}");
-                let _ = seatbelt::kill().args(["-TERM", "--", &target]).output();
+                seatbelt::term_group(group);
                 let grace = Instant::now() + TERM_GRACE;
                 let mut ended = child.try_wait()?;
                 while ended.is_none() && Instant::now() < grace {
@@ -1840,20 +1841,52 @@ mod tests {
         parts.iter().map(|part| (*part).to_owned()).collect()
     }
 
-    /// No program starts while another one is being started: no command, and no git
-    /// that is read to its end.
+    /// No program starts while another one is being started: no command, and nothing
+    /// that a session reads to its end. The other one could run on and hold that
+    /// open, and the session would wait for as long.
     #[test]
     fn programs_start_one_at_a_time() {
-        let command = || {
-            let mut leads = process::Command::new("true");
-            let mut child = seatbelt::spawn_leading_a_group(&mut leads).expect("it starts");
-            child.wait().expect("it ends");
-        };
-        let git = || {
-            let said = crate::drive::tool_loop::git_reading(Path::new("."), &["--version"]);
-            assert!(said.is_some());
-        };
-        for starts in [&command as &dyn Fn(), &git] {
+        use crate::drive::{attach, background, tool_loop};
+        let ground = Ground::make("one-at-a-time");
+        let (tree, file) = (&ground.tree, ground.outside.join("secret"));
+        let (open, policy) = (Confinement::Unconfined, Policy::unconfined());
+        let mut ended = process::Command::new("true");
+        let mut ended = seatbelt::spawn_leading_a_group(&mut ended).expect("it starts");
+        ended.wait().expect("it ends");
+        let group = ended.id();
+        let left = tree.join(format!("diet-output-{group}-0"));
+        fs::write(&left, "").expect("a file");
+        let places: [(&str, &dyn Fn()); 9] = [
+            ("a command", &|| {
+                let ran = open.run(&policy, tree, &argv(&["true"]));
+                assert_eq!(ran.expect("it ran").exit, Some(0));
+            }),
+            ("a git", &|| {
+                assert!(tool_loop::git_reading(tree, &["--version"]).is_some());
+            }),
+            ("an alias", &|| {
+                assert_eq!(tool_loop::git_alias(tree, "none"), None);
+            }),
+            ("a reference", &|| {
+                assert!(tool_loop::porcelain(tree).starts_with("git status failed"));
+            }),
+            ("a group", &|| assert!(!background::group_runs(group))),
+            ("a timeout", &|| seatbelt::term_group(group)),
+            ("the runner", &|| {
+                let runner = Seatbelt::at(PathBuf::from("/usr/bin/true"));
+                runner.validated(&policy).expect("it runs");
+            }),
+            ("a killed process", &|| {
+                super::remove_left_behind(tree);
+                assert!(!left.exists());
+            }),
+            ("an attachment", &|| {
+                let read = attach::confined(&open, &policy, tree, &file, PATIENCE);
+                assert_eq!(read.expect("it is read"), b"s3cret\n");
+            }),
+        ];
+        let mut early = Vec::new();
+        for (place, starts) in places {
             let over = std::sync::atomic::AtomicBool::new(false);
             let (begins, begun) = std::sync::mpsc::channel();
             std::thread::scope(|scope| {
@@ -1866,9 +1899,12 @@ mod tests {
                 });
                 begun.recv().expect("the first one starts");
                 starts();
-                assert!(over.load(std::sync::atomic::Ordering::SeqCst));
+                if !over.load(std::sync::atomic::Ordering::SeqCst) {
+                    early.push(place);
+                }
             });
         }
+        assert_eq!(early, [""; 0], "these did not wait");
     }
 
     /// A worktree, and a sibling directory the policy does not bind.
