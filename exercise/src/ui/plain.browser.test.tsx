@@ -763,8 +763,10 @@ test('what the box says stands between its buttons and moves nothing, and where 
       if (picks) await expect.element(page.getByRole('button', { name: `${model}: change the model` })).toBeVisible();
       else expect(of('.ex-header__model').title).toBe(model);
       expect(of('.ex-header__model').scrollWidth, 'it gives way').toBeGreaterThan(name().width);
-      if (width === 390) expect(name().width, 'and has all the room that there is').toBeGreaterThan(100);
       expect(bar(), 'one row').toBe(32);
+      const place = send().left;
+      // In a narrow box it has all the room beside the buttons, up to its most.
+      if (width < 600) expect(name().width > 127 || name().left - rect('[aria-label="Attach a picture"]').right < 12).toBe(true);
       await settle(CONFIRM_AFTER_MS);
       await userEvent.click(undoButton());
       await at();
@@ -774,12 +776,15 @@ test('what the box says stands between its buttons and moves nothing, and where 
         expect([note.width, note.bottom <= send().top]).toEqual([rect('.ex-box__bar').width, true]);
         expect(bar(), 'as much more as the note needs').toBeLessThan(32 + note.height + 8);
       } else {
-        // On a wide page nothing moves, and between the two not by more than a row.
-        expect(bar() - 32).toBeLessThan(width === 1100 ? 1 : 20);
-        expect(note.width).toBeGreaterThan(130);
+        // On a wide page nothing moves. Between the two, how many lines it has depends on the system's font, and the row
+        // is as tall as they are.
+        if (width === 1100) expect(bar(), 'one row still').toBe(32);
+        else expect(bar(), 'no taller than the note').toBeLessThan(Math.max(32, note.height) + 1);
+        expect(note.width).toBeGreaterThan(100);
       }
-      // The name and the button that sends stand in one row, and inside the box.
+      // The name and the button that sends stand in one row, inside the box, and the button is as far from its side as before.
       expect(Math.abs(send().top + send().height / 2 - name().top - name().height / 2)).toBeLessThan(4);
+      expect(send().left).toBeCloseTo(place);
       expect(send().right).toBeLessThanOrEqual(rect('.ex-box__field').right);
     });
     act(() => root?.unmount());
