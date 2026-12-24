@@ -191,9 +191,11 @@ describe('the scrub', () => {
   });
 
   it('writes the folder that an undo keeps files in without when its session opened', () => {
-    const line = { seq: 1, t: 1, kind: 'turn.undone', kept_in: '/tmp/diet-scenario-work-4242-1798000000000/undone-1798000000001-679' };
-    const [after] = scrub([line] as unknown as LogLine[]) as unknown as (typeof line)[];
-    expect(after!.kept_in).toBe('/work/scenario-work/undone-0-679');
+    // On a Mac `/tmp` is really `/private/tmp`, and the drive names the real one.
+    const folder = ['tmp', 'diet-scenario-work-4242-1798000000000', 'undone-1798000000001-679'];
+    const undone = [[''], ['', 'private']].map((at) => ({ seq: 1, t: 1, kind: 'turn.undone', kept_in: [...at, ...folder].join('/') }));
+    const after = scrub(undone as unknown as LogLine[]) as unknown as typeof undone;
+    expect(after.map((line) => line.kept_in)).toEqual(['/work/scenario-work/undone-0-679', '/work/scenario-work/undone-0-679']);
   });
 
   it('finds what the caller names, such as this machine’s user and host', () => {

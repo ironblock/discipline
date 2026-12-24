@@ -66,7 +66,9 @@ function written(withImages) {
   const tree = mkdtempSync('/tmp/ks-');
   try {
     const out = path.join(scratch, 'run');
-    execFileSync(drive(), ['scenario', SCENARIO, '--worktree', tree, '--out', out], { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'] });
+    // The run's own folders are there too. The scrub knows `/tmp`, and not every folder that a TMPDIR may name.
+    const env = { ...process.env, TMPDIR: '/tmp' };
+    execFileSync(drive(), ['scenario', SCENARIO, '--worktree', tree, '--out', out], { cwd: ROOT, env, stdio: ['ignore', 'ignore', 'inherit'] });
     const lines = readFileSync(path.join(out, 'session.log'), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
     const log = scrub(lines, { [tree]: '/work/scenario-worktree' });
     const images = new Map();

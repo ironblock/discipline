@@ -6,8 +6,9 @@ import type { LogLine } from './log.ts';
  * checks with these. The log of a real session is scrubbed with the same `scrub` (`real-session.ts`).
  */
 
-/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. */
-export const TEMP_DIR = /(?:(?:\/private)?\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
+/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. On a Mac both
+ * are really under /private. */
+export const TEMP_DIR = /(?:\/private)?(?:\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
 /** A home directory: the account's name is the part replaced. */
 const HOME_DIR = new RegExp('/(?:Users|home)/[^/\\s"\'<>]+', 'g');
 /** A background job's id: random per run. */
