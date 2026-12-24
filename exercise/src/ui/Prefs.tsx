@@ -35,6 +35,10 @@ export function usePlain(): { readonly plain: boolean; readonly onDetails?: (ope
  * (Storybook, whose toolbar sets `initial`); `overrides` (the address) win
  * for this visit and are not remembered. On a page that is STILL nothing
  * moves, whatever the choice.
+ *
+ * No field in it checks the spelling, since the app's WebKit would change
+ * what a person types there: straight quotes into curly ones, and `--` into
+ * a dash, also in a command that then runs with them.
  */
 export function Preferred({
   initial,
@@ -68,7 +72,7 @@ export function Preferred({
   };
   return (
     <PrefsContext.Provider value={{ prefs, onPrefs }}>
-      <div className="ex-root" data-theme={prefs.theme} data-mode={modeOf(prefs, prefersDark)} data-motion={still || stillOf(prefs, prefersReduced) ? 'still' : 'moving'}>
+      <div className="ex-root" spellCheck={false} data-theme={prefs.theme} data-mode={modeOf(prefs, prefersDark)} data-motion={still || stillOf(prefs, prefersReduced) ? 'still' : 'moving'}>
         {children}
       </div>
     </PrefsContext.Provider>
