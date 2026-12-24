@@ -968,11 +968,6 @@ impl<S: Streaming + 'static> Serving<S> {
                 unreachable!("the status is an object");
             };
             let idle = status.get("idle") == Some(&Value::Boolean(true));
-            if until.is_none()
-                && let Some(Value::Integer(last)) = status.get("last_seq")
-            {
-                next = u64::try_from(*last).unwrap_or(0) + 1;
-            }
             let done = matched.is_some() || (until.is_none() && idle);
             let now = Instant::now();
             if done || now >= deadline || self.stopping.load(Ordering::SeqCst) {
@@ -982,9 +977,12 @@ impl<S: Streaming + 'static> Serving<S> {
                 }
                 return respond(stream, 200, &Value::Object(status));
             }
-            let _ = self
-                .session
-                .wait_from(next, (deadline - now).min(self.config.heartbeat));
+            let patience = (deadline - now).min(self.config.heartbeat);
+            if until.is_none() {
+                self.session.wait_until_idle(patience);
+            } else {
+                let _ = self.session.wait_from(next, patience);
+            }
         }
     }
 

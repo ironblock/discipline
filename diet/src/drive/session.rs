@@ -3160,6 +3160,18 @@ impl State {
             && !self.pool_busy()
     }
 
+    /// [`Self::idle`], with no prompt that waits on the operator, and with the
+    /// files compared after the last turn: whoever waits for a session to rest
+    /// finds in its log what the turn did to them (#1180). After its end no line
+    /// comes.
+    fn still(&self) -> bool {
+        let prompt = self.waiting.as_ref();
+        self.idle()
+            && prompt.is_none_or(|waiting| waiting.answer.is_some())
+            && (self.settlement == Settlement::Ended
+                || self.files.as_ref().is_none_or(undoing::Files::rests))
+    }
+
     /// How many cut forks are in flight beside a trunk request (#782), in a
     /// session whose forks run during the turn; `None` otherwise.
     fn trunk_beside(&self) -> Option<u32> {
@@ -7353,11 +7365,7 @@ impl<S: Streaming + 'static> Session<S> {
             }
             _ => object(vec![("state", text("none"))]),
         };
-        // Whoever waits for a session to rest finds in its log what the turn did
-        // to the files (#1180). After its end no line comes.
-        let compared = state.settlement == Settlement::Ended
-            || state.files.as_ref().is_none_or(undoing::Files::rests);
-        let idle = state.idle() && prompt.is_none() && open.is_empty() && compared;
+        let idle = state.still() && open.is_empty();
         let seqs = |audits: bool| {
             Value::Array(
                 open.iter()
@@ -7651,6 +7659,26 @@ impl<S: Streaming + 'static> Session<S> {
     #[must_use]
     pub fn events_from(&self, first: u64) -> Vec<Logged> {
         self.shared.lock().lines_from(first)
+    }
+
+    /// Waits up to `patience` until the session is `idle`, as [`Self::status`]
+    /// says it. No line may say that it came to rest: a turn that changed no
+    /// file writes none once its files have been compared (#1180).
+    pub fn wait_until_idle(&self, patience: Duration) {
+        let until = Instant::now() + patience;
+        let mut state = self.shared.lock();
+        while !(state.still() && LogRead::of(&state).open.is_empty()) {
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, until - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Every event from `first` on, waiting up to `patience` for at least one
