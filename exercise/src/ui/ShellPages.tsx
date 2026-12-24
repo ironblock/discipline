@@ -32,7 +32,10 @@ export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly
         ) : page.kind === 'sessions' ? (
           <Sessions from={page.from} shell={shell} />
         ) : page.kind === 'starting' ? (
-          <p role="status">Starting the session…</p>
+          <div role="status">
+            <p>Starting the session…</p>
+            {page.servers ? <p className="ex-setup__hint">It waits for the MCP servers, which can take 30 seconds.</p> : null}
+          </div>
         ) : (
           <Failed why={page.why} again={page.again} earlier={page.earlier} shell={shell} />
         )}
