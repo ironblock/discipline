@@ -183,11 +183,8 @@
   color: var(--ink-faint);
 }
 
-/* The whole lever table (#623), opened on asking: a list over the session, each lever and its state as given. */
-.ex-header__levers {
-  position: relative;
-}
-
+/* The whole lever table (#623), opened on asking: a list over the session, each lever and its state as given. It begins at the
+   word that opens it, and under the whole header, whose second row has the way back to the plain page. */
 .ex-header__levers > summary {
   cursor: pointer;
   color: var(--ink-muted);
@@ -197,7 +194,6 @@
   position: absolute;
   z-index: 30;
   top: calc(100% + 0.4rem);
-  left: 0;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.15rem 0.9rem;
