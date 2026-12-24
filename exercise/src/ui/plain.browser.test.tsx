@@ -892,6 +892,22 @@ test('Undo goes from under a turn as the next one begins, and nothing that stand
   }
 });
 
+test('under a turn that ended short Undo stands in one row with the other buttons, or beside the files that the turn changed', async () => {
+  const day = turnOf(new Day(), 'Add a flag.').asks('Now rename it.').fails('server', 'That is not allowed here.').ends('failed');
+  const { sent, show } = await live(day, alsoUndoes(day));
+  const buttons = (row: string) => [...document.querySelectorAll(`${row} button`)].map((button) => button.textContent);
+  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([[], ['Ask again', 'Change it first', 'Undo']]);
+  expect(new Set([...document.querySelectorAll('.ex-next button')].map((button) => button.getBoundingClientRect().top)).size).toBe(1);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(field()).toHaveValue('Now rename it.');
+  expect(sent).toEqual([{ kind: 'undo', turn: 2 }]);
+  const edit = { name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y' }, gave: EDITED('a.ts') };
+  day.asks('Rename it.').step({ calls: [edit] }).fails('server', 'It is busy.').ends('failed');
+  await show();
+  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([['Changed 1 file+1 −11 lines added, 1 lines taken out', 'Undo'], ['Go on']]);
+});
+
 test('what the person had said while the turn ran comes back with it, and so does a picture', async () => {
   const files = [SCENE_REF];
   const day = new Day().asks('What is this?', { files }).adds('Be brief.', true).step({ says: 'A scene.' }).ends();

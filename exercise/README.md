@@ -179,7 +179,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     that was stopped for that says so. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. When the server keeps refusing
-    in a session that goes on from an earlier one, a last button lets the
+    in a session that goes on from an earlier one, another button lets the
     model go on from its notes alone, which can be read first. A rebuild of
     the context is one
     line that says whether the model still has all of the conversation. An MCP
@@ -209,22 +209,23 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     with the details. So are the tools of each MCP server, with what they take
     of every request, under `servers`.
 - **The last turn can be taken back.** `Undo` stands under it, beside the
-  files that it changed, and `/undo` in the box does the same. The model then
-  has nothing of the turn, and each file that it changed is as it was before.
-  What the person had said is in the box again, so that they can change it and
-  send it. Another undo takes the turn before that: the button there says
-  `Undo this turn too`, until something new is asked. The page keeps a line
-  where the turn stood, which opens to what they had said, to the model's
-  answer, to what became of the files, and to the folder that holds what the
-  turn had written. Under the line stands each file that is not as it was
-  before, with the reason: the person changed it since, for example, or git
-  ignores it. So does a command that the undo stopped. So does the folder,
+  files that it changed. Under a turn that ended short and changed none, it
+  stands in the row of the next step. `/undo` in the box does the same. The
+  model then has nothing of the turn, and each file that it changed is as it
+  was before. What the person had said is in the box again, so that they can
+  change it and send it. Another undo takes the turn before that: the button
+  there says `Undo this turn too`, until something new is asked. The page
+  keeps a line where the turn stood, which opens to what they had said, to the
+  model's answer, to what became of the files, and to the folder that holds
+  what the turn had written. Under the line stands each file that is not as it
+  was before, with the reason: the person changed it since, for example, or
+  git ignores it. So does a command that the undo stopped. So does the folder,
   where a file went back that the person may have saved. Where the tool of an
   MCP server ran, it says that what the tool did outside the project folder
-  stays, such as a ticket that it made. While the model
-  works, nothing is taken back, and the box says to stop it first. A press on
-  `Undo` counts from half a second after the button came, since it comes
-  under the turn before as soon as one is gone.
+  stays, such as a ticket that it made. While the model works, nothing is
+  taken back, and the box says to stop it first. A press on `Undo` counts from
+  half a second after the button came, since it comes under the turn before as
+  soon as one is gone.
   - **The drive can ask first,** and the question stands over the box. Where
     files changed while a command or a tool of an MCP server ran, it names
     them: the person may have saved one of them then, and nobody can tell.

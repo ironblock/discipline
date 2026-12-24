@@ -368,6 +368,8 @@ export interface Undoable {
   readonly last: string;
   /** The MCP servers whose tools ran in it, by their names. */
   readonly servers: readonly string[];
+  /** It ended short, and with no answer that the button could stand beside. */
+  readonly short: boolean;
   /** The person has taken back the turn after it, and has asked nothing since. */
   readonly again: boolean;
 }
@@ -387,6 +389,7 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
     files: said.flatMap(({ files = [] }) => files),
     last: own.at(-1)!.id,
     servers: [...new Set(own.flatMap((node) => (node.kind === 'tool' && node.served && node.outcome !== 'refused' && node.outcome !== 'capped' ? [node.served.server] : [])))],
+    short: own.at(-1)!.kind === 'settled',
     again: nodes.slice(asked).some((node) => node.kind === 'undone'),
   };
 }
@@ -576,6 +579,9 @@ export function endedOf(node: ShellNode): string | undefined {
   }
 }
 
+/** How the message begins of a request that found no server (`diet/src/client/transport.rs`). */
+const NO_SERVER = 'could not connect: ';
+
 /** Why a request failed, before the words of the server or the drive. */
 const FAILED: Readonly<Record<string, string>> = {
   context_overflow: 'The conversation is longer than the model can take.',
@@ -585,7 +591,11 @@ const FAILED: Readonly<Record<string, string>> = {
   api_cap: 'This session has sent all the requests that it may.',
 };
 
-export const failedBecause = (reason: string): string => FAILED[reason] ?? 'The request failed.';
+/** Why a request FAILED, and what is known of that beside the reason. The client's own words begin small, and the server's stay as they are. */
+export function failedBecause({ reason, message }: NonNullable<AssistantNode['failure']>): readonly [string, string] {
+  if (reason !== 'transport') return [FAILED[reason] ?? 'The request failed.', message];
+  return [message.startsWith(NO_SERVER) ? 'The model server cannot be reached. Check that it is running.' : FAILED[reason]!, asSentence(message)];
+}
 
 /**
  * What left the conversation as a turn ended: the last OUTPUTS of the earlier session, which this page does not show. The
@@ -599,16 +609,17 @@ export function earlierGone(outputs: number): string {
 /**
  * What is said where the server keeps refusing in a session that goes on from an earlier one, and has answered nothing in it
  * (#1223): what it may refuse, the way on, and what else it can be. The model has that many NOTES, and a log may not tell how
- * many. ALONE: it has nothing else of the earlier session any more. Both pages say it in these words.
+ * many. ALONE: it has nothing else of the earlier session any more. Both pages say it in these words, each with the name that
+ * the way on has there.
  */
-export function keepsRefusing({ notes, alone }: NonNullable<SettledNode['refusesEarlier']>): string {
+export function keepsRefusing({ notes, alone }: NonNullable<SettledNode['refusesEarlier']>, way = '/refill'): string {
   const other = 'If the server’s words above speak of a quota or a key, that is the reason';
   if (alone) return `The server still refuses. It may refuse your message itself, or one of the notes. You can edit a note in the working memory behind Details, and then type /refill. ${other}.`;
   const refuses = 'The server keeps refusing. It may refuse your message itself, or something from the earlier session.';
   const readable = 'You can still read the earlier session.';
   if (notes?.length === 0) return `${refuses} If it is the earlier session, start a new one, because the model has no notes to go on from. ${readable} ${other}, and a new session does not help.`;
   const its = notes === undefined ? 'its notes' : notes.length === 1 ? 'its one note' : `its ${notes.length} notes`;
-  return `${refuses} If it is the earlier session, /refill lets the model go on from ${its} alone, without the rest of it. ${readable} ${other}, and /refill does not help.`;
+  return `${refuses} If it is the earlier session, ${way} lets the model go on from ${its} alone, without the rest of it. ${readable} ${other}, and ${way} does not help.`;
 }
 
 /** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
@@ -656,7 +667,7 @@ export interface Next {
 const GO_ON: Next = { label: 'Go on', title: 'Sends “Go on.” to the model', command: { kind: 'ask', text: 'Go on.' } };
 
 /** The way that leaves the earlier session behind, where the server keeps refusing (#1223). */
-const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
+export const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
 
 /** The next step after a turn that ended short, while it is the person's turn. None where nothing is wrong, or nothing helps. */
 export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefined {

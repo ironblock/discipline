@@ -13,7 +13,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -333,8 +333,9 @@ function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
       ) : null}
       {node.failure ? (
         <div className="ex-wrong" role="alert">
-          <p>{failedBecause(node.failure.reason)}</p>
-          <p>{node.failure.message}</p>
+          {failedBecause(node.failure).map((says, i) => (
+            <p key={i}>{says}</p>
+          ))}
         </div>
       ) : null}
       {/* What closes a turn is what a person takes with them; what stands before a call seldom is. */}
@@ -391,7 +392,7 @@ function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readon
       {refusesEarlier === undefined ? null : (
         <>
           <p className="ex-mark" role="note">
-            {keepsRefusing(refusesEarlier)}
+            {keepsRefusing(refusesEarlier, `“${FROM_THE_NOTES.label}”`)}
           </p>
           {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} alone={refusesEarlier.alone} /> : null}
         </>
@@ -782,11 +783,17 @@ export const TurnCame = memo(
   (was, is) => was.onUndo === is.onUndo && was.again === is.again && sameChanges(was.changed, is.changed),
 );
 
+/** What takes the last turn back; AGAIN, where the person has just taken back the one after it. */
+interface TakesBack {
+  readonly onUndo: () => Promise<void>;
+  readonly again: boolean;
+}
+
 /**
  * Takes the last turn back. Once that is done, this button stands under the turn before it, and often in the same place on the
  * screen. So a press before a person could have seen that is a second press of the one before, and takes nothing back.
  */
-function Undo({ onUndo, again }: { readonly onUndo: () => Promise<void>; readonly again: boolean }) {
+function Undo({ onUndo, again }: TakesBack) {
   const [out, setOut] = useState(false);
   const since = useRef(performance.now());
   const takes = async () => {
@@ -802,8 +809,8 @@ function Undo({ onUndo, again }: { readonly onUndo: () => Promise<void>; readonl
   );
 }
 
-/** After a turn that ended short: what a person is likely to do next, as buttons. */
-export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack }) {
+/** After a turn that ended short: what a person is likely to do next, as buttons; and UNDO, where the turn has no other place for it. */
+export function WhatNext({ next, act, onPutBack, undo }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack; readonly undo?: TakesBack | undefined }) {
   const { ask, also } = next;
   const [why, setWhy] = useState<string>();
   const takes = async (command: Command) => {
@@ -827,6 +834,7 @@ export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readon
           {also.label}
         </button>
       ) : null}
+      {undo ? <Undo {...undo} /> : null}
       {why !== undefined ? <span role="alert">{why}</span> : null}
     </p>
   );

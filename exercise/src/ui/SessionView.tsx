@@ -128,6 +128,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const undoes = composer?.tangents === true && composer.dispatch !== undefined && !playing;
   const undo = useMemo(() => (undoes ? undoableIn(session) : undefined), [session.memory, session.state, undoes]);
   const takeBack = useCallback(async () => box.current?.undo(), []);
+  // Under a turn that ended short and changed no file, Undo would stand alone over the buttons of what a person can do next.
+  const undoNext = undo?.short === true && beside.next !== undefined && !beside.changed.has(undo.last);
   const curtain = surface.curtain && room !== 'none' && !plain;
   const lanes = curtain ? slots : [];
   const condensed = curtain && (surface.condensed === true || room === 'bars');
@@ -787,7 +789,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                               <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} {...(undoes && session.state !== 'ended' ? { onPutBack: putBack } : {})} />
                             )}
                           </ClockContext.Provider>
-                          {plain && (beside.changed.has(node.id) || undo?.last === node.id) ? <TurnCame changed={beside.changed.get(node.id)} onUndo={undo?.last === node.id ? takeBack : undefined} again={undo?.again} /> : null}
+                          {plain && (beside.changed.has(node.id) || (undo?.last === node.id && !undoNext)) ? <TurnCame changed={beside.changed.get(node.id)} onUndo={undo?.last === node.id ? takeBack : undefined} again={undo?.again} /> : null}
                           {!plain && !curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -845,7 +847,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                       : null}
                   </section>
                 )))}
-                {plain && beside.next && composer?.dispatch && !playing ? <WhatNext next={beside.next} act={toTheEnd(composer.dispatch)} onPutBack={putBack} /> : null}
+                {plain && beside.next && composer?.dispatch && !playing ? <WhatNext next={beside.next} act={toTheEnd(composer.dispatch)} onPutBack={putBack} undo={undoNext ? { onUndo: takeBack, again: undo.again } : undefined} /> : null}
               </div>
               {cabled.length > 0 ? <Wiring nets={cabled} lit={hot.branches} /> : null}
               {lanes.map((slot) => (

@@ -213,7 +213,7 @@ test('/undo is refused while a turn runs, with the way out, and where there is n
 
 test('/undo asks at the box what the drive asks first, and after a no the keyboard is in the box', async () => {
   const asks = (command: Command): Ack => (command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 0 } } : { ok: true });
-  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', servers: [], again: false });
+  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', servers: [], short: false, again: false });
   await userEvent.keyboard('/undo{Enter}');
   const question = page.getByRole('alertdialog', { name: 'undo the last turn' });
   await expect.element(question).toBeVisible();

@@ -333,6 +333,8 @@ describe('what an undo takes back', () => {
     expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, again: true });
     expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
     expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
+    // Under one that ended short there is no answer that the button could stand beside.
+    expect([undoableIn(session), undoableIn(new Day().asks('Test it.').fails('server', 'It is busy.').ends('failed').session())].map((undo) => undo?.short)).toEqual([false, true]);
   });
 
   it('is not what a server’s tool did elsewhere, and names the servers whose tools ran', () => {
@@ -469,11 +471,18 @@ describe('what a person must know, as a sentence', () => {
 
   it('is there for each reason that the log has', () => {
     for (const why of ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed', 'rolled-back', 'refused'] as const) isSentence(leftOut(why));
-    for (const why of ['server', 'timeout', 'transport', 'crashed', 'context_overflow', 'refusal', 'api_cap', 'one-of-tomorrow']) isSentence(failedBecause(why));
+    for (const why of ['server', 'timeout', 'transport', 'crashed', 'context_overflow', 'refusal', 'api_cap', 'one-of-tomorrow']) isSentence(failedBecause({ reason: why, message: 'It is busy.' })[0]);
     for (const reason of ['max_steps', 'timeout', 'failed', 'capped', 'api_cap', 'summary_failed', 'stopped', 'one-of-tomorrow']) isSentence(endedBecause({ reason }));
     for (const stop of ['length', 'cancelled', 'cut', 'content_filter', 'one-of-tomorrow']) isSentence(stoppedBecause({ stop } as AssistantNode)!);
     for (const stop of ['stop', 'tool_calls']) expect(stoppedBecause({ stop } as AssistantNode)).toBeUndefined();
     isSentence(stoppedBecause({ stop: 'tool_calls', capped: true } as AssistantNode)!);
+  });
+
+  it('tells a server that is not there from a connection that dropped, and leaves the server’s own words as they are', () => {
+    const failed = (reason: string, message: string) => failedBecause({ reason, message });
+    expect(failed('transport', 'could not connect: Connection refused (os error 61)')).toEqual(['The model server cannot be reached. Check that it is running.', 'Could not connect: Connection refused (os error 61).']);
+    expect(failed('transport', 'could not read the reply: Connection reset by peer (os error 54)')).toEqual(['The connection to the model server dropped.', 'Could not read the reply: Connection reset by peer (os error 54).']);
+    expect(failed('server', 'model not loaded')).toEqual(['The request failed.', 'model not loaded']);
   });
 
   it('is there for the pictures that an earlier session gave back', () => {
@@ -489,6 +498,7 @@ describe('what a person must know, as a sentence', () => {
     expect(keepsRefusing({ notes: five })).toContain('It may refuse your message itself, or something from the earlier session. If it is the earlier session, /refill lets the model go on from its 5 notes alone');
     // The log of a carried session does not tell them.
     expect(keepsRefusing({})).toContain('/refill lets the model go on from its notes alone');
+    expect(keepsRefusing({}, '“Go on from the notes”')).toMatch(/“Go on from the notes” lets the model go on from its notes alone.* and “Go on from the notes” does not help\.$/);
     expect(keepsRefusing({ notes: [] })).toContain('start a new one');
     // The model has its notes alone by now.
     expect(keepsRefusing({ notes: five, alone: true })).toContain('It may refuse your message itself, or one of the notes. You can edit a note');
