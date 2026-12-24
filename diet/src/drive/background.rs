@@ -260,6 +260,17 @@ pub fn not_running(job: &Job) -> String {
 /// (`backgroundShellRegistry.ts:37`).
 pub const TAIL_BYTES: usize = 8192;
 
+/// What the model is told when something that the ended job `id` had left
+/// running was stopped for its output.
+#[must_use]
+pub fn left_outgrown(id: &str) -> String {
+    let most = super::output::size(OUTPUT_MOST);
+    format!(
+        "What background shell \"{id}\" had left running was stopped, because its output had \
+         passed {most}."
+    )
+}
+
 /// The end of the output file `path`, for its [`notification`]: a byte more
 /// than that carries, so that it says that there is more.
 #[must_use]
@@ -384,6 +395,16 @@ fn escaped(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Whether job `pid`'s process group has a member: the job itself, or what it
+/// left running.
+#[must_use]
+pub fn group_runs(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", "--", &format!("-{pid}")])
+        .output()
+        .is_ok_and(|asked| asked.status.success())
 }
 
 /// Signal job `pid`'s whole process group: `TERM`, then -- Qwen Code's

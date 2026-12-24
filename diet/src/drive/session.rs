@@ -11607,13 +11607,18 @@ type Reaped = (String, std::path::PathBuf, std::process::Child);
 
 /// The session's reaper (#614): it waits on every background job's child,
 /// and logs each as it ends; it stops once the session is gone. It also stops
-/// a job whose output has grown too large.
+/// a job whose output has grown too large, and what a job left running.
 fn reaper<S: Streaming + 'static>(
     shared: &std::sync::Weak<Shared<S>>,
     receive: &std::sync::mpsc::Receiver<Reaped>,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut running: Vec<Reaped> = Vec::new();
+    // Of each ended job that left something running: its id, the file that it
+    // may still write into, and its process group.
+    let mut left: Vec<(String, std::path::PathBuf, u32)> = Vec::new();
+    let bytes_in =
+        |output: &std::path::Path| std::fs::metadata(output).map_or(0, |file| file.len());
     loop {
         match receive.recv_timeout(Duration::from_millis(50)) {
             Ok(job) => running.push(job),
@@ -11632,8 +11637,7 @@ fn reaper<S: Streaming + 'static>(
             match child.try_wait() {
                 Ok(None) => {
                     // It writes into its file by itself, so the file is looked at.
-                    let bytes = std::fs::metadata(output).map_or(0, |file| file.len());
-                    if bytes > super::background::OUTPUT_MOST
+                    if bytes_in(output) > super::background::OUTPUT_MOST
                         && let Some(shared) = shared.upgrade()
                     {
                         outgrown(&shared, id);
@@ -11648,15 +11652,29 @@ fn reaper<S: Streaming + 'static>(
                         at += 1;
                         continue;
                     }
-                    let (id, ..) = running.swap_remove(at);
+                    let (id, output, child) = running.swap_remove(at);
                     ended(
                         &shared,
                         &id,
                         done.ok().flatten().and_then(|status| status.code()),
                     );
+                    if super::background::group_runs(child.id()) {
+                        left.push((id, output, child.id()));
+                    }
                 }
             }
         }
+        left.retain(|(id, output, group)| {
+            if bytes_in(output) <= super::background::OUTPUT_MOST {
+                return true;
+            }
+            super::background::stop_group(*group);
+            if let Some(shared) = shared.upgrade() {
+                let note = super::background::left_outgrown(id);
+                shared.lock().notices.push(note);
+            }
+            false
+        });
     }
 }
 
@@ -25487,6 +25505,55 @@ pub(in crate::drive) mod tests {
         assert!(note.contains("2999\n3000\n</output-tail>"));
         reads_whole(&session);
         every_head_rebuilds(&log);
+        let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
+        tidy(&[&tree]);
+    }
+
+    /// What a background command leaves running still writes into the command's
+    /// file. It is stopped too once that has grown too large, and the model is
+    /// told.
+    #[test]
+    fn what_a_job_left_running_is_stopped_once_its_output_grows_too_large() {
+        let tree = scratch("bg-left");
+        let far = super::super::background::OUTPUT_MOST + 1;
+        let command = format!(
+            "echo $$ > group; ({UNTIL_GO}; dd if=/dev/zero bs=1 count=1 seek={far} 2>/dev/null; \
+             sleep 300) & echo started"
+        );
+        let session = backgrounding(
+            &tree,
+            None,
+            vec![
+                vec![in_the_background("call-1", &command)],
+                deltas(&["started"]),
+                deltas(&["I see"]),
+            ],
+        );
+        session.ask("start it", None).expect("accepted");
+        let log = wait_until(&session, "the turn and the job's end", |log| {
+            turns_settled(log) == 1 && ended_jobs(log).len() == 1
+        });
+        assert_eq!(ended_jobs(&log)[0].1, log::BackgroundStatus::Completed);
+        let group = std::fs::read_to_string(tree.join("group")).expect("its group");
+        let group = group.trim().parse().expect("a number");
+        assert!(super::super::background::group_runs(group), "it left one");
+        std::fs::write(tree.join("go"), "").expect("the word");
+        let give_up = std::time::Instant::now() + PATIENCE;
+        while super::super::background::group_runs(group) {
+            assert!(std::time::Instant::now() < give_up, "it runs on");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        session.ask("what became of it?", None).expect("accepted");
+        wait_until(&session, "the second turn", |log| turns_settled(log) == 2);
+        let sent = session.shared.transport.sent();
+        let asked = sent.last().and_then(|last| last.messages.last());
+        let notes = &asked.expect("the ask").notes;
+        assert!(
+            notes.iter().any(|note| {
+                note.contains("had left running was stopped, because its output had passed 1 GB.")
+            }),
+            "{notes:?}"
+        );
         let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
         tidy(&[&tree]);
     }
