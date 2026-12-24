@@ -487,19 +487,21 @@ export function roomMade(session: Pick<Session, 'eras' | 'goesOnFrom'>, era: num
   const moved = made?.phase && made.phase.from !== made.phase.to ? `The model moved on to ${made.phase.to}. ` : '';
   if (made?.notesAlone) return `${moved}The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.`;
   if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all of this conversation.`;
+  // What was said in an earlier session is not on this page.
+  const there = session.goesOnFrom ? ', here or in the earlier session' : ' above';
   // The notes are what working memory holds, or a summary that the model wrote. There may be neither.
   return made?.summary || (made?.carried?.entries ?? 0) > 0
-    ? `${moved}To make room, the model now works from notes on the older messages. You can still read them above.`
-    : `${moved}To make room, the model let go of its older work. You can still read it above.`;
+    ? `${moved}To make room, the model now works from notes on the older messages. You can still read them${there}.`
+    : `${moved}To make room, the model let go of its older work. You can still read it${there}.`;
 }
 
 /** Whether all that the model had since the session began rode along: each turn whole, and each step of the one that runs. */
 function rodeWhole({ eras, goesOnFrom }: Pick<Session, 'eras' | 'goesOnFrom'>, era: number): boolean {
   const made = eras[era]?.meditation;
-  // What an earlier session said is not on this page to count.
-  if (!made?.carried || goesOnFrom) return false;
+  if (!made?.carried) return false;
   const before = eras.slice(0, era).flatMap(({ nodes }) => nodes);
-  const turns = before.filter((node) => node.kind === 'user' && !node.steered && !node.outOfContext).length;
+  // The turns of the session that this one goes on from are not on this page, and the drive counts them too.
+  const turns = (goesOnFrom?.turns ?? 0) + before.filter((node) => node.kind === 'user' && !node.steered && !node.outOfContext).length;
   if (!made.steps) return made.carried.turns === turns;
   // The drive counts the turn that runs by its steps, and not among the turns.
   const steps = before.filter((node) => node.kind === 'assistant' && node.turn === made.atTurn).length;

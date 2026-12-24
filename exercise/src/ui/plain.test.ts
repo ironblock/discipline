@@ -448,11 +448,21 @@ describe('what a rebuild of the context left the model', () => {
     expect(roomMade(session, 1)).toBe('The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.');
   });
 
-  it('says that the model moved on to another phase, and never that it has all of a session that goes on from another', () => {
+  it('says that the model moved on to another phase', () => {
     const phase = { from: 'plan', to: 'build' };
     expect(said(turn(new Day()).refills({ reason: 'phase', phase, carried_entries: 1, carried_turns: 1 }))).toEqual([`The model moved on to build. ${WHOLE}`]);
-    const session = turn(new Day()).refills({ carried_entries: 1, carried_turns: 1 }).session();
-    expect(roomMade({ ...session, goesOnFrom: { opened: 1, turns: 12 } }, 1)).toBe(LESS);
+  });
+
+  it('counts the turns of the session that this one goes on from, and says where they are to read', () => {
+    const after = (day: Day) => roomMade({ ...day.session(), goesOnFrom: { opened: 1, turns: 12 } }, 1);
+    const kept = (carried_turns: number, carried_entries = 1) => after(turn(new Day()).refills({ carried_entries, carried_turns }));
+    expect(kept(13)).toBe(WHOLE);
+    expect(kept(12)).toBe('To make room, the model now works from notes on the older messages. You can still read them, here or in the earlier session.');
+    expect(kept(12, 0)).toBe('To make room, the model let go of its older work. You can still read it, here or in the earlier session.');
+    // A rebuild while a turn of this session runs.
+    const running = (steps: Record<string, number>) => after(new Day().asks('And the tests.').step({ calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' }] }).refills({ at_turn: 1, carried_entries: 1, carried_turns: 12, turn_steps_compacted: 0, ...steps }));
+    expect(running({ turn_steps_kept: 1 })).toBe(WHOLE);
+    expect(running({ turn_steps_kept: 1, turn_steps_collapsed: 1 })).toContain('notes on the older messages');
   });
 });
 
