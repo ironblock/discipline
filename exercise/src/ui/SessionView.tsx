@@ -24,7 +24,7 @@ import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
 import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
-import { roomMade, serversThere, undoableIn } from './plain.ts';
+import { roomMade, serversThere, TRY_THEM, undoableIn } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
@@ -733,7 +733,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 {session.servers.map((server) => {
                   if (server.failed === undefined) return null;
                   const missing = { ...server, failed: server.failed };
-                  return plain ? <ServerGone key={server.name} server={missing} /> : <ServerEnd key={server.name} server={missing} />;
+                  // The desktop app alone has a page that tries them, and it alone reads the earlier session.
+                  return plain ? <ServerGone key={server.name} server={missing} {...(onReadEarlier ? { helps: TRY_THEM } : {})} /> : <ServerEnd key={server.name} server={missing} />;
                 })}
                 {hidden > 0 ? (
                   <button type="button" className={plain ? 'ex-push ex-earlier' : 'ex-trunk__earlier'} onClick={() => setPages((n) => n + 1)}>

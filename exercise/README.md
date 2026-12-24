@@ -186,7 +186,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     model go on from its notes alone, which can be read first. A rebuild of
     the context is one line that says whether it left anything out. An MCP
     server that did not start is named at the top, and one that stops is named
-    where that happened, each with the last lines that it wrote. How
+    where that happened, each with the last lines that it wrote. In the desktop
+    app, the page also says that Settings… gives the first one more time. How
     full the context is stands at the top from three quarters on. While the
     page has no connection, it says why. The box keeps what is typed then, also
     before the first connection. It keeps its words and its pictures when the

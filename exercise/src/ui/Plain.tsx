@@ -464,8 +464,8 @@ function Changed({ node, says: [what, costs] }: { readonly node: Folded<ModelNod
 /** How many of the last lines that a server wrote stand under the word that it is gone, before all of them are asked for. */
 const WROTE_SHOWN = 3;
 
-/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why. */
-export function ServerGone({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
+/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why. HELPS is what a person can do about it. */
+export function ServerGone({ server, helps }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }); readonly helps?: string }) {
   const [all, setAll] = useState(false);
   const [what, more] = serverGone(server);
   const place = 'id' in server ? { id: server.id, 'data-id': server.id } : {};
@@ -484,6 +484,7 @@ export function ServerGone({ server }: { readonly server: Folded<ServerNode> | (
           {wrote.length > WROTE_SHOWN ? <All lines={wrote.length} open={all} onAll={setAll} /> : null}
         </div>
       ) : null}
+      {helps !== undefined ? <p>{helps}</p> : null}
     </div>
   );
 }

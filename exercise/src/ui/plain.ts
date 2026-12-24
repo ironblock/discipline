@@ -539,6 +539,9 @@ export function serverGone(server: { readonly name: string; readonly failed: str
   return [`The MCP server ${server.name} has stopped, so the model cannot use its tools any more.`, 'A new session starts it again.'];
 }
 
+/** What a person can do in the desktop app about a server that did not start: a try waits for minutes, and a session for 30 seconds. */
+export const TRY_THEM = 'If it needs a download or a sign-in, open Settings… from the menu and press “Try the servers”. It has more time there.';
+
 /** The servers whose tools the model can use now, by their names. */
 export const serversThere = (servers: Session['servers']): readonly string[] => servers.filter(({ failed, stopped, tools = [] }) => failed === undefined && !stopped && tools.length > 0).map(({ name }) => name);
 
