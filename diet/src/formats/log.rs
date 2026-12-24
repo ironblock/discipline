@@ -268,6 +268,31 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v60 (#1184) carries the tools of MCP servers. The start's `mcp_servers`
+//! lists each server that the session was started with, in the order of their
+//! names: its `name`, as the operator named it, and the `program` and the
+//! `program_version` that it gives for itself. One that started has the names
+//! of its `tools`, which stand in the start's `tools` after every other, and
+//! about how many tokens their definitions add to each request,
+//! `tools_tokens`. Its `titles` are what it calls each of them for a person, as
+//! many as they are and in their order. The definitions as they were offered
+//! are kept in the recording by `tools_sha256`, which every head here rebuilds
+//! from. One that did not start says why it `failed`, and what it `said`: the
+//! last lines that it wrote to its standard error. A call of such a tool is a
+//! `tool_call` like any other. An `mcp.ended` line says that a server stopped
+//! while the session ran, with its `exit` and what it `said`, and a call to it
+//! after that is refused `server_gone`. No line has a place for a server's
+//! arguments or its environment. Where a server repeats a key of them,
+//! `[hidden]` stands in its place. A rebuild of the context that keeps a step
+//! collapsed never sends the model to a call of such a tool again, since the
+//! call may do more than show something. The line in the place of its result
+//! names the file that holds it: the one that its own notice named, or one by
+//! its digest in `mcp_results`, the start's folder for them, as the model is
+//! told it. And `too-long` refuses a model, too, whose window has too little
+//! room beside the tools of the servers. Each is refused in a log that declares
+//! an earlier version. For a reader of earlier logs, the migration is nothing:
+//! no session offered such a tool.
+//!
 //! v59 (#1180) says which files each turn changed, and lets a turn be taken
 //! back. A `files.changed` line follows a turn that ran a call, once the state of
 //! the project's files after it has been compared with the state before it. It
@@ -728,13 +753,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 59;
+pub const VERSION: i64 = 60;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -755,6 +780,11 @@ const CHANGED_EFFORT: i64 = 57;
 /// The version in which a carried session names what stood beside its
 /// conversation (#1209), and a wrap holds after a tangent's close (#1214).
 pub(crate) const BESIDE_A_CARRY: i64 = 58;
+
+/// The version the tools of MCP servers arrived in (#1184): a start's
+/// `mcp_servers`, the line of a server that stopped, and the refusal of a call
+/// to it.
+const MCP: i64 = 60;
 
 /// Why a line that leaves out what an earlier session had is refused in a
 /// session that goes on from none.
@@ -868,6 +898,8 @@ vocabulary! {
         Shell => "shell",
         /// The operator's command ended.
         ShellEnded => "shell.ended",
+        /// An MCP server stopped while the session ran.
+        McpEnded => "mcp.ended",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -1623,6 +1655,8 @@ vocabulary! {
         Denylist => "denylist",
         /// The operator was asked and said no (v4).
         Declined => "declined",
+        /// It names a tool of an MCP server that has stopped.
+        ServerGone => "server_gone",
     }
 }
 
@@ -1940,6 +1974,34 @@ pub struct PhaseOption {
     pub kind: String,
 }
 
+/// An MCP server that a session was started with (#1184).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// Its name, as the operator named it.
+    pub name: String,
+    /// The name and the version that its program gives for itself.
+    pub program: Option<String>,
+    pub program_version: Option<String>,
+    /// What it offers, or why it did not start.
+    pub offers: Result<McpTools, String>,
+    /// The last lines that it wrote to its standard error, where it did not
+    /// start.
+    pub said: Option<String>,
+}
+
+/// The tools that an MCP server offers, as a session's requests declare them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpTools {
+    /// Their names, in the order the requests declare them.
+    pub names: Vec<String>,
+    /// What the server calls each of them for a person, in the same order.
+    pub titles: Vec<String>,
+    /// The sha256 of their definitions, kept in the recording.
+    pub sha256: String,
+    /// About how many tokens the definitions add to each request.
+    pub tokens: u64,
+}
+
 /// One instruction file a session's system prompt carries (v7, #559).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstructionFile {
@@ -2178,6 +2240,12 @@ pub enum Event {
         /// conversation began (v55), by path to digest, kept in the recording:
         /// what a refill's changed-files line counts from.
         worktree_start_sha256: Option<String>,
+        /// The MCP servers that the session was started with, in the order
+        /// of their names.
+        mcp_servers: Option<Vec<McpServer>>,
+        /// The folder that keeps what their tools returned, by its digest,
+        /// once a rebuild shows it no longer. The model is told it.
+        mcp_results: Option<String>,
     },
     /// An ask was admitted.
     Ask {
@@ -2993,6 +3061,16 @@ pub enum Event {
         stopped: Vec<String>,
         /// What became of the files that the turn had changed.
         files: Box<UndoneFiles>,
+    },
+    /// An MCP server stopped while the session ran: no call reaches it from
+    /// here on.
+    McpEnded {
+        /// Its name, as the start's `mcp_servers` has it.
+        server: String,
+        /// Its exit status, when it exited.
+        exit: Option<u64>,
+        /// The last lines that it wrote to its standard error.
+        said: Option<String>,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
     /// trunk, from the trunk request this names on, by a span the operator
@@ -4293,6 +4371,15 @@ fn meditation_at(
     Ok(())
 }
 
+/// The MCP servers that started, of a start's `mcp_servers`: none of them has
+/// stopped yet.
+fn started_servers(servers: Option<&[McpServer]>) -> impl Iterator<Item = (&str, bool)> {
+    let started = servers.unwrap_or_default().iter();
+    started
+        .filter(|server| server.offers.is_ok())
+        .map(|server| (server.name.as_str(), false))
+}
+
 /// What the whole-log rules of #374's forks (v5) carry from line to line.
 /// The shadows' suggestions a log has answered (v34, #1031).
 #[derive(Default)]
@@ -5199,6 +5286,8 @@ fn check_held(lines: &[Line], declared: i64) -> Result<(), LogError> {
     let mut efforts = Efforts::default();
     // The turns whose files a line has named (v59).
     let mut named: BTreeSet<u32> = BTreeSet::new();
+    // Each MCP server that started, and whether it has stopped.
+    let mut servers: BTreeMap<&str, bool> = BTreeMap::new();
     let mut claimed = false;
     for (index, line) in lines.iter().enumerate() {
         if let Some(why) = beyond(line, declared) {
@@ -5296,8 +5385,14 @@ fn check_held(lines: &[Line], declared: i64) -> Result<(), LogError> {
                     ),
                 ));
             }
-            Event::SessionStart { claim, model, .. } => {
+            Event::SessionStart {
+                claim,
+                model,
+                mcp_servers,
+                ..
+            } => {
                 models.push(model);
+                servers = started_servers(mcp_servers.as_deref()).collect();
                 // v7 replaced the claim's two older keys with `served` (#509).
                 if declared >= 7
                     && let Some(SubstrateClaim {
@@ -5781,6 +5876,18 @@ fn check_held(lines: &[Line], declared: i64) -> Result<(), LogError> {
                     format!("`fork.skipped` cites `{call}`, which no earlier `capture` line names"),
                 ));
             }
+            Event::McpEnded { server, .. } => match servers.get_mut(server.as_str()) {
+                None => {
+                    return Err(at(
+                        index,
+                        format!("`mcp.ended` names `{server}`, which is no server that started"),
+                    ));
+                }
+                Some(true) => {
+                    return Err(at(index, format!("the MCP server `{server}` ended twice")));
+                }
+                Some(ended) => *ended = true,
+            },
             Event::Shell { .. } if state == State::Ended => {
                 return Err(at(
                     index,
@@ -6320,6 +6427,17 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 },
                 carried_source: fields.optional_strings("carried_source")?,
                 cwd: fields.optional_working_directory("cwd")?,
+                mcp_results: match fields.optional_string("mcp_results")? {
+                    Some(_) if !object.contains_key("mcp_servers") => {
+                        return Err(
+                            "`session.start` carries `mcp_results`, the folder for what \
+                                    MCP servers return, and no `mcp_servers`"
+                                .to_owned(),
+                        );
+                    }
+                    folder => folder,
+                },
+                mcp_servers: fields.mcp_servers("mcp_servers")?,
                 resumed_from: match object.get("resumed_from") {
                     None => None,
                     Some(_) if object.contains_key("carried_from") => {
@@ -7001,6 +7119,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 files: fields.optional_files("files")?,
             }
         }
+        Kind::McpEnded => Event::McpEnded {
+            server: fields.string("server")?,
+            exit: fields.optional_count("exit")?,
+            said: fields.optional_string("said")?,
+        },
         Kind::WrapAccepted => Event::WrapAccepted {
             call: fields.count("call")?,
             from: fields.count("from")?,
@@ -7871,6 +7994,9 @@ pub enum Holds {
     /// A `session.start`'s `instruction_files` (v7): a non-empty list of
     /// objects of the keys [`INSTRUCTION_FILE`] declares.
     InstructionFiles,
+    /// A `session.start`'s `mcp_servers`: a non-empty list of objects of the
+    /// keys [`MCP_SERVER`] declares.
+    McpServers,
     /// A `session.start`'s [`Unsent`] (v7): an object of the keys [`UNSENT`]
     /// declares.
     Unsent,
@@ -8095,6 +8221,23 @@ pub const INSTRUCTION_FILE: &[Field] = &[
     must_v7("path", Holds::Text),
     must_v7("sha256", Holds::Digest),
 ];
+
+/// The keys of each of a `session.start`'s `mcp_servers`.
+pub const MCP_SERVER: &[Field] = &[
+    must_mcp("name", Holds::Text),
+    may_mcp("program", Holds::Text),
+    may_mcp("program_version", Holds::Text),
+    may_mcp("tools", Holds::Strings),
+    may_mcp("titles", Holds::Strings),
+    may_mcp("tools_sha256", Holds::Digest),
+    may_mcp("tools_tokens", Holds::Count),
+    may_mcp("failed", Holds::Text),
+    may_mcp("said", Holds::Text),
+];
+
+/// The keys that say what a server offers, which one that did not start has
+/// none of.
+const MCP_OFFER: &[&str] = &["tools", "titles", "tools_sha256", "tools_tokens"];
 
 /// The keys of a `session.start`'s `unsent`: what the regime declares and
 /// no request carries. Arrived in v7.
@@ -8520,6 +8663,25 @@ const fn may_shell(key: &'static str, holds: Holds) -> Field {
         holds,
         required: false,
         since: SHELL,
+    }
+}
+
+/// A key that arrived in [`MCP`] and is required wherever its object is
+/// written.
+const fn must_mcp(key: &'static str, holds: Holds) -> Field {
+    Field {
+        required: true,
+        ..may_mcp(key, holds)
+    }
+}
+
+/// An optional key that arrived in [`MCP`].
+const fn may_mcp(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: MCP,
     }
 }
 
@@ -9013,6 +9175,7 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
         Holds::PhaseDocument => Some(PHASE_DOCUMENT),
         Holds::PhaseOptions => Some(PHASE_OPTION),
         Holds::InstructionFiles => Some(INSTRUCTION_FILE),
+        Holds::McpServers => Some(MCP_SERVER),
         Holds::DeliveredLines => Some(DELIVERED_LINE),
         Holds::RecalledItems => Some(RECALLED_ITEM),
         Holds::OperatorChanges => Some(OPERATOR_CHANGE),
@@ -9098,6 +9261,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::EarlierLeftOut => BESIDE_A_CARRY,
         Kind::Shell | Kind::ShellEnded => SHELL,
         Kind::FilesAwaited | Kind::FilesChanged | Kind::TurnUndone => UNDO,
+        Kind::McpEnded => MCP,
         _ => 0,
     }
 }
@@ -9215,6 +9379,10 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::NoCommands))
     {
         return SHELL;
+    }
+    // A call to an MCP server that has stopped (#1184).
+    if tags == Tags::ToolRefusal && ToolRefusal::from_tag(tag) == Some(ToolRefusal::ServerGone) {
+        return MCP;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -9423,6 +9591,8 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_resumed("cwd", Holds::WorkingDirectory),
                 may_resumed("resumed_from", Holds::ResumedFrom),
                 may_resumed("worktree_start_sha256", Holds::Digest),
+                may_mcp("mcp_servers", Holds::McpServers),
+                may_mcp("mcp_results", Holds::Text),
             ];
             F
         }
@@ -9784,6 +9954,14 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_shell("timeout_ms", Count),
                 must_shell("shown", Text),
                 may_shell("files", Holds::Files),
+            ];
+            F
+        }
+        Kind::McpEnded => {
+            const F: &[Field] = &[
+                must_mcp("server", Text),
+                may_mcp("exit", Count),
+                may_mcp("said", Text),
             ];
             F
         }
@@ -10193,6 +10371,7 @@ fn ts_holds(holds: Holds) -> String {
         Holds::PhaseDocument => "PhaseDocument".to_owned(),
         Holds::PhaseOptions => "PhaseOption[]".to_owned(),
         Holds::InstructionFiles => "InstructionFile[]".to_owned(),
+        Holds::McpServers => "McpServer[]".to_owned(),
         Holds::DeliveredLines => "NoteLine[]".to_owned(),
         Holds::RecalledItems => "RecalledItem[]".to_owned(),
         Holds::OperatorChanges => "OperatorChange[]".to_owned(),
@@ -10326,6 +10505,7 @@ pub fn typescript() -> String {
         ("PhaseDocument", PHASE_DOCUMENT),
         ("PhaseOption", PHASE_OPTION),
         ("InstructionFile", INSTRUCTION_FILE),
+        ("McpServer", MCP_SERVER),
         ("NoteLine", DELIVERED_LINE),
         ("RecalledItem", RECALLED_ITEM),
         ("OperatorChange", OPERATOR_CHANGE),
@@ -10464,6 +10644,8 @@ fn to_value(line: &Line) -> Value {
             cwd,
             resumed_from,
             worktree_start_sha256,
+            mcp_servers,
+            mcp_results,
             phases,
             phase_transitions,
             opening_phase,
@@ -10599,6 +10781,15 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(files) = worktree_start_sha256 {
                 put("worktree_start_sha256", text(files));
+            }
+            if let Some(servers) = mcp_servers {
+                put(
+                    "mcp_servers",
+                    Value::Array(servers.iter().map(mcp_server_value).collect()),
+                );
+            }
+            if let Some(folder) = mcp_results {
+                put("mcp_results", text(folder));
             }
             if let Some(keys) = api_unchecked {
                 put(
@@ -11453,6 +11644,16 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::ShellEnded
         }
+        Event::McpEnded { server, exit, said } => {
+            put("server", text(server));
+            if let Some(exit) = exit {
+                put("exit", count(*exit));
+            }
+            if let Some(said) = said {
+                put("said", text(said));
+            }
+            Kind::McpEnded
+        }
         Event::WrapAccepted { call, from, entry } => {
             put("call", count(*call));
             put("from", count(*from));
@@ -12059,6 +12260,35 @@ fn phase_move_value(moved: &PhaseMove) -> Value {
         ("from".to_owned(), Value::String(moved.from.clone())),
         ("to".to_owned(), Value::String(moved.to.clone())),
     ]))
+}
+
+/// An MCP server as the start's `mcp_servers` writes it.
+#[must_use]
+pub fn mcp_server_value(server: &McpServer) -> Value {
+    let text = |value: &str| Value::String(value.to_owned());
+    let mut entry = BTreeMap::from([("name".to_owned(), text(&server.name))]);
+    let said = [
+        ("program", server.program.as_ref()),
+        ("program_version", server.program_version.as_ref()),
+        ("failed", server.offers.as_ref().err()),
+        ("said", server.said.as_ref()),
+    ];
+    for (key, value) in said {
+        if let Some(value) = value {
+            entry.insert(key.to_owned(), text(value));
+        }
+    }
+    if let Ok(tools) = &server.offers {
+        let list = |texts: &[String]| Value::Array(texts.iter().map(|it| text(it)).collect());
+        entry.insert("tools".to_owned(), list(&tools.names));
+        entry.insert("titles".to_owned(), list(&tools.titles));
+        entry.insert("tools_sha256".to_owned(), text(&tools.sha256));
+        entry.insert(
+            "tools_tokens".to_owned(),
+            Value::Integer(i64::try_from(tools.tokens).unwrap_or(i64::MAX)),
+        );
+    }
+    Value::Object(entry)
 }
 
 /// A claim's `served` as the log writes it: each [`SERVED_FIELD`] key, and
@@ -13035,6 +13265,74 @@ impl Fields<'_> {
         Ok(Some(files))
     }
 
+    /// A `session.start`'s `mcp_servers` (#1184), when carried: a non-empty
+    /// list of the servers, each named once. One says what it offers or why it
+    /// did not start, and what it offers stands in the start's `tools`.
+    fn mcp_servers(&self, key: &str) -> Result<Option<Vec<McpServer>>, String> {
+        let Some(value) = self.0.get(key) else {
+            return Ok(None);
+        };
+        let Value::Array(entries) = value else {
+            return Err(format!("`{key}` is not a list"));
+        };
+        if entries.is_empty() {
+            return Err(format!(
+                "`{key}` is empty: a session that was started with none carries no `{key}`"
+            ));
+        }
+        let declared = self.optional_strings("tools")?.unwrap_or_default();
+        let mut servers: Vec<McpServer> = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let at = |why: String| format!("`{key}[{index}]`: {why}");
+            let Value::Object(entry) = entry else {
+                return Err(at("is not an object".to_owned()));
+            };
+            if let Some(extra) = entry
+                .keys()
+                .find(|field| !MCP_SERVER.iter().any(|f| f.key == field.as_str()))
+            {
+                return Err(at(format!("carries `{extra}`")));
+            }
+            let inner = Fields(entry);
+            let name = inner.string("name").map_err(at)?;
+            if servers.iter().any(|server| server.name == name) {
+                return Err(at(format!("a second server named `{name}`")));
+            }
+            let offers = match inner.optional_string("failed").map_err(at)? {
+                Some(_) if MCP_OFFER.iter().any(|key| entry.contains_key(*key)) => {
+                    return Err(at("`failed`, and what it offers".to_owned()));
+                }
+                Some(why) => Err(why),
+                None => {
+                    let names = inner.optional_strings("tools").map_err(at)?;
+                    let names =
+                        names.ok_or_else(|| at("neither `tools` nor `failed`".to_owned()))?;
+                    if let Some(name) = names.iter().find(|name| !declared.contains(name)) {
+                        return Err(at(format!("`{name}` is not among the session's `tools`")));
+                    }
+                    let titles = inner.optional_strings("titles").map_err(at)?;
+                    let titles = titles
+                        .filter(|titles| titles.len() == names.len())
+                        .ok_or_else(|| at("not one of `titles` for each of `tools`".to_owned()))?;
+                    Ok(McpTools {
+                        names,
+                        titles,
+                        sha256: inner.digest("tools_sha256").map_err(at)?,
+                        tokens: inner.count("tools_tokens").map_err(at)?,
+                    })
+                }
+            };
+            servers.push(McpServer {
+                name,
+                program: inner.optional_string("program").map_err(at)?,
+                program_version: inner.optional_string("program_version").map_err(at)?,
+                offers,
+                said: inner.optional_string("said").map_err(at)?,
+            });
+        }
+        Ok(Some(servers))
+    }
+
     /// A `session.start`'s `unsent` (v7, R1): an object of [`UNSENT`]'s keys.
     fn unsent(&self, key: &str) -> Result<Unsent, String> {
         let inner = Fields(self.object(key, UNSENT)?);
@@ -13569,17 +13867,17 @@ mod tests {
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
     /// say while a turn runs, a change of model or of effort (#1182), a session
     /// that goes on from another's end, the commands they run, what stood
-    /// beside a carried conversation (#1209), and a turn that is taken back
-    /// (#1180): this module writes v59.
+    /// beside a carried conversation (#1209), a turn that is taken back (#1180),
+    /// and the tools of MCP servers (#1184): this module writes v60.
     #[test]
-    fn this_module_writes_v59_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 59);
+    fn this_module_writes_v60_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 60);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60
             ]
         );
     }
@@ -13655,6 +13953,8 @@ mod tests {
                 cwd: None,
                 resumed_from: None,
                 worktree_start_sha256: None,
+                mcp_servers: None,
+                mcp_results: None,
             },
         }
     }
@@ -13662,8 +13962,31 @@ mod tests {
     /// One of every event, in an order the rules that span lines accept.
     #[allow(clippy::too_many_lines)]
     fn every_event() -> Vec<Line> {
+        let mut begun = start().event;
+        if let Event::SessionStart {
+            tools,
+            mcp_servers,
+            mcp_results,
+            ..
+        } = &mut begun
+        {
+            *tools = Some(vec!["mcp__notes__find".to_owned()]);
+            *mcp_results = Some("/sessions/one/files".to_owned());
+            *mcp_servers = Some(vec![McpServer {
+                name: "notes".to_owned(),
+                program: Some("notes-mcp".to_owned()),
+                program_version: Some("1.2.3".to_owned()),
+                offers: Ok(McpTools {
+                    names: vec!["mcp__notes__find".to_owned()],
+                    titles: vec!["Find a note".to_owned()],
+                    sha256: "a".repeat(64),
+                    tokens: 412,
+                }),
+                said: None,
+            }]);
+        }
         let mut events = vec![
-            start().event,
+            begun,
             Event::Ask {
                 turn: 1,
                 text: "say hi".to_owned(),
@@ -14554,7 +14877,7 @@ mod tests {
             media_type: "image/png".to_owned(),
             bytes: 48_213,
         };
-        events.extend([
+        events.extend(vec![
             ask(6, "start it", None),
             Event::Settlement {
                 from: State::Awaiting,
@@ -14644,6 +14967,11 @@ mod tests {
                 text: "The user ran `npm test`.".to_owned(),
                 shell: Some(ran),
             },
+            Event::McpEnded {
+                server: "notes".to_owned(),
+                exit: Some(3),
+                said: Some("The disk is full.".to_owned()),
+            },
         ]);
         // v59 (#1180): a call that waited for the files; the ones that turn 6
         // changed; and turn 7 stopped, then taken back, but for the commands.
@@ -14676,7 +15004,7 @@ mod tests {
             Event::TurnUndone {
                 turn: 7,
                 from: asked + 10,
-                stays: (ran..ran + 6).chain([ran + 8]).collect(),
+                stays: (ran..ran + 6).chain([ran + 9]).collect(),
                 stopped: vec!["npm run dev".to_owned()],
                 files: Box::new(UndoneFiles {
                     back: vec!["docs/page.md".to_owned()],
@@ -14770,7 +15098,8 @@ mod tests {
                 | Holds::OperatorChanges
                 | Holds::PassedOverRegions
                 | Holds::PhaseMoves
-                | Holds::InstructionFiles,
+                | Holds::InstructionFiles
+                | Holds::McpServers,
                 Value::Array(entries),
             ) => {
                 let declared = object_fields(holds).expect("a list of objects");
@@ -14992,6 +15321,7 @@ mod tests {
             ("phase_transitions", PHASE_MOVE),
             ("phase_document", PHASE_DOCUMENT),
             ("instruction_files", INSTRUCTION_FILE),
+            ("mcp_servers", MCP_SERVER),
             ("lines", DELIVERED_LINE),
             ("items", RECALLED_ITEM),
             ("operator_changes", OPERATOR_CHANGE),
@@ -15185,6 +15515,12 @@ mod tests {
                     // A start row's `sampler_pins` is `none` (v11, #555): the
                     // reader's value rule.
                     if kind == Kind::SessionStart && *absent == "sampler_pins" {
+                        continue;
+                    }
+                    // The folder for what the tools of MCP servers returned
+                    // comes with the servers (v60, #1184): the reader's
+                    // pairing again.
+                    if kind == Kind::SessionStart && *absent == "mcp_results" {
                         continue;
                     }
                     // A stream's text comes with its byte count: added alone,
@@ -15491,12 +15827,18 @@ mod tests {
             head_nonce,
             phase_tool_description_sha256,
             answer_tools_sha256,
+            tools,
+            mcp_servers,
+            mcp_results,
             ..
         } = &mut lines[0].event
         else {
             panic!("the first line opens the session");
         };
         *version = 0;
+        *tools = None;
+        *mcp_servers = None;
+        *mcp_results = None;
         *run = None;
         *rehearsing_as = None;
         *head_nonce = None;
@@ -16081,7 +16423,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped files.awaited files.changed turn.undone"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended mcp.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped files.awaited files.changed turn.undone"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -16102,7 +16444,7 @@ mod tests {
         );
         assert_eq!(
             tags(ToolRefusal::ALL.iter().map(|it| it.tag()).collect()),
-            "not_allowed max_steps unparsable unknown_tool denylist declined"
+            "not_allowed max_steps unparsable unknown_tool denylist declined server_gone"
         );
         assert_eq!(
             tags(ApprovalScope::ALL.iter().map(|it| it.tag()).collect()),

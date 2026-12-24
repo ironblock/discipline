@@ -1151,12 +1151,20 @@ impl<S: Streaming + 'static> Serving<S> {
     /// The operator's change of model (#1182), answered `409` with a sentence
     /// beside the tag where the model itself is why it is refused.
     fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let mut crowded = None;
         let changed = match &self.config.own_server {
-            Some(own) => self.session.change_model(model, || own.window(model)),
+            Some(own) => self.session.change_model(model, || {
+                let window = own.window(model)?;
+                crowded = window.and_then(|(window, _)| self.session.crowded_in(window));
+                crowded
+                    .as_ref()
+                    .map_or(Ok(window), |_| Err(Refusal::TooLong))
+            }),
             None => Err(self.session.refuse_another_model()),
         };
         changed.map_err(|rejection| {
             let why = match rejection {
+                Rejected::Refused(Refusal::TooLong) if crowded.is_some() => crowded,
                 Rejected::Refused(Refusal::ModelFixed) => Some(
                     "This session keeps the model that it started with. Only a session on the \
                      substrate `own-server`, a server that nobody registered, can change it."
@@ -2191,9 +2199,9 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
 /// searched as far as it was read.
 const LISTED_FOR: Duration = Duration::from_secs(30);
 
-/// A query's value as it was before a browser escaped it: each `%XX` its
-/// byte. `None` when an escape is not one, or the bytes are not text.
-fn unescaped(value: &str) -> Option<String> {
+/// A part of an address as it was before it was escaped: each `%XX` its byte.
+/// `None` when an escape is not one, or the bytes are not text.
+pub(super) fn unescaped(value: &str) -> Option<String> {
     let mut parts = value.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {
@@ -5273,6 +5281,7 @@ mod tests {
                 "session": "running",
                 "settlement": "awaiting",
                 "in_flight": {"forks": [], "audits": [], "queued": 0, "warming": false},
+                "mcp_servers": 0,
                 "meditation": {"state": "none"},
                 "last_seq": state["last_seq"],
                 "idle": true,

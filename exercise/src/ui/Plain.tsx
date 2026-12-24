@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 
 import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
 import { diffLines, newlineOnly, withContext } from './diff.ts';
@@ -13,7 +13,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -21,6 +21,7 @@ import { callOf, refusalOf } from './sets.ts';
 import { useNow, useTarget } from './surface.tsx';
 import { Titlebar } from './titlebar.ts';
 import { CONFIRM_AFTER_MS } from './typing.ts';
+import { Words } from './Words.tsx';
 import { changesIn, changesOf, editOf, landing, leavesOut, unnamedIn, writeOf } from './work.ts';
 import type { Change } from './work.ts';
 import './plain.css';
@@ -127,12 +128,13 @@ function SessionChanged({ changes, more, partly }: { readonly changes: readonly 
 }
 
 /** Before anything is said: what to type, and what the box knows beside words. */
-export function First({ files, commands, shell }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean }) {
+export function First({ files, commands, shell, servers }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean; readonly servers: readonly string[] }) {
   const signs = [files ? '@ names a file' : undefined, commands ? '/ lists commands' : undefined, shell ? '! runs a command in the project folder' : undefined].filter((sign) => sign !== undefined);
   return (
     <div className="ex-first">
       <p>What should we work on?</p>
       {signs.length > 0 ? <p>In the box, {new Intl.ListFormat('en').format(signs)}.</p> : null}
+      {servers.length > 0 ? <p>The model can also use the tools of {new Intl.ListFormat('en').format(servers)}.</p> : null}
     </div>
   );
 }
@@ -166,6 +168,8 @@ export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onP
       return <Changed node={node} says={modelChanged(node, holds(node))} />;
     case 'effort':
       return <Changed node={node} says={effortChanged(node)} />;
+    case 'server':
+      return <ServerGone server={node} />;
     case 'undone':
       return <TakenBack node={node} {...(onPutBack ? { onPutBack } : {})} />;
     default: {
@@ -427,6 +431,33 @@ function Changed({ node, says: [what, costs] }: { readonly node: Folded<ModelNod
   );
 }
 
+/** How many of the last lines that a server wrote stand under the word that it is gone, before all of them are asked for. */
+const WROTE_SHOWN = 3;
+
+/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why. */
+export function ServerGone({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
+  const [all, setAll] = useState(false);
+  const [what, more] = serverGone(server);
+  const place = 'id' in server ? { id: server.id, 'data-id': server.id } : {};
+  const wrote = server.said?.split('\n') ?? [];
+  return (
+    <div className="ex-changed-to" role="note" data-server={server.name} {...place}>
+      <p className="ex-between">
+        <span>{what}</span>
+      </p>
+      <p>
+        <Words text={more} />
+      </p>
+      {wrote.length > 0 ? (
+        <div className="ex-under">
+          <pre className="ex-output">{(all ? wrote : wrote.slice(-WROTE_SHOWN)).join('\n')}</pre>
+          {wrote.length > WROTE_SHOWN ? <All lines={wrote.length} open={all} onAll={setAll} /> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Where the context was rebuilt, and SAYS what that left the model (`roomMade`). */
 export function PlainRefill({ node, says }: { readonly node: Folded<MeditationNode>; readonly says: string }) {
   return (
@@ -438,9 +469,8 @@ export function PlainRefill({ node, says }: { readonly node: Folded<MeditationNo
 
 // ------------------------------------------------------------------ what was done
 
-/** How many lines a thing shows once it is opened, before all of it is asked for; and how many of a failure stand under its line. */
+/** How many lines a thing shows once it is opened, before all of it is asked for. */
 const SHOWN = 12;
-const FAILURE_SHOWN = 3;
 
 /** One thing that the model did, as one line. Opened, it shows the command and what came of it, or the lines that it changed. */
 function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly onBackground?: () => void }) {
@@ -454,14 +484,19 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   const open = chosen ?? target;
   const lines = linesOf(changesIn([node]));
   const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
-  // What went wrong stands in the error stream as often as not, and that comes last.
-  const said = deed.failed ? printed(node) : '';
+  const wrong = deed.failed ? failureOf(node) : '';
   return (
     <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
         <Arrow />
         <span>{deed.did}</span>
-        <code className="ex-line__what">{deed.what.split('\n')[0]}</code>
+        {deed.tool ? (
+          <>
+            <code className="ex-line__what">{deed.tool.title}</code>
+            <span className="ex-line__what">in {deed.tool.server}</span>
+          </>
+        ) : null}
+        {deed.what !== '' ? <code className="ex-line__what">{deed.what.split('\n')[0]}</code> : null}
         {lines && lines.added + lines.removed > 0 ? <Counted {...lines} /> : null}
         {deed.ended !== undefined ? <span data-bad={deed.failed ? '' : undefined}>{deed.ended}</span> : null}
         {time >= 1000 && !asks ? <span className="ex-line__time">{lasted(time)}</span> : null}
@@ -485,8 +520,8 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
             </p>
           ) : null}
         </div>
-      ) : said !== '' ? (
-        <pre className="ex-under ex-output">{lastOf(said, FAILURE_SHOWN)}</pre>
+      ) : wrong !== '' ? (
+        <pre className="ex-under ex-output">{wrong}</pre>
       ) : null}
       {node.files ? <Files files={node.files} /> : null}
       {node.keptInPart ? (
@@ -502,17 +537,6 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
     </div>
   );
 }
-
-/** All that a call gave: its output, and then what it wrote to the error stream. */
-const printed = (node: Pick<ToolNode, 'output' | 'stderr'>): string => [node.output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
-
-/** The last LINES lines of TEXT that hold something: where a command says what went wrong. */
-const lastOf = (text: string, lines: number): string =>
-  text
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .slice(-lines)
-    .join('\n');
 
 /** How many lines went in, and how many went out. */
 function Counted({ added, removed }: { readonly added: number; readonly removed: number }) {
@@ -535,7 +559,7 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
   const written = useMemo(() => (write ? write.content.replace(/\n$/, '').split('\n') : []), [write?.content]);
   const became = landing(node);
   const undone = became === 'failed' || became === 'stopped' ? { notApplied: true } : {};
-  const said = printed(node);
+  const said = gaveOf(node);
   if (edit || write) {
     const total = edit ? rows.length : written.length;
     return (
@@ -548,17 +572,24 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
     );
   }
   const call = callOf(node.tool, node.args);
-  const text = node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
+  const text = node.served ? given(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
   return (
     <>
-      {!call.known || text.includes('\n') ? <pre>{text}</pre> : null}
-      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">It printed nothing.</p> : null}
+      {text !== '' && (!call.known || text.includes('\n')) ? <pre>{text}</pre> : null}
+      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">{node.served ? 'It gave nothing back.' : 'It printed nothing.'}</p> : null}
       <p className="ex-mark">
         {call.prompt === '$' ? <Copy text={call.text} label="Copy the command" /> : null}
         {said !== '' ? <Copy text={said} label="Copy the output" /> : null}
       </p>
     </>
   );
+}
+
+/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
+function given({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
+  const names = Object.keys(args);
+  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
+  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
 }
 
 /** What a command printed: its first lines, and all of them on asking. */

@@ -59,6 +59,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("head", Shape::Path),
     ("key_file", Shape::Path),
     ("header_file", Shape::Path),
+    ("mcp", Shape::Path),
     ("auth_file", Shape::Path),
     ("regimen", Shape::Path),
     ("log", Shape::Path),
@@ -266,6 +267,7 @@ mod tests {
         endpoint = \"http://127.0.0.1:8000/v1\"\n\
         model = \"m\"\n\
         worktree = \"~/projects/my-app\"\n\
+        mcp = \"~/mcp.json\"\n\
         context_window = 32768\n\
         effort = \"low\"\n";
 
@@ -314,6 +316,8 @@ mod tests {
                 "http://127.0.0.1:8000/v1",
                 "--model",
                 "m",
+                "--mcp",
+                "/the-home/mcp.json",
                 "--context-window",
                 "32768",
                 "--effort",

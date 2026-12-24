@@ -137,6 +137,8 @@ export const AuditLeversReadable: Story = {
     const style = getComputedStyle(table);
     await expect(alpha(style.backgroundColor)).toBeGreaterThan(0.9);
     const rect = table.getBoundingClientRect();
+    // It lies over the session, and over none of the header's own rows: they have the way back to the plain page.
+    await expect(rect.top).toBeGreaterThanOrEqual(canvasElement.querySelector('.ex-header')!.getBoundingClientRect().bottom);
     await expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
     await expect(['auto', 'scroll']).toContain(style.overflowY);
     await expect(onTop(table, rect.left + rect.width / 2, rect.bottom - 4)).toBe(true);

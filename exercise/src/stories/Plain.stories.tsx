@@ -16,6 +16,7 @@ import held from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-th
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import tooLong from '../../../diet/formats/log/fixtures/valid/a-context-overflow.jsonl?raw';
+import withServers from '../../../diet/formats/log/fixtures/valid/the-tools-of-mcp-servers.jsonl?raw';
 import timedOut from '../../../diet/formats/log/fixtures/valid/a-v7-call-its-timeout-ended.jsonl?raw';
 import type { FileRef, LogLine } from '../drive/log.ts';
 import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
@@ -443,6 +444,157 @@ export const FailedCommand: Story = {
     await userEvent.click(call);
     await expect(call.nextElementSibling?.querySelector('.ex-output')?.textContent).toContain('packing\nuploading\n\nnpm error code E403');
     await plainly(canvasElement);
+  },
+};
+
+/** A session with two MCP servers, one of which names its tools for a person. */
+const served = (more: Record<string, unknown> = {}) =>
+  new Day({
+    version: 60,
+    tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob', 'mcp__notes__find', 'mcp__tickets__create_ticket', 'mcp__tickets__search'],
+    mcp_servers: [
+      { name: 'notes', tools: ['mcp__notes__find'], titles: ['find'], tools_sha256: 'a'.repeat(64), tools_tokens: 96 },
+      { name: 'tickets', program: 'tickets-mcp', program_version: '1.4.0', tools: ['mcp__tickets__create_ticket', 'mcp__tickets__search'], titles: ['Create a ticket', 'search'], tools_sha256: 'b'.repeat(64), tools_tokens: 1_240 },
+    ],
+    ...more,
+  });
+const FOUND = Array.from({ length: 14 }, (_, i) => `TALLY-${i + 101}: ${i === 0 ? 'The totals are wrong for an empty file' : `an older ticket, number ${i}`}`).join('\n');
+
+/** A tool of an MCP server is one thing that the model did, as every other is: the tool, as its server calls it, the server, and what it was about. */
+export const ServersTool: Story = {
+  name: 'tools of an MCP server: a line each, which opens to what it was given and what it gave',
+  args: {
+    session: () =>
+      served()
+        .asks('Is there a ticket for the empty file? If not, make one.')
+        .step({ calls: [{ name: 'mcp__tickets__search', args: { query: 'empty file', open: true }, gave: FOUND, ms: 1_300 }] })
+        .step({ says: 'There is one, and it lacks the steps. I make a second one with them.', calls: [{ name: 'mcp__tickets__create_ticket', args: { title: 'tally fails on an empty file', body: 'Run it on an empty file.\nIt prints NaN.' }, gave: 'Created TALLY-131.' }] })
+        .step({ calls: [{ name: 'mcp__notes__find', args: {} }] })
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-did > .ex-line')].map((el) => el.textContent)).toEqual(['Usedsearchin ticketsempty file1 s', 'UsedCreate a ticketin ticketstally fails on an empty file', 'Usingfindin notes']);
+    // The tool and what it is about are drawn as a path is, and the words between them as words.
+    await expect([...canvasElement.querySelectorAll('.ex-did code')].map((el) => el.textContent)).toEqual(['search', 'empty file', 'Create a ticket', 'tally fails on an empty file', 'find']);
+    const search = line(canvasElement, 'empty file');
+    await userEvent.click(search);
+    const under = search.nextElementSibling!;
+    await expect(under.querySelector('pre')?.textContent).toBe('query: empty file\nopen: true');
+    await expect(under.querySelector('.ex-output')?.textContent).toContain('TALLY-101: The totals are wrong for an empty file');
+    await userEvent.click(within(under as HTMLElement).getByRole('button', { name: 'Show all 14 lines' }));
+    await expect(under.querySelector('.ex-output')?.textContent).toBe(FOUND);
+    await userEvent.click(line(canvasElement, 'Create a ticket'));
+    await expect(canvasElement.textContent).toContain('body: Run it on an empty file.\nIt prints NaN.');
+    await plainly(canvasElement);
+  },
+};
+
+/** A tool that reports an error says it under its line, at its beginning, where such a tool says it. So does the drive, where no result came. */
+export const ServersToolFails: Story = {
+  name: 'a tool of an MCP server that reports an error, and one that gives no result',
+  args: {
+    session: () =>
+      served()
+        .asks('Close the ticket of the empty file.')
+        .step({ calls: [{ name: 'mcp__tickets__search', args: { query: 'empty file' }, gave: "MCP tool 'search' reported an error: You are not signed in.\nOpen tickets.test/sign-in first." }] })
+        .step({ calls: [{ name: 'mcp__notes__find', args: { text: 'tickets' }, gave: '(the MCP server `notes` did not answer this call within 10 minutes, and the call was given up. What it was to do may be done, or a part of it.)\n', ms: 600_000 }] })
+        .step({ calls: [{ name: 'mcp__tickets__create_ticket', args: { title: 7 }, gave: `MCP tool 'create_ticket' reported an error: Invalid arguments for tool create_ticket: ${JSON.stringify([{ code: 'invalid_type', expected: 'string', path: ['title'], message: 'Expected string, received number' }], null, 2)}` }] })
+        .step({ says: 'I cannot reach the tickets.' })
+        .ends()
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    const error = line(canvasElement, 'empty file');
+    await expect(error.textContent).toBe('Usedsearchin ticketsempty fileit reported an error');
+    await expect(error.nextElementSibling?.textContent).toBe('You are not signed in.\nOpen tickets.test/sign-in first.');
+    const none = line(canvasElement, 'in notes');
+    await expect(none.textContent).toBe('Usedfindin notesticketsit gave no result10 min');
+    await expect(none.nextElementSibling?.textContent).toBe('The MCP server notes did not answer this call within 10 minutes, and the call was given up. What it was to do may be done, or a part of it.');
+    await expect(line(canvasElement, 'Create a ticket').nextElementSibling?.textContent).toMatch(/^Invalid arguments for tool create_ticket: .*…$/s);
+    await plainly(canvasElement);
+  },
+};
+
+/** A server that did not start: the session goes on without its tools, and says so above all else. */
+export const ServerMissing: Story = {
+  name: 'an MCP server that did not start',
+  args: {
+    session: () =>
+      served({
+        tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob'],
+        mcp_servers: [{ name: 'tickets', failed: 'It stopped before it listed its tools.', said: 'Warning: an old setting is ignored.\nError: Set TICKETS_URL to the address of your tickets.\n    at tickets.js:12:9\nNode.js v26.15.1' }],
+      }).session(),
+  },
+  play: async ({ canvasElement }) => {
+    const note = canvasElement.querySelector<HTMLElement>('[data-server="tickets"]')!;
+    // Why it did not start stands there at once, in the server's own last words.
+    await expect(note.textContent).toBe('The MCP server tickets did not start, so the model has none of its tools.It stopped before it listed its tools.Error: Set TICKETS_URL to the address of your tickets.\n    at tickets.js:12:9\nNode.js v26.15.1Show all 4 lines');
+    await userEvent.click(within(note).getByRole('button', { name: 'Show all 4 lines' }));
+    await expect(note.querySelector('pre')?.textContent).toMatch(/^Warning: an old setting is ignored\.\nError: /);
+    // The page is still at its first moment, and there is no tool to speak of.
+    await expect(canvasElement.querySelector('.ex-first')?.textContent).not.toContain('The model can also use');
+    await plainly(canvasElement);
+  },
+};
+
+/** The first moment of a session says whose tools the model can use beside its own, also where a server has stopped by then. */
+export const ServersAtFirst: Story = {
+  name: 'a session with MCP servers, before anything is said',
+  args: {
+    session: () => {
+      const day = served();
+      day.put({ kind: 'mcp.ended', server: 'notes', said: 'The notes are locked.' });
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('[data-server="notes"]')?.textContent).toContain('has stopped');
+    await expect(canvasElement.querySelector('.ex-first')?.textContent).toMatch(/^What should we work on\?.*The model can also use the tools of tickets\.$/);
+    await plainly(canvasElement);
+  },
+};
+
+/** A server that stops while the session runs is said where it happened. A call that comes after it is not made. */
+export const ServerStops: Story = {
+  name: 'an MCP server that stops: the page says so, and no later call reaches it',
+  args: { session: told(withServers) },
+  play: async ({ canvasElement }) => {
+    const [, , notes, web] = [...canvasElement.querySelectorAll<HTMLElement>('[data-server]')];
+    await expect(notes?.textContent).toBe('The MCP server notes has stopped, so the model cannot use its tools any more.A new session starts it again.The disk is full.');
+    await expect(web?.textContent).toBe('The MCP server web has stopped, so the model cannot use its tools any more.A new session starts it again.');
+    const lines = [...canvasElement.querySelectorAll('.ex-did > .ex-line')].map((el) => el.textContent);
+    await expect(lines).toEqual(['UsedFind a notein notes', 'Usedaddin notesit gave no result', 'Did not useFind a notein notesits server has stopped']);
+    await plainly(canvasElement);
+  },
+};
+
+/** With the details open, a call to a server's tool is a call as every other is, by the name that the model calls it by. */
+export const ServersInDetail: Story = {
+  name: 'the details of a session with MCP servers: each call, and what each server offers and takes',
+  args: { session: told(withServers) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'Details' }));
+    await expect(canvasElement.querySelector('.ex-session[data-plain]')).toBeNull();
+    const calls = [...canvasElement.querySelectorAll<HTMLElement>('[data-kind="tool"]')].map((el) => el.textContent ?? '');
+    await expect(calls).toHaveLength(3);
+    await expect(calls[0]).toContain('mcp__notes__find({})');
+    await expect(calls[0]).toContain('Buy milk.');
+    // One that failed is marked, though the log says it in the result alone.
+    await expect(calls.map((call) => call.includes('gave no result'))).toEqual([false, true, false]);
+    await expect(calls[2]).toContain('its MCP server is gone');
+    await userEvent.click(page.getByText('servers'));
+    const row = (name: string) => canvasElement.querySelector(`dl [data-server="${name}"]`)?.textContent;
+    await expect(row('notes')).toBe('notesstopped. It had 2 tools, about 412 tokens in every requestFind a noteadd');
+    await expect(page.getByText('Find a note')).not.toBeVisible();
+    await userEvent.click(page.getByText(/^stopped\. It had 2 tools/));
+    await expect(page.getByText('Find a note')).toBeVisible();
+    await expect(row('maps')).toBe('mapsdid not start: Its program was not found on the PATH.');
+    const stopped = canvasElement.querySelector<HTMLElement>('[role="note"][data-server="notes"]')!;
+    await expect(stopped.textContent).toContain('The MCP server notes has stopped');
+    await expect(stopped.textContent).toContain('It ended with the exit status 3.');
+    await userEvent.click(within(stopped).getByText('what it wrote last'));
+    await expect(within(stopped).getByText('The disk is full.')).toBeVisible();
   },
 };
 

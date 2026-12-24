@@ -1214,26 +1214,34 @@ impl Drop for Spill {
 const SPILL_NAMED: &str = "diet-output-";
 
 /// Remove from `dir` what a process kept there that runs no more: its spill
-/// files, the folder of its session's commands ([`Policy::session_tmpdir`]), and
-/// that of its background commands' files. One that was killed could not do that
-/// itself. A folder that a background command may still write into stays.
+/// files, the folder of its session's commands ([`Policy::session_tmpdir`]), that
+/// of its background commands' files, and the one that its MCP servers started in.
+/// One that was killed could not do that itself. A folder that a background
+/// command may still write into stays.
 pub fn remove_left_behind(dir: &Path) {
-    use crate::drive::background::{DIR_NAMED, runs_in};
-    let named = [SPILL_NAMED, policy::TMPDIR_NAMED, DIR_NAMED];
+    use crate::drive::{background, mcp_servers};
+    let named = [
+        SPILL_NAMED,
+        policy::TMPDIR_NAMED,
+        background::DIR_NAMED,
+        mcp_servers::DIR_NAMED,
+    ];
     remove_kept(dir, &named, |process, path| {
         let asked = said_by(seatbelt::kill().args(["-0", "--", process]));
         let runs = asked.is_ok_and(|asked| asked.status.success());
-        !runs && !runs_in(path)
+        !runs && !background::runs_in(path)
     });
 }
 
-/// Remove this process's spill files and the folder of its session's commands
-/// from the system's temporary folder. It is for the end of the process, also of
-/// one that refused its start. The folder of its background commands' files goes
-/// with the session ([`crate::drive::session::Session::ending`]).
+/// Remove this process's spill files, the folder of its session's commands and the
+/// one that its MCP servers started in from the system's temporary folder. It is
+/// for the end of the process, also of one that refused its start. The folder of
+/// its background commands' files goes with the session
+/// ([`crate::drive::session::Session::ending`]).
 pub fn remove_own() {
     let own = std::process::id().to_string();
-    let named = [SPILL_NAMED, policy::TMPDIR_NAMED];
+    let servers = crate::drive::mcp_servers::DIR_NAMED;
+    let named = [SPILL_NAMED, policy::TMPDIR_NAMED, servers];
     remove_kept(&std::env::temp_dir(), &named, |process, _| process == own);
 }
 
@@ -5841,6 +5849,7 @@ for _ in range(20000):
         let kept = [
             (format!("diet-output-{ours}-0"), None),
             (format!("diet-commands-{ours}-1"), None),
+            (format!("diet-servers-{ours}-1"), None),
             (format!("diet-background-{gone}-2"), status(job.id())),
             // As they were named before.
             (format!("diet-session-{gone}-1"), None),
@@ -5850,6 +5859,7 @@ for _ in range(20000):
         let goes = [
             (format!("diet-output-{gone}-0"), None),
             (format!("diet-commands-{gone}-1"), None),
+            (format!("diet-servers-{gone}-1"), None),
             (format!("diet-background-{gone}-1"), status(gone)),
         ];
         for (name, status) in kept.iter().chain(&goes) {

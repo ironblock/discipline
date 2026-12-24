@@ -77,6 +77,9 @@ pub enum Kept<'a> {
     /// Saved nowhere: the session keeps no recording, or the call was stopped,
     /// or it does not have all of its output.
     Nowhere,
+    /// Saved nowhere either, and the call may have done more than show it: a
+    /// tool of an MCP server gave it, which may have written something.
+    NotToBeMadeAgain,
 }
 
 /// `bytes` in the unit in which a person reads them: `256 MB`, `3.1 GB`.
@@ -115,8 +118,19 @@ pub fn left_out(bytes: u64) -> String {
 /// How the cap's notice opens.
 const NOTICE_OPENS: &str = "Tool output was too large and has been truncated.\n";
 
+/// What stands before the path of the file that holds the whole output.
+const NOTICE_SAVED: &str = "The full output has been saved to: ";
+
 /// How the cap's notice ends: the head follows it.
 const NOTICE_ENDS: &str = "Truncated part of the output:\n";
+
+/// Where the whole of a capped output is, by the notice before what is `shown`
+/// of it; `None` for one that is whole itself, or was saved nowhere.
+#[must_use]
+pub fn saved_at(shown: &str) -> Option<&str> {
+    let saved = shown.strip_prefix(NOTICE_OPENS)?.lines().next()?;
+    saved.strip_prefix(NOTICE_SAVED)
+}
 
 /// `shown` from the head of the output [`capped`] cut on (#1149): the
 /// notice taken off a capped output, any other as it is.
@@ -137,7 +151,7 @@ fn notice(kept: Kept<'_>) -> String {
             path,
             read_tool: Some(tool),
         } => (
-            format!("The full output has been saved to: {path}"),
+            format!("{NOTICE_SAVED}{path}"),
             format!(
                 "To read the complete output, use the {tool} tool with the absolute file path above."
             ),
@@ -146,7 +160,7 @@ fn notice(kept: Kept<'_>) -> String {
             path,
             read_tool: None,
         } => (
-            format!("The full output has been saved to: {path}"),
+            format!("{NOTICE_SAVED}{path}"),
             "To read the complete output, read the file at the absolute path above with the bash \
              tool (for example sed -n, grep or tail)."
                 .to_owned(),
@@ -170,6 +184,10 @@ fn notice(kept: Kept<'_>) -> String {
             "To see more of it, run the command again with a narrower output (for example \
              sed -n, grep, head or tail)."
                 .to_owned(),
+        ),
+        Kept::NotToBeMadeAgain => (
+            "The full output was not saved.".to_owned(),
+            "The call was made, and making it again may do again what it did.".to_owned(),
         ),
     };
     format!(

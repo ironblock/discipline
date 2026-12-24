@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import servers from '../../../diet/formats/log/fixtures/valid/the-tools-of-mcp-servers.jsonl?raw';
 import { beatLength, scriptAt, snapshot } from '../drive/canned.ts';
 import type { LogLine } from '../drive/log.ts';
 import { place } from '../drive/place.ts';
@@ -246,5 +247,31 @@ describe('fold over what went wrong', () => {
     expect(branch?.startedAt).toBeUndefined();
     expect(branch?.progress).toBeUndefined();
     expect(s.occupancy[1]).toBeUndefined();
+  });
+});
+
+describe('MCP servers (#1184)', () => {
+  const lines = servers.trimEnd().split('\n').map((line) => JSON.parse(line) as LogLine);
+  const nodes = (upto?: number) => fold(lines.slice(0, upto)).eras.flatMap((era) => era.nodes);
+
+  it('are named with what they offer, or why they did not start, and which have stopped by now', () => {
+    const stopped = (upto?: number) => fold(lines.slice(0, upto)).servers.map((server) => [server.name, server.failed !== undefined ? 'failed' : server.stopped ? 'stopped' : 'runs']);
+    expect(stopped(10)).toEqual([['notes', 'runs'], ['old notes', 'failed'], ['maps', 'failed'], ['web', 'runs']]);
+    expect(stopped()).toEqual([['notes', 'stopped'], ['old notes', 'failed'], ['maps', 'failed'], ['web', 'stopped']]);
+    // No session without them has any.
+    expect(at(2).servers).toEqual([]);
+    expect(fold([]).servers).toEqual([]);
+  });
+
+  it('give each call of their tools its server and its title, from its first piece on', () => {
+    const served = (upto?: number) => nodes(upto).flatMap((node) => (node.kind === 'tool' ? [node.served] : []));
+    expect(served(5)).toEqual([{ server: 'notes', title: 'Find a note' }]);
+    expect(served()).toEqual([{ server: 'notes', title: 'Find a note' }, { server: 'notes', title: 'add' }, { server: 'notes', title: 'Find a note' }]);
+  });
+
+  it('are marked where they stop, with what they wrote last', () => {
+    const kinds = nodes().map((node) => (node.kind === 'server' ? `${node.name} stopped` : node.kind));
+    expect(kinds).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'notes stopped', 'assistant', 'tool', 'assistant', 'web stopped']);
+    expect(nodes().filter((node) => node.kind === 'server')).toMatchObject([{ id: '10', name: 'notes', exit: 3, said: 'The disk is full.' }, { id: '21', name: 'web' }]);
   });
 });

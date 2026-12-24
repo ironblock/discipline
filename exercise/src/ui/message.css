@@ -76,6 +76,19 @@
   text-align: center;
 }
 
+.ex-model-change__cost code {
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+/* What a server wrote last stands as it was written. */
+.ex-model-change__cost > pre {
+  margin: 0.35rem 0 0;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* A note the harness sent after the ask (#574): set apart from the operator's words, and named as the harness's. */
 .ex-harness-note {
   margin-top: 0.6rem;

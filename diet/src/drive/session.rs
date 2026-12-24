@@ -60,7 +60,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::capture::mechanical::Facts;
 use crate::capture::router::{self, AskKind, Class, Router, Routing};
 use crate::client::CAPPED_FINISH_REASONS;
-use crate::client::shape::{Concurrency, Message, RequestShape, Role, Serving, ToolCall};
+use crate::client::shape::{
+    Concurrency, Message, RequestShape, Role, Serving, ToolCall, ToolDefinition,
+};
 use crate::client::stream::{
     Cancel, Ended as StreamEnded, Piece, Progress, Rejection, Streaming, Timings,
 };
@@ -486,6 +488,11 @@ pub enum Event {
         /// The worktree's files as they stood when the conversation began,
         /// kept in the recording by this sha256 ([`super::carry::digests`]).
         worktree_start_sha256: Option<String>,
+        /// The MCP servers it was started with
+        /// ([`Session::with_mcp_servers`]), and the folder that keeps what
+        /// their tools returned, as the model is told it.
+        mcp_servers: Vec<log::McpServer>,
+        mcp_results: Option<String>,
     },
     /// An ask was accepted, and a turn begins on it.
     Asked {
@@ -1006,6 +1013,8 @@ pub enum Event {
         /// Its output, kept in the recording by digest.
         files: Vec<log::RecordedFile>,
     },
+    /// An MCP server stopped while the session ran (#1184).
+    McpEnded(super::mcp_servers::Gone),
     /// A command that the operator runs in the project folder started
     /// ([`Session::shell`]).
     ShellStarted {
@@ -2813,6 +2822,15 @@ pub struct Logged {
     pub event: Event,
 }
 
+/// A session's hold on its MCP servers: they end with it.
+struct McpServers(Arc<super::mcp_servers::Servers>);
+
+impl Drop for McpServers {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 /// The call in flight, and what its events must name.
 struct Flight {
     turn: u32,
@@ -2866,6 +2884,14 @@ struct State {
     /// The supplied tools the session declared (#971), in order: a call to
     /// one is checked against its schema and shown its result.
     answers: Vec<super::answer::AnswerTool>,
+    /// The MCP servers whose tools the session declared (#1184), until it
+    /// ends; which of them have stopped; about how many tokens the
+    /// definitions of all add to each request; and the folder that keeps what
+    /// their tools returned.
+    mcp: Option<McpServers>,
+    mcp_ended: BTreeSet<String>,
+    mcp_tokens: u64,
+    mcp_results: Option<String>,
     /// The request never sent because the session's `max_api_requests` was
     /// reached (#555): every later ask is refused, and nothing more is sent.
     api_capped: Option<u64>,
@@ -3246,6 +3272,10 @@ impl State {
             reminder_due: None,
             blind: None,
             answers: Vec::new(),
+            mcp: None,
+            mcp_ended: BTreeSet::new(),
+            mcp_tokens: 0,
+            mcp_results: None,
             api_capped: None,
             cache_written: None,
             phase_note_due: None,
@@ -3445,12 +3475,13 @@ impl State {
     /// sizes it (#588): the latest measured prompt plus the estimate of what
     /// was added since; with none to go on, or a prompt that shrank (a
     /// meditation), the whole estimate plus the session's pad
-    /// ([`ESTIMATE_PAD`], unless its start says another).
+    /// ([`ESTIMATE_PAD`], unless its start says another) and what the tools of
+    /// MCP servers add.
     fn prompt_of(&self, shape: &RequestShape) -> u64 {
         let estimate = estimate_of(shape);
         match self.measured_prompt {
             Some((measured, then)) if estimate >= then => measured + (estimate - then),
-            _ => estimate + self.estimate_pad,
+            _ => estimate + self.estimate_pad + self.mcp_tokens,
         }
     }
 
@@ -4258,6 +4289,9 @@ impl State {
             self.return_steers();
             self.stop_jobs();
             self.end_shells();
+            if let Some(McpServers(servers)) = &self.mcp {
+                servers.end();
+            }
         }
         let from = self.settlement;
         self.settlement = to;
@@ -4482,7 +4516,8 @@ pub struct Carry {
     /// bytes, read back from the first session's recording.
     pub riding_files: Vec<(log::RecordedFile, Vec<u8>)>,
     /// The measured prompt of the request the recording sent after the
-    /// refill (#1151's re-review), when it measured one.
+    /// refill (#1151's re-review), when it measured one, less what the tools
+    /// of its MCP servers were in it (#1184).
     pub riding_prompt: Option<u64>,
     /// The steps the recorded turn had taken at the refill, compacted and
     /// kept alike (#1151's re-review): what a resumed turn's budget counts.
@@ -4702,6 +4737,8 @@ impl<S: Streaming + 'static> Session<S> {
                 .map(|tools| tools.shown_roots.text(&tools.cwd)),
             resumed_from: None,
             worktree_start_sha256,
+            mcp_servers: Vec::new(),
+            mcp_results: None,
         });
         Self::sharing(Shared {
             transport,
@@ -5202,9 +5239,10 @@ impl<S: Streaming + 'static> Session<S> {
         shape.messages.extend(riding.iter().cloned());
         // The request the recording sent after the refill, sent as it was:
         // sized from what the recording measured of it, and with no second
-        // refill before it (#1151's re-review).
+        // refill before it (#1151's re-review). This session's MCP servers add
+        // their tools to that.
         if let Some(measured) = state.riding_prompt.take() {
-            state.measured_prompt = Some((measured, estimate_of(&shape)));
+            state.measured_prompt = Some((measured + state.mcp_tokens, estimate_of(&shape)));
         }
         state.resuming = Some(turn);
         let first = trunk_opening(&self.shared.template, &mut state, turn, &mut shape);
@@ -5284,6 +5322,62 @@ impl<S: Streaming + 'static> Session<S> {
         }
         state.answers.push(tool);
         drop(state);
+        self
+    }
+
+    /// This session, with the MCP `servers` (#1184) whose tools its requests
+    /// declare already, after every other
+    /// ([`super::mcp_servers::Servers::definitions`]). Its `session.start`
+    /// names each, and the definitions are kept beside its log. They end when
+    /// the session does. `before` has those of the session that this one goes
+    /// on from: where their tools were others, the first message says so.
+    #[must_use]
+    pub fn with_mcp_servers(
+        self,
+        servers: super::mcp_servers::Servers,
+        before: Option<&[log::McpServer]>,
+    ) -> Self {
+        let servers = Arc::new(servers);
+        let named = servers.logged();
+        let tools = self.shared.tools.as_ref().filter(|_| !named.is_empty());
+        let kept_in = tools.and_then(|tools| {
+            let folder = tools.recording.as_ref()?.join(super::attach::FILES);
+            Some(tools.shown_roots.text(&folder.to_string_lossy()))
+        });
+        let mut state = self.shared.lock();
+        let goes_on = state.trunk.len() > self.shared.template.messages.len();
+        if goes_on && before.is_some_and(|before| !super::mcp_servers::the_same(before, &named)) {
+            state.resumed_notes.push(OTHER_MCP_TOOLS.to_owned());
+        }
+        if let Some(Logged {
+            event:
+                Event::Started {
+                    mcp_servers,
+                    mcp_results,
+                    ..
+                },
+            ..
+        }) = state.log.first_mut()
+        {
+            *mcp_servers = named;
+            mcp_results.clone_from(&kept_in);
+        }
+        state.mcp_results = kept_in;
+        state.kept_at_start.extend(servers.kept());
+        state.mcp_tokens = servers.tokens();
+        state.mcp = Some(McpServers(Arc::clone(&servers)));
+        drop(state);
+        for at in 0..servers.count() {
+            let (session, servers) = (Arc::downgrade(&self.shared), Arc::clone(&servers));
+            let _ = std::thread::Builder::new()
+                .name("diet-mcp-ended".to_owned())
+                .spawn(move || {
+                    let gone = servers.until_gone(at);
+                    if let Some((session, gone)) = session.upgrade().zip(gone) {
+                        mcp_ended(&session, gone);
+                    }
+                });
+        }
         self
     }
 
@@ -5612,6 +5706,20 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
+    }
+
+    /// Why a model with a context window of `window` tokens has too little room
+    /// beside the tools of this session's MCP servers, where it has
+    /// ([`super::mcp_servers::Servers::crowding`]).
+    #[must_use]
+    pub fn crowded_in(&self, window: u64) -> Option<String> {
+        let state = self.shared.lock();
+        let mut shape = self.shared.template.clone();
+        shape.limits.context_window = Some(window);
+        let own = |tool: &ToolDefinition| !super::mcp_servers::is_a_servers(&tool.name);
+        shape.tools.retain(own);
+        let room = room_for_tools(&shape, state.interview.as_ref())?;
+        state.mcp.as_ref()?.0.crowding(window, room)
     }
 
     /// Ask for `level` of effort from the next request on, or for the server's
@@ -7156,6 +7264,15 @@ impl<S: Streaming + 'static> Session<S> {
         ))
     }
 
+    /// Wait until the session's MCP servers have ended, which they do once it
+    /// has ([`super::mcp_servers::Servers::until_ended`]).
+    pub fn until_mcp_servers_end(&self) {
+        let servers = self.shared.lock().mcp.as_ref().map(|mcp| mcp.0.clone());
+        if let Some(servers) = servers {
+            servers.until_ended();
+        }
+    }
+
     /// What ends the session's commands, every process group that one led, under
     /// Seatbelt, and then removes what they had in the system's temporary
     /// directory. The writer of the session's log calls it too: that runs under the
@@ -7285,7 +7402,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// `corrections` not yet answered (#1050), by their `patch.refused`
     /// lines' `seq`; the operator's `queued_fork` waiting for the turn's
     /// next request boundary (N4), its `question` and `posted_at`; the last
-    /// `seq`; and whether it is `idle`: no turn running, nothing in
+    /// `seq`; how many of its `mcp_servers` have not ended (#1184); and
+    /// whether it is `idle`: no turn running, nothing in
     /// flight, nothing queued, no prompt waiting, and the files that the last
     /// turn changed named (#1180). And where the session
     /// is (#1037): its `phase`, the model's `proposal` awaiting a ruling --
@@ -7384,6 +7502,11 @@ impl<S: Streaming + 'static> Session<S> {
                     ("queued", number(state.queued.len() as u64)),
                     ("warming", Value::Boolean(state.warming.is_some())),
                 ]),
+            ),
+            // They end once the session has, which may take some seconds.
+            (
+                "mcp_servers",
+                number(state.mcp.as_ref().map_or(0, |mcp| mcp.0.running()) as u64),
             ),
             ("meditation", meditation),
             (
@@ -7756,7 +7879,11 @@ pub fn line_of(logged: &Logged) -> log::Line {
             cwd,
             resumed_from,
             worktree_start_sha256,
+            mcp_servers,
+            mcp_results,
         } => log::Event::SessionStart {
+            mcp_servers: Some(mcp_servers.clone()).filter(|servers| !servers.is_empty()),
+            mcp_results: mcp_results.clone(),
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
             cwd: cwd.clone(),
@@ -8111,6 +8238,11 @@ pub fn line_of(logged: &Logged) -> log::Line {
             status: *status,
             exit: *exit,
             files: (!files.is_empty()).then(|| files.clone()),
+        },
+        Event::McpEnded(gone) => log::Event::McpEnded {
+            server: gone.server.clone(),
+            exit: gone.exit,
+            said: gone.said.clone(),
         },
         Event::ShellStarted {
             command,
@@ -9885,6 +10017,16 @@ fn tool_output_of(cap: super::output::OutputCap) -> log::ToolOutput {
 /// cap (#554): within it, `whole`; over it, Qwen Code's notice and the head
 /// and tail, the whole kept in the recording by digest and named in `files`.
 fn shown_capped(tools: &Tools, whole: &str, files: &mut Vec<log::RecordedFile>) -> String {
+    capped_or((tools, super::output::Kept::Nowhere), whole, files)
+}
+
+/// [`shown_capped`], whose notice says `unkept` where the session keeps no
+/// recording.
+fn capped_or(
+    (tools, unkept): (&Tools, super::output::Kept<'_>),
+    whole: &str,
+    files: &mut Vec<log::RecordedFile>,
+) -> String {
     use super::output::{self, Kept};
     // A scenario's roots, rewritten before the whole is kept, so the copy
     // and its digest are path-free too.
@@ -9901,7 +10043,7 @@ fn shown_capped(tools: &Tools, whole: &str, files: &mut Vec<log::RecordedFile>) 
                 (tools.shown_roots.text(&path), file)
             })
     });
-    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| Kept::At {
+    let kept = saved.as_ref().map_or(unkept, |(path, _)| Kept::At {
         path,
         read_tool: tools.read_tool.as_deref(),
     });
@@ -11069,6 +11211,61 @@ fn shell_ended<S>(shared: &Shared<S>, (seq, command): (u64, &str), ended: super:
     shared.changed.notify_all();
 }
 
+/// A call to a tool of one of the MCP `servers`: its line, and its result under
+/// the session's cap.
+fn mcp_call<S>(
+    shared: &Shared<S>,
+    (tools, servers): (&Tools, &super::mcp_servers::Servers),
+    cancel: &Cancel,
+    (turn, request): (u32, u64),
+    call: &Call,
+) -> (ToolLine, Option<String>) {
+    use super::mcp_servers::Called;
+    let line = |outcome| ToolLine::of(request, turn, call, outcome);
+    let refused = |reason, why: String| {
+        let mut line = line(log::ToolOutcome::Refused);
+        line.reason = Some(reason);
+        (line, Some(why))
+    };
+    let called = servers.call(&call.name, &call.arguments, &|| cancel.is_asked());
+    // The end of its server is in the log before a call that tells of it.
+    if let Some(gone) = servers.stopped(&call.name) {
+        mcp_ended(shared, gone);
+    }
+    match called {
+        Some(Called::Shown(text, failed)) => {
+            let mut line = line(log::ToolOutcome::Ran);
+            line.failed = failed;
+            let unkept = super::output::Kept::NotToBeMadeAgain;
+            let shown = capped_or((tools, unkept), &text, &mut line.files);
+            (line, Some(shown))
+        }
+        Some(Called::Stopped) => (
+            line(log::ToolOutcome::Cancelled),
+            Some(CANCELLED_CALL.to_owned()),
+        ),
+        Some(Called::Gone) => refused(
+            log::ToolRefusal::ServerGone,
+            "(the drive did not run this call: the MCP server that has this tool is gone.)\n"
+                .to_owned(),
+        ),
+        Some(Called::NotAnObject) | None => refused(
+            log::ToolRefusal::Unparsable,
+            "(the drive did not run this call: its arguments are not a JSON object.)\n".to_owned(),
+        ),
+    }
+}
+
+/// An MCP server is `gone`: the log says so once, while the session runs.
+fn mcp_ended<S>(shared: &Shared<S>, gone: super::mcp_servers::Gone) {
+    let mut state = shared.lock();
+    if state.mcp.is_some() && state.mcp_ended.insert(gone.server.clone()) {
+        state.push(Event::McpEnded(gone));
+    }
+    drop(state);
+    shared.changed.notify_all();
+}
+
 /// One call, to its line and what the model is shown of it (`None` when
 /// nothing goes back: a session with no tools, the step limit, a stop).
 #[allow(clippy::too_many_lines)]
@@ -11140,6 +11337,18 @@ fn one_call<S: Streaming>(
             return (line, None);
         }
         return task_stop_call(shared, (turn, request), call);
+    }
+    // A tool of an MCP server (#1184): the server runs it, outside the
+    // sandbox, and no gate decides it.
+    let servers = shared.lock().mcp.as_ref().map(|held| Arc::clone(&held.0));
+    if declared
+        && let Some(servers) = servers.filter(|servers| servers.offer(&call.name))
+        && let Some(tools) = shared.tools.as_ref()
+    {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        return mcp_call(shared, (tools, &servers), cancel, (turn, request), call);
     }
     // A supplied tool (#971): checked against its schema and shown its
     // result. It runs nothing, so no gate, no confinement and no approval
@@ -12186,7 +12395,7 @@ fn refilled(
     // regimen's budget says, unless that is smaller.
     // What rides after the refill counts too (#813): a running turn's ask
     // and the steps it keeps, and what the operator said since, which the
-    // next request carries.
+    // next request carries. So do the tools of MCP servers.
     let around = head
         .iter()
         .chain(&kept)
@@ -12201,7 +12410,8 @@ fn refilled(
                 asks.as_deref().unwrap_or_default()
             ),
             background.as_deref().unwrap_or_default(),
-        );
+        )
+        + state.mcp_tokens;
     if let Some(line) = window_line(template, state.interview.as_ref())
         && native.is_none()
         && rendered.tokens + around > line
@@ -12766,16 +12976,38 @@ const RIDING_SHARE: u64 = 5;
 /// tail that a regimen chose for a small one stays as it is.
 const RIDING_LEAST: u64 = 500;
 
+/// What a rebuilt context needs below the window's line ([`window_line`])
+/// beside its head: the model's own lines, the running turn's last step, and
+/// the steps until the next rebuild. Where each reads 2,500 tokens, this holds
+/// two of them, and 5,000 tokens hold one: the context is rebuilt after every
+/// step then.
+const REBUILT_NEEDS: u64 = 8_000;
+
+/// About how many tokens the tools of MCP servers may add to each request of a
+/// session that opens on `template` (#1184), whose own tools stand in it
+/// already: what the window's line has above its head and
+/// [`REBUILT_NEEDS`]. `None` where nobody knows the window.
+#[must_use]
+pub fn room_for_tools(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
+    let line = window_line(template, interview)?;
+    // The model does not read its own name.
+    let mut opening = template.clone();
+    opening.model.clear();
+    Some(line.saturating_sub(estimated_head(&opening) + REBUILT_NEEDS))
+}
+
 /// The budgets a refill under a running turn keeps by, in estimated tokens:
 /// the regimen's `meditation_tail_tokens`, for the whole turns before the
 /// running one and for that turn's last steps, and its
 /// `meditation_collapsed_tokens`. Each is held to a fifth of what the
 /// window's line ([`window_line`]) has above [`LINE_TO_WORK_IN`], so that the
 /// turn has room to work in before the next refill, and never below
-/// [`RIDING_LEAST`]. With no window known, each is as declared.
-fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) {
+/// [`RIDING_LEAST`]. A head with the tools of MCP servers in it takes about
+/// `tools` tokens more of the line. With no window known, each is as declared.
+fn riding_budgets(template: &RequestShape, interview: &Interview, tools: u64) -> (u64, u64) {
     let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| {
-        (line.saturating_sub(LINE_TO_WORK_IN) / RIDING_SHARE).max(RIDING_LEAST)
+        let above = line.saturating_sub(LINE_TO_WORK_IN + tools);
+        (above / RIDING_SHARE).max(RIDING_LEAST)
     });
     let declared = &interview.meditations;
     (
@@ -12804,7 +13036,7 @@ fn tail_between_turns(template: &RequestShape, state: &State, interview: &Interv
     let padded = if meditations.warm {
         0
     } else {
-        estimate_of(template) + state.estimate_pad
+        estimate_of(template) + state.estimate_pad + state.mcp_tokens
     };
     let below_the_line =
         window_line(template, Some(interview)).map(|line| line.saturating_sub(head.max(padded)));
@@ -15602,17 +15834,16 @@ fn window_split(
     let own = &shape.messages[state.trunk.len()..];
     let budgets = match forced {
         Forced::Overflow => (0, 0),
-        Forced::No | Forced::Asked => riding_budgets(template, interview),
+        Forced::No | Forced::Asked => riding_budgets(template, interview, state.mcp_tokens),
     };
-    let split = split_turn(own, budgets);
+    let split = split_turn(own, budgets, state.mcp_results.as_deref());
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
+    let collapsing = &own[split.collapse_from..split.keep_from];
     if super::refused::tail(turns, budgets.0, state.unheard_here(false)).len() == turns.len()
         && split.collapse_from <= split.ask
-        && own[split.collapse_from..split.keep_from]
-            .iter()
-            .all(|message| crate::meditation::render::collapsed(message) == *message)
+        && collapsed_steps(collapsing, state.mcp_results.as_deref()) == collapsing
     {
         return None;
     }
@@ -15696,11 +15927,11 @@ fn phase_meditation(
     if !phase_meditates_here(state, shape) {
         return false;
     }
-    let budgets = state
-        .interview
-        .as_ref()
-        .map_or((0, 0), |interview| riding_budgets(template, interview));
-    let split = split_turn(&shape.messages[state.trunk.len()..], budgets);
+    let budgets = state.interview.as_ref().map_or((0, 0), |interview| {
+        riding_budgets(template, interview, state.mcp_tokens)
+    });
+    let own = &shape.messages[state.trunk.len()..];
+    let split = split_turn(own, budgets, state.mcp_results.as_deref());
     refill_mid_turn(
         template,
         state,
@@ -15781,11 +16012,9 @@ fn refill_mid_turn(
         compacted: steps_in(&dropped),
         collapsed: steps_in(&collapsing),
     };
-    let kept: Vec<Message> = collapsing
-        .iter()
-        .map(crate::meditation::render::collapsed)
-        .chain(whole)
-        .collect();
+    let mut kept = collapsed_steps(&collapsing, state.mcp_results.as_deref());
+    keep_results(state, &collapsing, &kept);
+    kept.extend(whole);
     let lost: Vec<Message> = collapsing
         .iter()
         .zip(&kept)
@@ -15817,6 +16046,21 @@ fn refill_mid_turn(
     // as it was, with the turn's earlier steps dropped, changed it.
     state.changed_refills = counted;
     refill_counted(state, &before, &shape.messages);
+}
+
+/// Keep what each tool of an MCP server returned in `was` that is `now`
+/// collapsed: the line in its place names the file.
+fn keep_results(state: &State, was: &[Message], now: &[Message]) {
+    let (Some(recording), Some(_)) = (&state.recording, &state.mcp_results) else {
+        return;
+    };
+    for (was, now) in was.iter().zip(now).filter(|(was, now)| was != now) {
+        // Another file holds the whole of one that was too long to show.
+        let digest = crate::digest::sha256_hex(was.content.as_bytes());
+        if now.content.contains(&digest) {
+            let _ = super::attach::kept_whole(recording, was.content.as_bytes(), "text/plain");
+        }
+    }
 }
 
 /// The running turn's exchange after a window meditation refilled the trunk
@@ -15852,6 +16096,24 @@ fn cut_off_calls(log: &[Logged]) -> BTreeSet<&str> {
     calls.into_keys().collect()
 }
 
+/// `steps`, whole ones, as a refill that keeps them collapsed carries them
+/// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers returned
+/// being kept in the folder `kept_in`.
+fn collapsed_steps(steps: &[Message], kept_in: Option<&str>) -> Vec<Message> {
+    let mut calls: &[ToolCall] = &[];
+    let mut collapsed = Vec::with_capacity(steps.len());
+    for message in steps {
+        if message.role == Role::Assistant {
+            calls = &message.tool_calls;
+        }
+        let id = message.tool_call_id.as_ref();
+        let call = calls.iter().find(|call| Some(&call.id) == id);
+        let tool = call.map_or("", |call| call.name.as_str());
+        collapsed.push(super::mcp_servers::collapsed(tool, message, kept_in));
+    }
+    collapsed
+}
+
 /// The steps `messages` hold, an assistant message each.
 fn steps_in(messages: &[Message]) -> u64 {
     messages
@@ -15883,7 +16145,7 @@ struct TurnSplit {
 /// (#813). The last step is always kept, the pending call and its result;
 /// before it, whole steps from the newest back while they and it stay within
 /// `tail` estimated tokens. Before those, steps ride collapsed
-/// ([`crate::meditation::render::collapsed`]), from the newest back too,
+/// ([`collapsed_steps`]), from the newest back too,
 /// while they stay within `collapsed`, counted as collapsed: the first that
 /// would pass it, and every step before that one, is compacted. The two are
 /// [`riding_budgets`]. With both at 0 the last step rides alone, as Qwen
@@ -15894,7 +16156,7 @@ struct TurnSplit {
 /// and `OpenCode` 2 (a flat 15,000,
 /// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
+fn split_turn(own: &[Message], (tail, collapsed): (u64, u64), kept_in: Option<&str>) -> TurnSplit {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -15919,10 +16181,7 @@ fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
     let mut collapse_from = keep_from;
     let mut spent = 0_u64;
     for &start in starts.iter().rev().filter(|start| **start < keep_from) {
-        let step: Vec<Message> = own[start..collapse_from]
-            .iter()
-            .map(crate::meditation::render::collapsed)
-            .collect();
+        let step = collapsed_steps(&own[start..collapse_from], kept_in);
         spent = spent.saturating_add(tokens(&step));
         if spent > collapsed {
             break;
@@ -16684,6 +16943,11 @@ pub fn resumed_note(cut_short: bool, left_running: bool) -> String {
     note.push('.');
     note
 }
+
+/// What tells it, with those words, that the tools of MCP servers are not the
+/// ones that the conversation was had with (#1184).
+const OTHER_MCP_TOOLS: &str = "The tools of MCP servers, whose names begin with `mcp__`, are not the same as in the \
+     earlier session. Only the ones that you have now can be called.";
 
 /// Whether a message of `sent` carries `note`.
 fn tells(sent: &[Message], note: &str) -> bool {
@@ -23429,6 +23693,8 @@ pub(in crate::drive) mod tests {
                 cwd: None,
                 resumed_from: None,
                 worktree_start_sha256: None,
+                mcp_servers: Vec::new(),
+                mcp_results: None,
                 bash_timeout_ms: None,
                 shown_roots: None,
                 opened: 1_790_000_000_000,
@@ -24056,6 +24322,12 @@ pub(in crate::drive) mod tests {
             stopped: vec!["npm run dev".to_owned()],
             files: Box::default(),
         });
+        // An MCP server that stopped (#1184).
+        events.push(Event::McpEnded(crate::drive::mcp_servers::Gone {
+            server: "notes".to_owned(),
+            exit: Some(3),
+            said: Some("The disk is full.".to_owned()),
+        }));
         let mut kinds = std::collections::BTreeSet::new();
         for event in &events {
             kinds.insert(match event {
@@ -24128,9 +24400,10 @@ pub(in crate::drive) mod tests {
                 Event::FilesAwaited { .. } => 70,
                 Event::FilesChanged { .. } => 68,
                 Event::TurnUndone { .. } => 69,
+                Event::McpEnded(_) => 71,
             });
         }
-        assert_eq!(kinds.len(), 69, "a variant has no sample");
+        assert_eq!(kinds.len(), 70, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -24215,6 +24488,8 @@ pub(in crate::drive) mod tests {
                 cwd: None,
                 resumed_from: None,
                 worktree_start_sha256: None,
+                mcp_servers: None,
+                mcp_results: None,
             },
             log::Event::Ask {
                 turn: 1,
@@ -24816,6 +25091,11 @@ pub(in crate::drive) mod tests {
             stays: vec![95],
             stopped: vec!["npm run dev".to_owned()],
             files: Box::default(),
+        });
+        lines.push(log::Event::McpEnded {
+            server: "notes".to_owned(),
+            exit: Some(3),
+            said: Some("The disk is full.".to_owned()),
         });
         lines
     }
@@ -29712,12 +29992,19 @@ pub(in crate::drive) mod tests {
     /// window's line -- the window less its reserve -- is elided, oldest
     /// first, to the room left, though the regimen declares no budget; the
     /// meditation line names the line it was fitted to and how many entries
-    /// went.
+    /// went. The tools of MCP servers leave as much less of the line (#1184).
     #[test]
     fn a_refill_past_the_windows_line_is_elided_to_fit_and_says_so() {
+        for tools in [0, 5_000] {
+            a_refill_is_elided_to_fit_beside(tools);
+        }
+    }
+
+    /// The test before this, with tools of MCP servers of `tools` tokens.
+    fn a_refill_is_elided_to_fit_beside(tools: u64) {
         let mut shape = template();
         shape.limits.context_window = Some(window_for_line(
-            600,
+            600 + tools,
             &shape,
             Some(&interviewing(&[log::Warrant::Scoping])),
         ));
@@ -29737,6 +30024,7 @@ pub(in crate::drive) mod tests {
         });
         {
             let mut state = session.shared.lock();
+            state.mcp_tokens = tools;
             let object = &mut state.interview.as_mut().expect("memory").object;
             for n in 0..60_u32 {
                 object
@@ -29768,7 +30056,7 @@ pub(in crate::drive) mod tests {
             })
             .expect("a meditation");
         let budget = budget.expect("the window set a budget");
-        assert_eq!(budget.window_line, Some(600), "{budget:?}");
+        assert_eq!(budget.window_line, Some(600 + tools), "{budget:?}");
         assert_eq!(budget.over, "elide");
         assert!(budget.reduced > 0, "{budget:?}");
         assert!(budget.rendered <= budget.tokens, "{budget:?}");
@@ -40967,9 +41255,13 @@ pub(in crate::drive) mod tests {
         interview.meditations.collapsed_tokens = 20_000;
         let mut shape = template();
         shape.limits.max_output_tokens = 64_000;
+        // The tools of MCP servers take their part of the line (#1184).
+        shape.limits.context_window = Some(131_072);
+        let with_tools = riding_budgets(&shape, &interview, 40_000);
+        assert_eq!(with_tools, (7_932, 7_932));
         let mut budgets = |window: Option<u64>, interview: &Interview| {
             shape.limits.context_window = window;
-            riding_budgets(&shape, interview)
+            riding_budgets(&shape, interview, 0)
         };
         assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_932));
         assert_eq!(budgets(Some(65_536), &interview), (2_824, 2_824));
@@ -41247,6 +41539,22 @@ pub(in crate::drive) mod tests {
                 "{answer}, {sized:?}, warm {warm}"
             );
         }
+    }
+
+    /// The tools of MCP servers stand in the head (#1184), so 10,000 tokens of
+    /// them take 5,000 from the tail, which is held to half of the room.
+    #[test]
+    fn the_tools_of_mcp_servers_take_their_part_of_the_tail() {
+        let pad = crate::drive::own_server::estimate_pad(32_768);
+        let session = keeping_turns(840, (32_768, pad), |_| {});
+        let mut state = session.shared.lock();
+        let tail = |state: &State| {
+            let interview = state.interview.as_ref().expect("it keeps some");
+            tail_between_turns(&session.shared.template, state, interview)
+        };
+        assert_eq!(tail(&state), 7_669);
+        state.mcp_tokens = 10_000;
+        assert_eq!(tail(&state), 2_669);
     }
 
     /// A meditation at a share of the window holds its tail to that share, so
@@ -42278,7 +42586,7 @@ pub(in crate::drive) mod tests {
             result("c"),
         ];
         let split = |own: &[Message], tail: u64| {
-            let split = split_turn(own, (tail, 0));
+            let split = split_turn(own, (tail, 0), None);
             assert_eq!(split.collapse_from, split.keep_from, "none collapsed");
             (split.ask, split.steps, split.keep_from)
         };
@@ -42337,7 +42645,7 @@ pub(in crate::drive) mod tests {
             "{short} of {whole}"
         );
         let split = |tail: u64, collapsed: u64| {
-            let split = split_turn(&own, (tail, collapsed));
+            let split = split_turn(&own, (tail, collapsed), None);
             assert_eq!((split.ask, split.steps), (1, 5));
             (split.collapse_from, split.keep_from)
         };
@@ -48112,6 +48420,23 @@ pub(in crate::drive) mod tests {
             .count()
     }
 
+    /// An MCP server with no tools, whose log says that they add `tokens` to each
+    /// request (#1184).
+    fn a_server_of(tokens: u64) -> log::McpServer {
+        log::McpServer {
+            name: "notes".to_owned(),
+            program: None,
+            program_version: None,
+            offers: Ok(log::McpTools {
+                names: Vec::new(),
+                titles: Vec::new(),
+                sha256: crate::digest::sha256_hex(b""),
+                tokens,
+            }),
+            said: None,
+        }
+    }
+
     /// #1151: a carry from a refill that cut a turn -- the long turn's first
     /// window refill, not its last -- read by its seq from the recorded log,
     /// resumes the turn it cut: the carried session's first request is the
@@ -48198,6 +48523,46 @@ pub(in crate::drive) mod tests {
         );
         reads_whole(&carried);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a recording measured of the request after its refill had the tools
+    /// of its own MCP servers in it (#1184). A carry leaves them out, since the
+    /// session that resumes the turn has others, or none.
+    #[test]
+    fn a_carrys_measured_prompt_has_no_tools_of_the_recordings_own_servers() {
+        let dir = scratch("carry-their-tools");
+        let original = windowed(
+            one_long_turn(24),
+            100_000,
+            crate::meditation::policy::Served::default(),
+        );
+        original.keep_recording_in(dir.clone());
+        original.ask("build it", None).expect("accepted");
+        let mut log = wait_until(&original, "the long turn", settled);
+        let seq = log[mid_turn_refills(&log)[0]].seq;
+        for logged in &mut log {
+            if let Event::Called { timings, .. } = &mut logged.event {
+                *timings = Some(Timings {
+                    prompt_n: Some(10_000),
+                    cache_n: Some(20_000),
+                    ..Timings::default()
+                });
+            }
+        }
+        let prompt = |log: &[Logged]| {
+            let text: String = log.iter().map(|logged| render(logged) + "\n").collect();
+            std::fs::write(dir.join("session.log"), text).expect("the log");
+            let carry = crate::drive::carry::read_at(&dir.join("session.log"), &[], Some(seq));
+            carry.expect("it carries").riding_prompt
+        };
+        assert_eq!(prompt(&log), Some(30_000));
+        let none = crate::digest::sha256_hex(b"");
+        std::fs::write(dir.join("files").join(none), "").expect("its definitions");
+        if let Event::Started { mcp_servers, .. } = &mut log[0].event {
+            mcp_servers.push(a_server_of(5_000));
+        }
+        assert_eq!(prompt(&log), Some(25_000));
+        tidy(&[&dir]);
     }
 
     /// A carry from a refill that kept steps collapsed sends the request the
@@ -49086,7 +49451,8 @@ pub(in crate::drive) mod tests {
 
     /// #1151's third review: the resumed request is sized from the prompt
     /// the recording measured of it: its output cap is clamped by that prompt
-    /// in the window, not by an estimate padded for what it misses.
+    /// in the window, not by an estimate padded for what it misses. The tools
+    /// of this session's MCP servers come on top (#1184).
     #[test]
     fn a_resumed_request_is_sized_from_the_prompt_the_recording_measured() {
         let mut shape = template();
@@ -49095,10 +49461,11 @@ pub(in crate::drive) mod tests {
         let mut riding = vec![Message::new(Role::User, "build it")];
         riding.extend(ridden_step("call-0"));
         let mut carry = carrying(vec![Message::new(Role::System, HEAD)], riding);
-        carry.riding_prompt = Some(90_000);
+        carry.riding_prompt = Some(80_000);
         let session = Session::open(Canned::new(vec![deltas(&["done"])]), shape)
             .with_carry(carry)
             .expect("it carries");
+        session.shared.lock().mcp_tokens = 10_000;
         session.resume().expect("the cut turn resumes");
         let log = wait_until(&session, "the resumed turn", settled);
         let sized = log

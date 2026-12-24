@@ -2,10 +2,10 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 
 import { nativeShell } from '../drive/shell.ts';
-import type { Entered, Models, Shell } from '../drive/shell.ts';
+import type { Entered, Models, Shell, Tried } from '../drive/shell.ts';
 import { ShellPages } from './ShellPages.tsx';
 
 /**
@@ -20,15 +20,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** The page at the first launch, on a stand-in for the shell whose server lists two models, and what it starts. */
-async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
+/** The page at the first launch, on a stand-in for the shell whose server lists two models, and what it starts. OVER is another answer of the shell's. */
+async function mount(listModels: Shell['listModels'], over: Partial<Shell> = {}): Promise<Entered[]> {
   const started: Entered[] = [];
   const shell: Shell = {
     ...nativeShell({}),
-    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, back: false, instead: null }),
+    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, servers: [], back: false, instead: null }),
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
+    ...over,
   };
   const host = document.createElement('div');
   document.body.append(host);
@@ -69,7 +70,7 @@ test('the keyboard alone goes from the first launch to a session', async () => {
   expect(focused()).toBe('ex-setup-context');
   expect((document.activeElement as HTMLInputElement).value).toBe('131072');
   await userEvent.keyboard('{Enter}');
-  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '' }]);
+  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] }]);
 });
 
 test('a list that comes while the person is elsewhere does not take the focus', async () => {
@@ -81,4 +82,116 @@ test('a list that comes while the person is elsewhere does not take the focus', 
   await act(async () => answer!(LISTED));
   await expect.poll(() => document.querySelector('select[name="model"]')).not.toBeNull();
   expect(focused()).toBe('ex-setup-key');
+});
+
+/** The page on what is kept, with a block of MCP servers in its field beside those that are KEPT, and each try of them for the test to answer. */
+async function withServers(block: string, kept: readonly string[] = []): Promise<{ started: Entered[]; field: HTMLTextAreaElement; tries: { of: string; answer: (said: Tried) => void }[] }> {
+  const tries: { of: string; answer: (said: Tried) => void }[] = [];
+  const started = await mount(async () => LISTED, {
+    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, keyFor: null, servers: kept, back: false, instead: null }),
+    tryServers: (of) => new Promise((resolve) => tries.push({ of, answer: resolve })),
+  });
+  await expect.poll(() => document.querySelector('select[name="model"]')).not.toBeNull();
+  const field = document.querySelector<HTMLTextAreaElement>('#ex-setup-servers')!;
+  if (kept.length === 0) await userEvent.click(document.querySelector('.ex-setup__more > summary')!);
+  if (block !== '') await userEvent.fill(field, block);
+  return { started, field, tries };
+}
+const press = (name: string) => userEvent.click([...document.querySelectorAll('button')].find((button) => button.textContent === name)!);
+const STARTS: Tried = { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412 }] };
+
+test('two tries of the MCP servers never run at once, and a second one of the same servers is the first', async () => {
+  const block = (name: string) => `{"${name}": {"command": "${name}-mcp"}}`;
+  const { started, field, tries } = await withServers(block('notes'));
+  await press('Try the servers');
+  await press('Try the servers');
+  await press('Start session');
+  // One of another block waits until the first is over. It is never made when its block has gone by then.
+  for (const name of ['web', 'wiki']) {
+    await userEvent.fill(field, block(name));
+    await press('Try the servers');
+  }
+  await expect.poll(() => document.querySelector('#ex-setup-tried')?.textContent).toContain('Starting each server once.');
+  expect(tries.map(({ of }) => of)).toEqual([block('notes')]);
+  await act(async () => tries[0]!.answer(STARTS));
+  await expect.poll(() => tries.map(({ of }) => of)).toEqual([block('notes'), block('wiki')]);
+  // The first was of a block that is not there any more, so nothing is started with it.
+  expect(started).toEqual([]);
+  await press('Start session');
+  await act(async () => tries[1]!.answer(STARTS));
+  await expect.poll(() => started.length).toBe(1);
+  expect(tries.length).toBe(2);
+});
+
+test('a start that stops at an MCP server leaves the focus on its button, and the button in view', async () => {
+  // As high as the app's own window.
+  await page.viewport(1280, 860);
+  const { started, tries } = await withServers('{"notes": {"command": "notes-mcp"}}');
+  const start = document.querySelector<HTMLElement>('.ex-shell__go')!;
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  start.focus({ preventScroll: true });
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(focused).toBe('Starting…');
+  // A press while it waits is none.
+  await userEvent.keyboard('{Enter}');
+  const said = Array.from({ length: 20 }, (_, i) => `line ${i} of what it wrote`).join('\n');
+  await act(async () => tries[0]!.answer({ ok: true, servers: [{ name: 'notes', failed: 'It stopped before it listed its tools.', said }] }));
+  await expect.poll(focused).toBe('Start anyway');
+  // All twenty lines stand there, and nothing has to be scrolled inside the page.
+  const wrote = document.querySelector('.ex-setup__servers pre')!;
+  expect(wrote.scrollHeight).toBeLessThanOrEqual(wrote.clientHeight);
+  await expect.poll(() => start.getBoundingClientRect().bottom <= window.innerHeight && start.getBoundingClientRect().top >= 0).toBe(true);
+  expect(started).toEqual([]);
+  // The second of two presses comes while the first one's session starts.
+  await userEvent.keyboard('{Enter}{Enter}');
+  await expect.poll(() => started.length).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect([started.length, tries.length]).toEqual([1, 1]);
+});
+
+test('someone who goes to the field right after they removed an MCP server is left there', async () => {
+  const { field } = await withServers('', ['notes', 'web']);
+  const remove = document.querySelector<HTMLElement>('[aria-label="Remove notes"]')!;
+  remove.focus();
+  // Both within one frame, as on a slow machine.
+  await act(async () => remove.click());
+  field.focus();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(document.activeElement).toBe(field);
+});
+
+test('the keyboard goes on after a kept MCP server is removed: at the next one, and at the field after the last', async () => {
+  const { started, tries } = await withServers('', ['notes', 'web', 'wiki']);
+  const label = () => document.activeElement?.getAttribute('aria-label');
+  document.querySelector<HTMLElement>('[aria-label="Remove web"]')!.focus();
+  for (const next of ['Remove wiki', 'Remove notes', 'MCP servers']) {
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(label).toBe(next);
+  }
+  // None is left to try, and the start says which ones go.
+  await press('Start session');
+  await expect.poll(() => started[0]?.removed).toEqual(['web', 'wiki', 'notes']);
+  expect(tries).toEqual([]);
+});
+
+test('the place where a block of MCP servers stops being JSON is in view', async () => {
+  const servers = Array.from({ length: 20 }, (_, at) => `  "server-${at}": {\n    "command": "npx",\n    "args": ["-y", "server-${at}-mcp"]${at === 9 ? ',' : ''}\n  }`);
+  const block = `{\n${servers.join(',\n')}\n}`;
+  const at = block.indexOf('}', block.indexOf('server-9-mcp'));
+  const { field, tries } = await withServers(block);
+  for (const from of [0, field.scrollHeight]) {
+    field.scrollTop = from;
+    await press('Try the servers');
+    await act(async () => tries.at(-1)!.answer({ ok: false, error: 'This is not valid JSON.', at }));
+    await expect.poll(focused).toBe('ex-setup-servers');
+    expect(field.selectionStart).toBe(at);
+    // No line of it wraps, so each is as high as the others.
+    const lines = (text: string) => text.split('\n').length;
+    const high = field.scrollHeight / lines(block);
+    const top = (lines(block.slice(0, at)) - 1) * high - field.scrollTop;
+    expect(top).toBeGreaterThan(-high);
+    expect(top).toBeLessThan(field.clientHeight);
+    // The same text is tried again.
+    await act(async () => field.blur());
+  }
 });

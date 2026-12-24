@@ -130,6 +130,7 @@ export const callOutcomeOf = registry<ToolOutcome>({
 export const callRefusalOf = registry<ToolRefusal>({
   not_allowed: { label: 'not on the allowlist', level: 'warn' },
   max_steps: { label: 'past the step limit', level: 'warn' },
+  server_gone: { label: 'its MCP server is gone', level: 'warn' },
   unparsable: { label: 'arguments unparsable', level: 'warn' },
   unknown_tool: { label: 'no such tool', level: 'warn' },
   denylist: { label: 'on the denylist', level: 'warn' },

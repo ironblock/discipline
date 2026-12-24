@@ -143,10 +143,11 @@ this file keeps no recipe of its own.
 
 **The desktop app** (`src-tauri/`) is this page in a native window, and it
 starts `serve` itself. On its first launch it asks for a project folder and a
-model server. [`src-tauri/README.md`](src-tauri/README.md) says how to build
-it, what its menu does, and where it keeps settings, keys and sessions. It
-lists the sessions that it kept, opens an old one to read, and goes on with
-one in a new session.
+model server, and it takes the MCP servers whose tools the model should have.
+[`src-tauri/README.md`](src-tauri/README.md) says how to build it, what its
+menu does, and where it keeps settings, keys and sessions. It lists the
+sessions that it kept, opens an old one to read, and goes on with one in a new
+session.
 
 `npx --yes pnpm@11.20.0 -C exercise perf` (`scripts/perf.mjs`) drives a production build in headless
 Chromium through three sessions -- the kitchen sink, `first-drive` and
@@ -161,7 +162,11 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 - **The page is plain until a person opens its details.** It shows what they
   asked, what the model said, one line for each thing that it did, and the
   box. A line opens to the output of a command, or to the lines that an edit
-  changed. Under a finished turn stands which files it changed. `Details`, at
+  changed. A call to a tool of an MCP server names the tool, as its server calls
+  it for a person, the server, and the first short text that it was given. It
+  opens to all that it was given and what it gave. The first page of a session
+  says whose tools the model can use beside its own.
+  Under a finished turn stands which files it changed. `Details`, at
   the top, opens the page that shows how all of it was done, and
   `close details` goes back. The block that the person reads stays where it
   stood. The browser keeps the choice, and `?details=on` in the address makes
@@ -177,7 +182,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     in a session that goes on from an earlier one, a last button lets the
     model go on from its notes alone, which can be read first. A rebuild of
     the context is one
-    line that says whether the model still has all of the conversation. How
+    line that says whether the model still has all of the conversation. An MCP
+    server that did not start is named at the top, and one that stops is named
+    where that happened, each with the last lines that it wrote. How
     full the context is stands at the top from three quarters on. While the
     page has no connection, it says why. The box keeps what is typed then, also
     before the first connection. It keeps its words and its pictures when the
@@ -199,7 +206,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     takes no answer in its first half second. After a press, the keyboard is
     in the box.
   - **Forks, keeps, wraps, working memory, the numbers and the levers** are
-    with the details.
+    with the details. So are the tools of each MCP server, with what they take
+    of every request, under `servers`.
 - **The last turn can be taken back.** `Undo` stands under it, beside the
   files that it changed, and `/undo` in the box does the same. The model then
   has nothing of the turn, and each file that it changed is as it was before.
@@ -373,7 +381,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/ui/` | The parts. `Block` is the session event; messages, tool calls and lane bars refine it. |
 | `src/ui/FileWork.tsx`, `diff.ts`, `work.ts` | The standard file tools drawn as file work (`tool_surface = "standard"`). An `edit` is a diff of its `old_string` and `new_string` -- the lines taken out and put in, with the unchanged lines its strings hold around them, signed as well as coloured -- and a `write` is the file it made. `read`, `grep` and `glob` are one line each (`sets.ts`). The log does not say whether a standard tool's call failed, so a call counts as landed only when its result begins with the tool's success sentence (`work.ts`); any other result is drawn as a failure with the tool's error under it. |
 | `src/ui/Changed.tsx`, `Gauge.tsx`, `gauge.ts` | In the header: the files this session changed, from the `edit` and `write` calls that landed (a `bash` call's changes are not guessed, and the list says so), each linking to its last call (one file is one row when the paths agree after `./`, `/./` and a closing slash are folded and, where a call's `cwd` is in the log, an absolute path under it is made relative; `cwd` is logged for `bash`, so a `write` or `edit` named by an absolute path, or by `~/`, is its own row unless the log names the directory); and the context gauge, the prompt of the last answered trunk request (`timings`, or `usage`) out of the window `session.start` names in `step_and_output_limits`, with a tick at the size a meditation's line says the context is rebuilt at. |
-| `src/ui/Plain.tsx`, `PlainBox.tsx`, `PlainApproval.tsx`, `plain.ts`, `plain.css` | The plain page. `SessionView` draws either page over one fold, one clock and one composer, so a draft stays as the details open and close. `plain.ts` holds each sentence and what it depends on, as pure functions. `plain.css` gives the theme's tokens plain values, so what both pages share is flat without a rule of its own. The question about a command is a file of its own. |
+| `src/ui/Plain.tsx`, `PlainBox.tsx`, `PlainApproval.tsx`, `plain.ts`, `plain.css` | The plain page. `SessionView` draws either page over one fold, one clock and one composer, so a draft stays as the details open and close. `plain.ts` holds each sentence and what it depends on, as pure functions. The log does not say that a call to an MCP server's tool failed, so it is known by the words that `diet` puts before the tool's error, or in the place of a result that did not come. `plain.css` gives the theme's tokens plain values, so what both pages share is flat without a rule of its own. The question about a command is a file of its own. |
 | `src/stories/` | `Session/Plain`: the plain page in each of its states, from sessions that `day.ts` tells. Every one is held to type of 13 pixels or more, a contrast of 4.5 to 1 or more, and nothing that blurs or moves by itself, dark and light (`plainly.ts`). The other stories show the page with its details open. `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: one of everything, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list, open to read and gone on with. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
 
 Theme tokens (`src/theme/tokens.css`) are named for kinds of text and

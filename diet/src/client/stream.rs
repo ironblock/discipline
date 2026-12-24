@@ -600,6 +600,31 @@ impl fmt::Debug for Headers {
 /// What stands where a server repeated a secret.
 const HIDDEN: &str = "[hidden]";
 
+/// Each of `values` as a server may repeat it, the longest first: whole,
+/// without the scheme before one (`Basic`), and as JSON writes either. One of
+/// three characters or fewer is no secret, and would hide half of a sentence.
+pub(crate) fn repeated<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut secrets: Vec<String> = values
+        .into_iter()
+        .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
+        .flatten()
+        .flat_map(|value| {
+            let written = Value::from(value).to_string();
+            [value.to_owned(), written[1..written.len() - 1].to_owned()]
+        })
+        .filter(|value| value.len() > 3)
+        .collect();
+    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    secrets
+}
+
+/// `said` with [`HIDDEN`] in the place of each of `secrets`.
+pub(crate) fn hiding(said: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .fold(said.to_owned(), |said, secret| said.replace(secret, HIDDEN))
+}
+
 impl HttpStream {
     /// `ended` with the key and the headers' values hidden in what the server
     /// said: a refusal may repeat what it was sent, and it is logged.
@@ -611,36 +636,17 @@ impl HttpStream {
                 class,
             } => Ended::Rejected {
                 status,
-                body: self
-                    .secrets()
-                    .iter()
-                    .fold(body, |body, secret| body.replace(secret, HIDDEN)),
+                body: hiding(&body, &self.secrets()),
                 class,
             },
             ended => ended,
         }
     }
 
-    /// The key and each header's value, the longest first, as a server may
-    /// repeat them: whole, without the scheme before one (`Basic`), and as
-    /// JSON writes either. One of three characters or fewer is no secret, and
-    /// would hide half of a sentence.
+    /// The key and each header's value, as a server may repeat them.
     fn secrets(&self) -> Vec<String> {
-        let mut secrets: Vec<String> = self
-            .bearer
-            .iter()
-            .map(|Bearer(key)| key.as_str())
-            .chain(self.headers.0.iter().map(|(_, value)| value.as_str()))
-            .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
-            .flatten()
-            .flat_map(|value| {
-                let written = Value::from(value).to_string();
-                [value.to_owned(), written[1..written.len() - 1].to_owned()]
-            })
-            .filter(|value| value.len() > 3)
-            .collect();
-        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        secrets
+        let key = self.bearer.iter().map(|Bearer(key)| key.as_str());
+        repeated(key.chain(self.headers.0.iter().map(|(_, value)| value.as_str())))
     }
 
     /// A streaming transport pointed at `endpoint`, reading at most

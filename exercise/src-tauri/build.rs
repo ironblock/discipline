@@ -8,6 +8,7 @@ fn main() {
             "kept_setup",
             "choose_folder",
             "list_models",
+            "try_servers",
             "start_session",
             "open_settings",
             "try_again",
