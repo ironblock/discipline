@@ -230,6 +230,19 @@
   overflow-wrap: anywhere;
 }
 
+.ex-header__levers dd summary {
+  cursor: pointer;
+}
+
+.ex-header__levers dd code {
+  font: inherit;
+}
+
+.ex-header__levers dd ul {
+  margin: 0.2rem 0 0.3rem;
+  padding-left: 1.4rem;
+}
+
 .ex-header__levers [data-undeclared] dd {
   color: var(--ink-faint);
 }

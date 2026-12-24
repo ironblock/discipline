@@ -18,8 +18,8 @@ export interface Kept {
   readonly effort: string | null;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
-  /** The names of the MCP servers that are kept, in the place of their block; null when none is. */
-  readonly servers: readonly string[] | null;
+  /** The names of the MCP servers that are kept, in the place of their block. */
+  readonly servers: readonly string[];
   /** There is a session, or what its start came to, for Cancel to go back to. */
   readonly back: boolean;
   /** What runs now by settings written by hand, which a start from the page takes the place of. */
@@ -40,10 +40,14 @@ export interface Offered extends Model {
 /** What `diet-drive models` printed: a list, or one sentence that says why there is none. */
 export type Models = { readonly ok: true; readonly models: readonly Offered[] } | { readonly ok: false; readonly error: string; readonly kind: string };
 
-/** An MCP server as a try of it left it: the tools that it offers, with about how many tokens they add to every request, or why it did not start. */
-export type TriedServer =
-  | { readonly name: string; readonly tools: readonly string[]; readonly tools_tokens: number }
-  | { readonly name: string; readonly failed: string; /** The last lines that it wrote to its standard error. */ readonly said?: string };
+/**
+ * An MCP server as a try of it left it: the tools that it offers, by the names that it gives them for a person, with about
+ * how many tokens they add to every request, or why it did not start, with the last lines that it wrote to its standard error.
+ */
+export type TriedServer = ({ readonly name: string; readonly titles: readonly string[]; readonly tools_tokens: number } | { readonly name: string; readonly failed: string; readonly said?: string }) & {
+  /** Where its block still has a placeholder, which nothing fills in: `env.NAME` for a value of its environment, `args`, `command` or `cwd`. */
+  readonly unfilled?: readonly string[];
+};
 
 /**
  * What `diet-drive mcp-tools` printed: each server of the block, or one sentence that says why there is none, with
@@ -65,8 +69,10 @@ export interface Entered {
   readonly contextWindow: string;
   /** '' leaves it to the server. */
   readonly effort: string;
-  /** The block of the MCP servers as it was pasted; null leaves the kept one as it is; '' says that there are none. */
-  readonly servers: string | null;
+  /** A block of MCP servers as it was pasted, to be kept beside the others; '' when none was. */
+  readonly servers: string;
+  /** The kept servers that go, by their names. */
+  readonly removed: readonly string[];
   /** The servers of that block which this session is started without: it would wait for each of them again. */
   readonly without?: readonly string[];
 }
@@ -96,8 +102,8 @@ export interface Shell {
   /** The folder picked in the system's panel; null when it was closed. */
   readonly chooseFolder: () => Promise<string | null>;
   readonly listModels: (endpoint: string, key: string | null) => Promise<Models>;
-  /** Start each server of the block once, for the chosen folder, and end it: what each offers, beside a window as it was typed. */
-  readonly tryServers: (servers: string | null, contextWindow: string) => Promise<Tried>;
+  /** Start once, for the chosen folder, each server that a start with these would have, and end it: what each offers, beside a window as it was typed. */
+  readonly tryServers: (servers: string, removed: readonly string[], contextWindow: string) => Promise<Tried>;
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
   readonly start: (entered: Entered) => Promise<boolean>;
   readonly openSettings: () => Promise<void>;
@@ -133,7 +139,7 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     kept: () => ask('kept_setup'),
     chooseFolder: () => ask('choose_folder'),
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
-    tryServers: (servers, contextWindow) => ask('try_servers', { servers, contextWindow }),
+    tryServers: (servers, removed, contextWindow) => ask('try_servers', { servers, removed, contextWindow }),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),
     tryAgain: () => ask('try_again'),

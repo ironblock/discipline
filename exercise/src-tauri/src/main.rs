@@ -100,7 +100,7 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use sessions::Old;
-use setup::{Block, KEY_FILE, Key, MCP_FILE, Setup};
+use setup::{KEY_FILE, Key, MCP_FILE, Setup};
 
 /// The webview's origin on macOS and Linux, which the sidecar admits.
 const ORIGIN: &str = "tauri://localhost";
@@ -667,8 +667,7 @@ fn notify(
 fn kept_setup(app: AppHandle) -> serde_json::Value {
     let kept = kept(&app);
     let key = config_dir(&app).is_ok_and(|dir| dir.join(KEY_FILE).exists());
-    let block = config_dir(&app).map(|dir| std::fs::read_to_string(dir.join(MCP_FILE)));
-    let block = block.ok().and_then(Result::ok);
+    let servers = setup::server_names(&kept_block(&app).unwrap_or_default());
     let (folder, back, own) = {
         let now = now(&app);
         (now.picked.clone(), now.page.is_some(), now.setup.is_some())
@@ -686,7 +685,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
         "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
-        "servers": block.as_deref().map(setup::server_names),
+        "servers": servers,
         "back": back,
         "instead": instead,
     })
@@ -750,45 +749,38 @@ async fn ask_models(
 
 /// What the MCP servers of a block offer, or why one does not start, as
 /// `diet-drive mcp-tools` says it: it starts each of them for the project folder
-/// that the page shows, and ends them. SERVERS is what the page's field holds, or
-/// none for the kept block. `CONTEXT_WINDOW` is the one that the page shows, which
-/// their tools take a part of.
+/// that the page shows, and ends them. The block is the one that a start would keep:
+/// SERVERS is what the page's field holds, and REMOVED names the kept servers that go.
+/// `CONTEXT_WINDOW` is the one that the page shows, which their tools take a part of.
 #[tauri::command]
 async fn try_servers(
     app: AppHandle,
     page: Page,
-    servers: Option<String>,
+    servers: String,
+    removed: Vec<String>,
     context_window: String,
 ) -> serde_json::Value {
     let window = setup::window(&context_window).ok().flatten();
-    ask_servers(&app, &page, (servers.as_deref(), window))
+    // What is no block goes as it was typed: `diet-drive` says why, and where it breaks.
+    let block = setup::block_of(kept_block(&app).as_deref(), &removed, &servers);
+    ask_servers(&app, &page, (&block.unwrap_or(servers), window))
         .await
         .unwrap_or_else(|why| setup::not_tried(&why))
 }
 
-/// [`try_servers`]. A block that was only just typed is in no file yet, so
-/// `diet-drive` reads it from its stdin.
+/// [`try_servers`]. The block is in no file yet, so `diet-drive` reads it from its
+/// stdin.
 async fn ask_servers(
     app: &AppHandle,
     page: &Page,
-    (servers, window): (Option<&str>, Option<u64>),
+    (block, window): (&str, Option<u64>),
 ) -> Result<serde_json::Value, String> {
     let folder = page.now(app)?.picked.clone();
-    let block = setup::block_for(servers);
-    let file = match block {
-        Block::Kept => config_dir(app)?
-            .join(MCP_FILE)
-            .to_string_lossy()
-            .into_owned(),
-        Block::None | Block::Typed(_) => setup::STDIN.to_owned(),
-    };
     // The person's shell is asked first, away from the thread that others await on.
     let _ = spawn_blocking(login_shell::env).await;
-    let args = setup::servers_args(&file, folder.as_deref(), window);
+    let args = setup::servers_args(folder.as_deref(), window);
     let (events, mut child) = diet_drive(app, args)?;
-    if let Block::Typed(text) = block {
-        let _ = child.write(text.as_bytes());
-    }
+    let _ = child.write(block.as_bytes());
     // The block ends where the pipe closes.
     drop(child);
     let printed = printed(events).await;
@@ -830,7 +822,8 @@ async fn start_session(
     model: String,
     context_window: String,
     effort: String,
-    servers: Option<String>,
+    servers: String,
+    removed: Vec<String>,
     without: Option<Vec<String>>,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
@@ -851,7 +844,7 @@ async fn start_session(
         if !may_end(&app) {
             return Ok(false);
         }
-        keep(&app, &setup, (key.as_deref(), servers.as_deref()))?;
+        keep(&app, &setup, (key.as_deref(), &servers, &removed))?;
         begin(&app, Some(setup), None);
         Ok(true)
     })
@@ -1047,13 +1040,18 @@ fn kept(app: &AppHandle) -> Option<Setup> {
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
-/// Keep SETUP in settings.json, and KEY and the block of SERVERS, as the page
-/// gave them, each in a file of its own. A key that was kept for another server is
-/// dropped.
+/// The block of the MCP servers that is kept, when one is.
+fn kept_block(app: &AppHandle) -> Option<String> {
+    std::fs::read_to_string(config_dir(app).ok()?.join(MCP_FILE)).ok()
+}
+
+/// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its own. A
+/// key that was kept for another server is dropped. So are the MCP servers that
+/// REMOVED names, and those of the block SERVERS are kept beside the others.
 fn keep(
     app: &AppHandle,
     setup: &Setup,
-    (key, servers): (Option<&str>, Option<&str>),
+    (key, servers, removed): (Option<&str>, &str, &[String]),
 ) -> Result<(), String> {
     let dir = config_dir(app)?;
     let key = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
@@ -1061,14 +1059,10 @@ fn keep(
         Key::Typed(key) => Some(key),
         Key::None => Some(""),
     };
-    let servers = match setup::block_for(servers) {
-        Block::Kept => None,
-        Block::Typed(text) => Some(text),
-        Block::None => Some(""),
-    };
+    let block = setup::block_to_keep(kept_block(app).as_deref(), removed, servers)?;
     std::fs::create_dir_all(&dir)
         .and_then(|()| key.map_or(Ok(()), |key| setup::replace(&dir.join(KEY_FILE), key)))
-        .and_then(|()| servers.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), text)))
+        .and_then(|()| block.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), &text)))
         .and_then(|()| setup::write_private(&dir.join("settings.json"), &setup.settings()))
         .map_err(|why| {
             format!(
@@ -1271,7 +1265,7 @@ fn another_session(app: &AppHandle, elsewhere: bool) {
     if !may_end(app) {
         return;
     }
-    if elsewhere && let Err(why) = keep(app, &setup, (None, None)) {
+    if elsewhere && let Err(why) = keep(app, &setup, (None, "", &[])) {
         app.dialog()
             .message(why)
             .kind(MessageDialogKind::Error)
@@ -1365,7 +1359,17 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     // The window opens at once (the app audit, finding 6), on the shell's own
     // page saying the start; then it shows the drive's page, or why there is
     // none, rather than a stderr no one launched from Finder sees.
-    let first = shell_page(if asks { "setup" } else { "starting" }, &[])?;
+    // What names a drive or a profile, or cannot be read, the start reads.
+    let setup = match named {
+        Ok(Some(Drive::Own(setup))) => Some(setup),
+        _ => None,
+    };
+    let waits = setup.is_some() && kept_block(&handle).is_some();
+    let first = if asks {
+        shell_page("setup", &[])
+    } else {
+        starting_page(waits)
+    }?;
     let first = now(&handle).address(&first);
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(first.into()))
         .title("exercise")
@@ -1406,11 +1410,6 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         now(&handle).open_settings(None);
         return Ok(());
     }
-    // What names a drive or a profile, or cannot be read, the start reads.
-    let setup = match named {
-        Ok(Some(Drive::Own(setup))) => Some(setup),
-        _ => None,
-    };
     let mine = now(&handle).begin(setup.clone(), None);
     drive(&handle, mine, setup);
     Ok(())
@@ -1421,8 +1420,10 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// stopped when that is one. The window says so at once.
 fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
     let shell = app.clone();
+    let waits = setup.is_some() && kept_block(app).is_some();
     show(app, move |now| {
         let mine = now.begin(setup.clone(), going_on);
+        now.page = starting_page(waits).ok();
         drive(&shell, mine, setup);
         now.page.clone()
     });
@@ -1441,7 +1442,7 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
         } else {
             let goes_on_in = now(&app).has_started(mine);
             if let Some(setup) = goes_on_in
-                && let Err(why) = keep(&app, &setup, (None, None))
+                && let Err(why) = keep(&app, &setup, (None, "", &[]))
             {
                 eprintln!("exercise: {why}");
             }
@@ -1625,6 +1626,12 @@ fn show<R: Runtime>(
 /// The shell's own page KIND (`src/drive/shellPage.ts`), with MORE said to it.
 fn shell_page(kind: &str, more: &[(&str, &str)]) -> Result<String, String> {
     page_with(&[&[("shell", kind)], more].concat())
+}
+
+/// The page that says that a start is under way, and whether it WAITS for MCP servers.
+fn starting_page(waits: bool) -> Result<String, String> {
+    let more = waits.then_some(("servers", "yes"));
+    shell_page("starting", more.as_slice())
 }
 
 /// The page that shows OLD, which says whose session it was and when, why none can
@@ -2140,7 +2147,8 @@ mod tests {
         Auth, Drive, Held, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page,
         Setup, Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive,
         locked, no_server, old_file, old_log, openable, page, profile_args, quit, remote,
-        running_turn, sessions, shell_page, show, status_of, stopped, turn_of, until_servers_end,
+        running_turn, sessions, shell_page, show, starting_page, status_of, stopped, turn_of,
+        until_servers_end,
     };
 
     fn setup() -> Setup {
@@ -3078,8 +3086,12 @@ mod tests {
     #[test]
     fn the_shells_own_page_says_starting_and_why_a_start_failed() {
         assert_eq!(
-            shell_page("starting", &[]).as_deref(),
+            starting_page(false).as_deref(),
             Ok("index.html?shell=starting")
+        );
+        assert_eq!(
+            starting_page(true).as_deref(),
+            Ok("index.html?shell=starting&servers=yes")
         );
         assert_eq!(
             shell_page("failed", &[("why", "serve exited (code 1)")]).as_deref(),

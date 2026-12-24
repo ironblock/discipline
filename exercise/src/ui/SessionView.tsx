@@ -24,7 +24,7 @@ import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
 import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TurnChanged, useBeside, WhatNext } from './Plain.tsx';
-import { roomMade } from './plain.ts';
+import { roomMade, serversThere } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
@@ -745,8 +745,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     ) : null}
                     {plain ? null : <SteadySystem node={era.system} />}
                     {plain ? (
-                      era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' && !session.goesOnFrom ? (
-                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} />
+                      // A server that has stopped by then is said over it.
+                      era.index === 0 && era.nodes.every((node) => node.kind === 'server') && session.state === 'awaiting' && !session.goesOnFrom ? (
+                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} />
                       ) : null
                     ) : era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' ? (
                       <p className="ex-hint">

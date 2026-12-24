@@ -85,9 +85,11 @@ export const OUTPUT_LIMIT = `${BACKGROUND_OUTPUT_MOST / 1024 ** 3} GB`;
 
 /** What a call did, as its one line says it. */
 export interface Deed {
-  /** What was done, and what to: a command, a path. */
+  /** What was done, and what to: a command, a path. Nothing, where a server's tool was given no short text. */
   readonly did: string;
   readonly what: string;
+  /** The tool of an MCP server that did it, as the server calls it for a person, and the server. */
+  readonly tool?: { readonly title: string; readonly server: string };
   /** What is said after that of how it ended, when there is something to say. */
   readonly ended?: string;
   /** It did not do what it was asked to. */
@@ -106,8 +108,19 @@ export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'
   return Object.hasOwn(WORDS, node.tool) ? false : undefined;
 }
 
+/** How long a text may be that a call was given, to stand in its line. */
+const SHORT = 200;
+
+/** The first short text that a call to a server's tool was given, which most often names what it is about. */
+const aboutOf = ({ args }: Pick<ToolNode, 'args'>): string | undefined =>
+  Object.values(args).find((value): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= SHORT && !value.includes('\n'));
+
 /** What NODE's line says. ASKS: it waits for the person's yes. */
 export function deedOf(node: ToolNode, asks = false): Deed {
+  return node.served ? { ...saidOf(node, asks), tool: node.served } : saidOf(node, asks);
+}
+
+function saidOf(node: ToolNode, asks: boolean): Deed {
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : undefined;
   const file = node.tool === 'edit' ? editOf(node.args) : node.tool === 'write' ? writeOf(node.args) : undefined;
   // A long file may be cut off as it is written, and its path is whole by then.
@@ -115,7 +128,7 @@ export function deedOf(node: ToolNode, asks = false): Deed {
   const said = path ?? (call?.known === true && Object.hasOwn(WORDS, node.tool) ? call.text : undefined);
   const known = said !== undefined;
   const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
-  const what = said ?? (node.served ? `${node.served.title} in ${node.served.server}` : node.tool);
+  const what = said ?? (node.served ? (aboutOf(node) ?? '') : node.tool);
   if (asks) return { did: 'Wants to run', what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
@@ -153,8 +166,8 @@ export function deedOf(node: ToolNode, asks = false): Deed {
     default:
   }
   if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
-  const wrong = node.served && servedBadly(node.output ?? '');
-  if (wrong !== undefined) return { did: done, what, ended: wrong, failed: true };
+  const wrong = servedBadly(node);
+  if (wrong !== undefined) return { did: done, what, ended: `it ${wrong}`, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
@@ -168,7 +181,26 @@ export function deedOf(node: ToolNode, asks = false): Deed {
 const REPORTED = /^MCP tool '[^\n]*?' reported an error(?:: |\.$)/;
 const NO_RESULT = '(the MCP server `';
 
-const servedBadly = (output: string): string | undefined => (REPORTED.test(output) ? 'it reported an error' : output.startsWith(NO_RESULT) ? 'it gave no result' : undefined);
+/** That a call to a server's tool failed, as far as what it gave says so. */
+export function servedBadly({ served, output = '' }: Pick<ToolNode, 'served' | 'output'>): string | undefined {
+  if (!served) return undefined;
+  return REPORTED.test(output) ? 'reported an error' : output.startsWith(NO_RESULT) ? 'gave no result' : undefined;
+}
+
+/** How many lines of a failure stand under its line, and how much of them at the most where no command gave it. */
+const FAILURE_SHOWN = 3;
+const FAILURE_LONGEST = 300;
+
+/**
+ * What stands of a failure under its line, from all that the call gave. A command says what went wrong at its end, where the
+ * error stream is. A server's tool says it first, and often in one long line.
+ */
+export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+  const lines = gaveOf(node).split('\n').filter((line) => line.trim() !== '');
+  if (!node.served) return lines.slice(-FAILURE_SHOWN).join('\n');
+  const first = [...lines.slice(0, FAILURE_SHOWN).join('\n')];
+  return first.length > FAILURE_LONGEST || lines.length > FAILURE_SHOWN ? `${first.slice(0, FAILURE_LONGEST).join('').trimEnd()}…` : first.join('');
+}
 
 /**
  * All that a call gave: its output, and then what it wrote to the error stream. An error of a server's tool stands in the
@@ -356,11 +388,13 @@ export function effortChanged(node: EffortNode): readonly [string, string?] {
 // ------------------------------------------------------------------ an MCP server that is not there
 
 /** That a server did not start, or has stopped: what that means for the session, and what more is known of it. */
-export function serverGone(server: { readonly name: string; readonly failed: string } | Pick<ServerNode, 'name' | 'exit'>): readonly [string, string] {
+export function serverGone(server: { readonly name: string; readonly failed: string } | Pick<ServerNode, 'name'>): readonly [string, string] {
   if ('failed' in server) return [`The MCP server ${server.name} did not start, so the model has none of its tools.`, server.failed];
-  const how = server.exit === undefined ? '' : `It ended with the exit status ${server.exit}. `;
-  return [`The MCP server ${server.name} has stopped, so the model cannot use its tools any more.`, `${how}A new session starts it again.`];
+  return [`The MCP server ${server.name} has stopped, so the model cannot use its tools any more.`, 'A new session starts it again.'];
 }
+
+/** The servers whose tools the model can use now, by their names. */
+export const serversThere = (servers: Session['servers']): readonly string[] => servers.filter(({ failed, stopped, tools = [] }) => failed === undefined && !stopped && tools.length > 0).map(({ name }) => name);
 
 /** What a server offers and what that takes, in a few words. */
 export function serverOffers(server: Session['servers'][number]): string {

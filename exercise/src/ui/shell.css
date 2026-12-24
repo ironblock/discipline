@@ -84,7 +84,7 @@
   cursor: default;
 }
 
-.ex-shell__go:not(:disabled) {
+.ex-shell__go:not(:disabled, [aria-disabled='true']) {
   border-color: var(--ink-user);
   color: var(--ink-user);
 }
@@ -160,7 +160,17 @@
   color: var(--ink-muted);
 }
 
-/* The MCP servers that were tried, each on a line of its own, and what one wrote, to open under it. */
+/* The MCP servers: those that are kept, and those that were tried with their tools, or with what one wrote, to open under it. */
+.ex-setup__more summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.ex-setup__more > .ex-setup__field {
+  margin-top: 0.5rem;
+}
+
+.ex-setup__kept,
 .ex-setup__tried,
 .ex-setup__outcome,
 .ex-setup__servers {
@@ -171,21 +181,39 @@
   list-style: none;
 }
 
-.ex-setup__servers b {
-  font: 600 var(--size-tool) / 1.4 var(--font-tool);
+.ex-setup__kept {
+  margin-bottom: 0.4rem;
 }
 
-.ex-setup__servers summary {
-  width: fit-content;
-  color: var(--ink-muted);
-  cursor: pointer;
+.ex-setup__tried {
+  margin-top: 0.4rem;
+}
+
+.ex-setup__more :is(b, code, pre) {
+  font: var(--size-tool) / 1.4 var(--font-tool);
+  overflow-wrap: anywhere;
+}
+
+.ex-setup__more b {
+  font-weight: 600;
+}
+
+/* What a person may have to copy stands out from the sentence that says so. */
+.ex-setup__more code {
+  color: var(--ink);
+}
+
+.ex-setup__kept b {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .ex-setup__servers pre {
-  max-height: 12rem;
   margin: 0.3rem 0 0;
-  overflow: auto;
-  font: var(--size-tool) / 1.4 var(--font-tool);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+}
+
+.ex-setup__tools {
+  margin: 0.3rem 0 0;
+  padding-left: 1.6rem;
 }

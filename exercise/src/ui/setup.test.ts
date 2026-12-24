@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Kept, Models, Tried } from '../drive/shell.ts';
-import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, keyIsHere, keyOf, serversOf, someFailed } from './setup.ts';
+import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, keyIsHere, keyOf, unfilledSays, worthSeeing } from './setup.ts';
 import type { Fields, Happening } from './setup.ts';
 
 /** The setup page's fields as a sequence: what each thing that happens leaves in them. */
@@ -14,7 +14,7 @@ const KEPT: Kept = {
   contextWindow: 65_536,
   effort: null,
   keyFor: 'http://localhost:8000',
-  servers: null,
+  servers: [],
   back: true,
   instead: null,
 };
@@ -151,7 +151,7 @@ describe('the key that the shell is given', () => {
   });
 
   it('goes with everything else that a session is started from', () => {
-    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '', servers: '' });
+    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '', servers: '', removed: [] });
   });
 });
 
@@ -167,16 +167,20 @@ describe('the MCP servers', () => {
       { kind: 'tried', ask, said },
     ];
   };
-  const STARTS: Tried = { ok: true, servers: [{ name: 'notes', tools: ['mcp__notes__find'], tools_tokens: 412 }], room: 9_000 };
+  const STARTS: Tried = { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412 }], room: 9_000 };
 
-  it('are the kept ones under an empty field, those that were pasted over them, or none', () => {
-    expect(serversOf(after([]))).toBe('');
-    expect(hasServers(after([]))).toBe(false);
-    expect(serversOf(after([kept]))).toBeNull();
-    expect(hasServers(after([kept]))).toBe(true);
-    expect(entered(after([kept, pasted])).servers).toBe(BLOCK);
-    const removed = after([kept, { kind: 'remove-servers' }]);
-    expect([entered(removed).servers, hasServers(removed)]).toEqual(['', false]);
+  it('are the kept ones and those that are pasted, and a kept one goes by itself', () => {
+    const said = (happenings: Happening[]) => {
+      const fields = after(happenings);
+      const { servers, removed } = entered(fields);
+      return [hasServers(fields), fields.keptServers, servers, removed];
+    };
+    const gone = (name: string): Happening => ({ kind: 'remove-server', name });
+    expect(said([])).toEqual([false, [], '', []]);
+    expect(said([kept])).toEqual([true, ['notes', 'web'], '', []]);
+    expect(said([kept, pasted])).toEqual([true, ['notes', 'web'], BLOCK, []]);
+    expect(said([kept, gone('notes'), pasted])).toEqual([true, ['web'], BLOCK, ['notes']]);
+    expect(said([kept, gone('web'), gone('notes')])).toEqual([false, [], '', ['web', 'notes']]);
   });
 
   it('are known by a try, which says nothing of another block, folder or window', () => {
@@ -184,8 +188,7 @@ describe('the MCP servers', () => {
     expect(known.tried).toEqual({ state: 'tried', said: STARTS });
     // What has nothing to do with them leaves it.
     expect(after([{ kind: 'effort', effort: 'low' }, { kind: 'key', key: 'k' }], known).tried).toEqual(known.tried);
-    const others: Happening[] = [{ kind: 'servers', servers: `${BLOCK} ` }, { kind: 'folder', folder: '~/projects/other' }, { kind: 'context-window', contextWindow: '32768' }, { kind: 'remove-servers' }];
-    // The last one changes nothing here: there is a block in the field, and it goes.
+    const others: Happening[] = [{ kind: 'servers', servers: `${BLOCK} ` }, { kind: 'folder', folder: '~/projects/other' }, { kind: 'context-window', contextWindow: '32768' }, { kind: 'remove-server', name: 'web' }];
     for (const other of others) expect(after([other], known).tried).toEqual({ state: 'not-tried' });
   });
 
@@ -198,10 +201,12 @@ describe('the MCP servers', () => {
   it('let a session start without one that failed, and never with too many tools or a text that is none', () => {
     const at = (said: Tried) => after([pasted, ...tried(said)]).tried;
     const failed: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It stopped before it listed its tools.' }] };
-    expect([canStart(at(STARTS)), someFailed(at(STARTS))]).toEqual([true, false]);
-    expect([canStart(at(failed)), someFailed(at(failed))]).toEqual([true, true]);
+    const unfilled: Tried = { ok: true, servers: [{ name: 'notes', titles: ['Find a note'], tools_tokens: 412, unfilled: ['env.NOTES_KEY'] }] };
+    expect([canStart(at(STARTS)), worthSeeing(at(STARTS))]).toEqual([true, false]);
+    // Each is to be seen first: the session takes the place of the page.
+    for (const said of [failed, unfilled]) expect([canStart(at(said)), worthSeeing(at(said))]).toEqual([true, true]);
     expect(canStart(at({ ...STARTS, crowded: 'The tools leave too little room.' }))).toBe(false);
-    expect(canStart(at({ ok: false, error: 'The text is no JSON.', at: 3 }))).toBe(false);
+    expect(canStart(at({ ok: false, error: 'This is not valid JSON.', at: 3 }))).toBe(false);
     expect(canStart(after([pasted]).tried)).toBe(false);
   });
 
@@ -212,5 +217,10 @@ describe('the MCP servers', () => {
     // The block that is typed over it has none that is known.
     expect(entered(after([{ kind: 'servers', servers: '{}' }], known))).not.toHaveProperty('without');
     expect(entered(after([pasted, ...tried(STARTS)]))).not.toHaveProperty('without');
+  });
+
+  it('say where a value stands that nothing fills in', () => {
+    expect(unfilledSays(['env.NOTES_KEY'])).toBe('Its block still has a placeholder in `env.NOTES_KEY`. Nothing fills it in here, so write the value itself there.');
+    expect(unfilledSays(['env.NOTES_KEY', 'args'])).toBe('Its block still has placeholders in `env.NOTES_KEY` and `args`. Nothing fills them in here, so write the values themselves there.');
   });
 });
