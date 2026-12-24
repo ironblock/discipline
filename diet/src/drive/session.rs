@@ -11781,11 +11781,12 @@ fn reaper<S: Streaming + 'static>(
             if bytes_in(output) <= super::background::OUTPUT_MOST {
                 return true;
             }
-            super::background::stop_group(*group);
+            // The note first, so that no message goes without it once it has ended.
             if let Some(shared) = shared.upgrade() {
                 let note = super::background::left_outgrown(id);
                 shared.lock().notices.push(note);
             }
+            super::background::stop_group(*group);
             false
         });
     }
