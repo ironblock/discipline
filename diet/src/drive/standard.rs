@@ -2026,7 +2026,7 @@ mod tests {
                     let is = std::fs::metadata(&file).expect("the file");
                     ((is.mode(), is.nlink(), is.uid(), is.gid()), is.ino())
                 };
-                let (beside, (was, inode)) = (names_in(&folder), is());
+                let beside = names_in(&folder);
                 let edit = serde_json::json!({
                     "path": named, "old_string": "two", "new_string": "three"
                 });
@@ -2034,17 +2034,19 @@ mod tests {
                 for (tool, args, text) in
                     [(WRITE, write, "two\n"), (EDIT, edit.to_string(), "three\n")]
                 {
+                    let (was, inode) = is();
                     let said = shown(run(tool, &args, &tools, &|| false));
                     assert!(!said.starts_with("Error"), "{kind}: {said}");
                     assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
                     assert_eq!(names_in(&folder), beside, "{kind}");
-                    assert_eq!(is().0, was, "{kind}");
-                }
-                // To root every folder is open.
-                if in_place && kind != "in a shut folder" {
-                    assert_eq!(is().1, inode, "{kind}");
-                } else if !in_place {
-                    assert_ne!(is().1, inode, "{kind}: it was written in place");
+                    let (now, new_inode) = is();
+                    assert_eq!(now, was, "{kind}");
+                    // The file and its copy are there together, so their inodes
+                    // differ. The copy of a later write may get that of a file
+                    // that is gone. To root every folder is open.
+                    if kind != "in a shut folder" {
+                        assert_eq!(new_inode == inode, in_place, "{kind}, {tool}");
+                    }
                 }
                 if named == &other {
                     let link = std::fs::symlink_metadata(&other).expect("the link");
