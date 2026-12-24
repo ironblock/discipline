@@ -22,7 +22,7 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 - **The log's format has 61 kinds of line, and 53 of them are in it.** These eight are not:
   - `model.changed` and `effort.changed`: a session changes its model, or how much the model thinks, only on a server that nobody registered, and every canned substrate is registered.
   - `ask.returned` and `earlier.left_out`: only a session that goes on from an earlier one writes them.
-  - `mcp.ended`: only a session that was started with MCP servers writes it, and a scenario starts none.
+  - `mcp.ended`: only a session that was started with MCP servers writes it, and this one has none.
   - `meditation.skipped`: only a session that never rebuilds its context writes it.
   - `fork.skipped`: it needs more than three questions that wait while the model works, or the older record tools, which name a field.
   - `files.awaited`: it takes a project whose first copy takes over a second.
@@ -66,6 +66,7 @@ The format has no grammar of its own, so it has no directory under `diet/formats
 | `fixed_asks` | optional | the asks, by their place among the asks from 0, that are fixed: an operator script (below) lists `[0]`. Every later ask was typed in answer to what the model did, so a scripted run of it is not that answer. A person who knows a later ask was written in advance adds its index. |
 | `ports` | optional | names of loopback ports reserved for each run (below) |
 | `services` | optional | what each run starts beside serve, outside the sandbox (below) |
+| `mcp_servers` | optional | `{NAME: {"command": …, "args": […], "env": {…}}}`: the MCP servers that the session starts, whose tools the model can call (#1184). Each is written as the page of a server gives it. It starts in the scenario's directory, so that its program can be a file there, unless its `cwd` names another. |
 | `sandbox_unix_sockets` | optional | services' values, each `service.NAME.KEY`, passed to serve as `--sandbox-unix-socket`: sockets the model's commands may connect to |
 | `sandbox_secrets` | optional | services' values, each `service.NAME.KEY` of one path or several, colon-separated: paths the model's commands may not read or execute (secrets v2, #971), passed to serve as `--sandbox-secret` once the services gave them (#971), such as a task's answer key. The run's line counts them, `sandbox_secrets_from_services`, and never names one. The sandbox probe runs before the services start, so it can't prove them: a scenario proves its own (`ast-grep/probe_key.py`). |
 | `sandbox_tools` | optional | the commands the model's sandbox must run (#976), each a command's name. The sandbox probe runs each inside the sandbox: its path found, readable and executable, and its `--version` answering. A tool that doesn't run voids the run `sandbox`, and the probe's line names each tool's version. |
@@ -306,9 +307,9 @@ Beside it the command writes:
   - A lapsed chip has no step.
 - **A ruling names no call.** A ruling on the model's proposal derives as `rule-phase` with no `call`: the replay rules its own pending proposal, since a served model never reproduces the run's call ids, and the operator lines compare the ruling without the id. A keep, fork or wrap at a call still finds its line by the call's id, which only a substrate that reproduces the run (the canned one) gives back.
 - **A refused ask is written with no text.** Its log line keeps none, and its refusal turns on the session's state.
-- **For a replay on the canned substrate**, `--canned SCENARIO` copies that scenario's `reply` lines and its `seed` (under `seed/`).
+- **For a replay on the canned substrate**, `--canned SCENARIO` copies that scenario's `reply` lines, its `seed` (under `seed/`) and its `mcp_servers`, each with the directory that it started in.
   - The round trip is tested this way, on the gestures scenario and on what the kitchen sink's operator does between turns. Each log becomes a script, which replays with that scenario's replies, and its operator lines are the original's apart from `seq` and `t` (`diet/tests/drive_scenario_cli.rs`).
-  - A live re-fire takes no replies.
+  - A live re-fire takes no replies. It has no MCP servers either, since the log does not say how they were started. A person adds them to the header.
 - **A move with no step here is refused, naming its line, and never dropped:**
   - a stop, and a message sent while a turn ran (`steer`): a scenario has both, but each step written here runs between turns;
   - a call the operator moved to the background;

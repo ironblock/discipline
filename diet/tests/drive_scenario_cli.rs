@@ -1700,6 +1700,35 @@ fn an_undo_takes_a_turn_back_and_answers_what_the_drive_asks_first() {
     assert_eq!(undone.count(), 2, "{lines:?}");
 }
 
+/// #1184: a scenario names the MCP servers that its session starts, each of
+/// them a program beside it. The model calls their tools. A script read from
+/// the log takes the same servers with the replies that call them, wherever it
+/// is written.
+#[test]
+fn a_scenarios_own_mcp_server_starts_beside_it_and_a_script_takes_it_along() {
+    let dir = scratch("mcp-servers");
+    let program = root().join("diet/tests/fixtures/mcp-server.py");
+    std::fs::copy(program, dir.join("notes.py")).expect("the server");
+    let named = beside_a_note(
+        &dir,
+        "servers",
+        &[
+            r#"{"reply":{"when":"Which notes are there?","text":"I ask.","calls":[{"id":"call-1","name":"mcp__notes__fail","arguments":"{}"}]}}"#,
+            r#"{"reply":{"when":"There is no such note.","text":"I try another.","calls":[{"id":"call-2","name":"mcp__notes__echo","arguments":"{\"text\": \"two eggs\"}"}]}}"#,
+            r#"{"reply":{"when":"two eggs","text":"Two eggs."}}"#,
+            r#"{"step":"ask","text":"Which notes are there?"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"session.start","where":{"mcp_servers~":"mcp__notes__echo"}}"#,
+            r#"{"expect":"tool_call","name":"failed","where":{"name":"mcp__notes__fail","shown~":"reported an error: There is no such note."}}"#,
+            r#"{"expect":"tool_call","where":{"name":"mcp__notes__echo","shown":"two eggs"},"after":"failed"}"#,
+        ],
+    );
+    let written = std::fs::read_to_string(&named).expect("the scenario");
+    let servers = r#"{"mcp_servers":{"notes":{"command":"python3","args":["-I","notes.py"]}},"#;
+    std::fs::write(&named, written.replacen('{', servers, 1)).expect("the scenario");
+    round_trip(&dir, &named, "gestures");
+}
+
 /// #908: a log holding a move the format cannot express -- here a stop --
 /// is refused, exit 1, the refusal naming its line; no script is written.
 #[test]

@@ -54,6 +54,9 @@ pub struct Scenario {
     pub ports: Vec<String>,
     /// What each run starts beside serve, outside the sandbox (#942).
     pub services: Vec<crate::drive::services::Service>,
+    /// The MCP servers that the session starts (#1184), each by its name, as
+    /// the page of a server gives it ([`servers_in`]).
+    pub mcp_servers: BTreeMap<String, Value>,
     /// The Unix sockets the model's commands may connect to, each a
     /// service's value, `service.NAME.KEY` (#942): serve's
     /// `--sandbox-unix-socket`.
@@ -1195,6 +1198,15 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
             .map_err(|why| fields.wrong(&format!("`services` as declared: {why}")))?,
         Some(_) => return Err(fields.wrong("`services` a list")),
     };
+    let mcp_servers = match fields.take("mcp_servers") {
+        None => BTreeMap::new(),
+        Some(Value::Object(servers))
+            if (servers.values()).all(|server| matches!(server, Value::Object(_))) =>
+        {
+            servers
+        }
+        Some(_) => return Err(fields.wrong("`mcp_servers` an object, each server in it one too")),
+    };
     let sandbox_unix_sockets = match fields.take("sandbox_unix_sockets") {
         None => Vec::new(),
         Some(Value::Array(named)) => named
@@ -1351,6 +1363,7 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
         expects: Vec::new(),
         ports,
         services,
+        mcp_servers,
         sandbox_unix_sockets,
         sandbox_secrets,
         sandbox_tools,
@@ -3663,6 +3676,23 @@ fn seeded(
     Ok(())
 }
 
+/// A scenario's MCP servers, as the JSON object that `serve --mcp` takes
+/// (#1184). Each starts in `folder`, the scenario's own, unless it names
+/// another one (`cwd`), so its program can be a file beside the scenario.
+#[must_use]
+pub fn servers_in(servers: &BTreeMap<String, Value>, folder: &std::path::Path) -> String {
+    let mut servers = servers.clone();
+    for server in servers.values_mut() {
+        if let Value::Object(server) = server {
+            let folder = || Value::String(folder.display().to_string());
+            server.entry("cwd".to_owned()).or_insert_with(folder);
+        }
+    }
+    let mut out = String::new();
+    json::render(&Value::Object(servers), &mut out);
+    out
+}
+
 /// What a canned scenario's model is shown for its recording's directory,
 /// wherever that really is.
 pub const SHOWN_RECORDING: &str = "/scenario/recording";
@@ -4160,6 +4190,17 @@ fn running(
         .ok()
         .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Its MCP servers (#1184), in a file that goes when the run ends: what a
+    // server is given may hold a key.
+    if !scenario.mcp_servers.is_empty() {
+        let servers = servers_in(&scenario.mcp_servers, &scenario_dir);
+        let file = secrets.join("mcp.json");
+        std::fs::write(&file, format!("{{\"mcpServers\":{servers}}}")).map_err(|why| {
+            let why = format!("the MCP servers' file cannot be written: {why}");
+            voided(said, "setup", Failure(why))
+        })?;
+        serve.arg("--mcp").arg(&file);
+    }
     let mut services = None;
     let scenario = if scenario.services.is_empty()
         && scenario.ports.is_empty()
@@ -5293,6 +5334,28 @@ mod tests {
         let mut other = read.clone();
         other.replies[1].status = Some((429, Some(7)));
         assert_ne!(other.replies_digest(), read.replies_digest());
+    }
+
+    /// #1184: the header's `mcp_servers` are servers as their pages give them.
+    /// Each starts in the scenario's folder, unless it names another one.
+    #[test]
+    fn the_header_names_mcp_servers_that_start_beside_the_scenario() {
+        let header = |servers: &str| {
+            format!(
+                r#"{{"scenario":"s","regimen":"r.toml","head":"h.md","mcp_servers":{servers}}}"#
+            )
+        };
+        let read = parse(&header(
+            r#"{"notes":{"command":"python3","args":["notes.py"]},"rates":{"command":"rates","cwd":"/srv"}}"#,
+        ))
+        .expect("it reads");
+        assert_eq!(
+            servers_in(&read.mcp_servers, std::path::Path::new("/scenarios")),
+            r#"{"notes":{"args":["notes.py"],"command":"python3","cwd":"/scenarios"},"rates":{"command":"rates","cwd":"/srv"}}"#
+        );
+        for refused in [r#""notes""#, r#"["notes"]"#, r#"{"notes":"notes.py"}"#] {
+            assert!(parse(&header(refused)).is_err(), "{refused}");
+        }
     }
 
     /// #971: the header's `answer_tool` names a file relative to the

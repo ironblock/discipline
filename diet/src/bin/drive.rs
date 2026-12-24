@@ -4394,15 +4394,6 @@ fn operator_script(args: &[String]) -> ExitCode {
         Ok(derived) => derived,
         Err(why) => return fail(EXIT_INPUT, &format!("{log_path}: {why}")),
     };
-    let canned = match flags.get("--canned") {
-        None => script::Canned::default(),
-        Some(path) => match read(path)
-            .and_then(|text| script::canned_of(&text).map_err(|why| format!("{path}: {why}")))
-        {
-            Ok(canned) => canned,
-            Err(why) => return fail(EXIT_INPUT, &why),
-        },
-    };
     let canned_dir = flags
         .get("--canned")
         .and_then(|path| std::path::Path::new(path).parent())
@@ -4410,6 +4401,16 @@ fn operator_script(args: &[String]) -> ExitCode {
             || std::path::PathBuf::from("."),
             std::path::Path::to_path_buf,
         );
+    let canned = match flags.get("--canned") {
+        None => script::Canned::default(),
+        Some(path) => match read(path).and_then(|text| {
+            let folder = std::path::absolute(canned_dir.join(".")).unwrap_or_default();
+            script::canned_of(&text, &folder).map_err(|why| format!("{path}: {why}"))
+        }) {
+            Ok(canned) => canned,
+            Err(why) => return fail(EXIT_INPUT, &why),
+        },
+    };
     let recording = flags.get("--recording").map_or_else(
         || {
             std::path::Path::new(log_path).parent().map_or_else(
