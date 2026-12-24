@@ -36,6 +36,12 @@ export function Meditation({ node }: { readonly node: Folded<MeditationNode> }) 
             refilled anyway
           </span>
         ) : null}
+        {/* What came from the earlier session was left out, but for the notes (#1223). */}
+        {node.notesAlone ? (
+          <span className="ex-meditation__alone" title="the server kept refusing something from the earlier session, so none of its messages and outputs went along. You can still read that session, and go on with it again">
+            the notes alone
+          </span>
+        ) : null}
         {node.size ? (
           <span className="ex-meditation__size" title="an automatic meditation: the prompt neared the window, so the trunk was refilled before the next request">
             automatic · {tokens(node.size.promptTokens)} of a {tokens(node.size.window)} window

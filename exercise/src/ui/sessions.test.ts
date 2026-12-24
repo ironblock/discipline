@@ -52,6 +52,8 @@ describe('what a session says of the one that it goes on from', () => {
     expect(said(1)).toContain('and had 1 turn. ');
     // It was stopped in its first turn, whose message came back to the box.
     expect(said(0)).toBe(`${began}. This page shows what came after it.`);
+    // The server refused something of it, and the person let the model go on from its notes.
+    expect(plain(goesOnFrom({ opened: SESSION.began, turns: 12, notesAlone: true }, NOW))).toBe(`${began} and had 12 turns. The model has its notes of that. This page shows what came after it.`);
   });
 });
 
