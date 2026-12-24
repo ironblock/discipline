@@ -473,6 +473,11 @@ diet-drive table DIR [--seed S]
 This reads a `pair` or `arms` batch and writes `DIR/table.md` and `DIR/table.json`. It is a table, not a claim.
 - **The baseline** is what `DIR/batch.json` names. A pair batch written before it was kept has arms `a` and `b`, and its baseline is `a`.
 - **What it reads:** the batch's `runs.jsonl`, skipping void attempts, and each run's log at `DIR/<arm>/repeat-NN/session.log`. Each log's `run` must be the run `runs.jsonl` names there. A run that went on in a second session (#948) also has `next/session.log`: counts and times are summed over both, each turn's time kept, and a task's grades are wherever it was graded. No model is asked.
+- **The turns** (#1085) stand above the table in `table.md`, and under `turns` in `table.json`. Each run is shown in the order of `runs.jsonl`, and each turn of it on a line of its own. A run that went on in a second session shows that session's turns after the first's. No model is asked, and nothing judges a turn. Each part names the kind of line it comes from:
+  - the reply: the first 200 characters of the turn's last non-empty `response` on the `trunk` lane;
+  - the phase the turn opened in, for a run that has phases: the last of `session.start`'s `opening_phase`, `phase.started`, a `phase.ruled` that kept the move, and a `meditation`'s move, before the turn's `ask`;
+  - each phase proposal of the turn, as a `phase.proposed` line, with the `phase.answered` and `phase.ruled` lines that name its call. A proposal of the operator's takes the call of the next `phase.answered`. A run with no phases shows no phase, and the table says nothing of phases.
+  - So a defect that changes how a run's turns begin, such as an opening in the wrong phase, shows on its first line, before any mean.
 - **Per arm:** each row's median, range and mean over the arm's runs. The JSON also holds every run's value.
 - **Per other arm:** two deltas against the baseline, the arm's minus the baseline's, of the medians and of the means. For a pair, B − A.
   - Each has a 95% percentile interval from the same draws: each arm's runs are resampled with replacement, independently, 10,000 times.
