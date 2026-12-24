@@ -75,12 +75,16 @@ export type Happening =
   | { readonly kind: 'trying'; readonly ask: symbol }
   | { readonly kind: 'try-runs' }
   | { readonly kind: 'stop-trying' }
-  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried };
+  /** `beside` is the window that the try was for. */
+  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried; readonly beside: string };
 
-/** NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. */
+/**
+ * NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. One that
+ * runs goes on beside another window, since a person may be signing in: its answer says nothing of the room then.
+ */
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
   const next = changed(now, happening);
-  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && next.contextWindow === now.contextWindow;
+  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && (next.contextWindow === now.contextWindow || next.tried.state === 'trying');
   return same ? next : { ...next, tried: { state: 'not-tried' } };
 }
 
@@ -139,8 +143,13 @@ function changed(now: Fields, happening: Happening): Fields {
       return now.tried.state === 'trying' ? { ...now, tried: { ...now.tried, at: happening.kind === 'try-runs' ? 'runs' : 'ends' } } : now;
     case 'tried':
       if (now.tried.state !== 'trying' || now.tried.ask !== happening.ask) return now;
-      return { ...now, tried: { state: 'tried', said: happening.said } };
+      return { ...now, tried: { state: 'tried', said: happening.beside === now.contextWindow ? happening.said : ofNoWindow(happening.said) } };
   }
+}
+
+/** What a try SAID, without what holds for its window alone. A session with too many tools for another one does not start, and says so. */
+function ofNoWindow(said: Tried): Tried {
+  return said.ok ? { ok: true, servers: said.servers, ...(said.late ? { late: said.late } : {}) } : said;
 }
 
 /** NOW with nothing that a server said. */
@@ -206,6 +215,11 @@ export function keyIsHere({ endpoint, keyFor }: Fields): boolean {
 /** Whether there is something in every field that a session needs. */
 export function isWhole({ folder, endpoint, model }: Fields): boolean {
   return folder !== null && endpoint.trim() !== '' && model.trim() !== '';
+}
+
+/** Whether a start from NOW is the one that was pressed at THEN: on the same server with the same key, for the same model and the same window. */
+export function isSameStart(then: Fields, now: Fields): boolean {
+  return now.endpoint === then.endpoint && keyOf(now) === keyOf(then) && now.model === then.model && now.contextWindow === then.contextWindow;
 }
 
 /**

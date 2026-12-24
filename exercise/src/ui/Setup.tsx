@@ -5,7 +5,7 @@ import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, Shell, TriedServer } from '../drive/shell.ts';
 import { count } from './format.ts';
 import { ADVICE, USUAL } from './levels.ts';
-import { byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isWhole, keyIsHere, keyOf, offered, unfilledSays, worthSeeing } from './setup.ts';
+import { byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, isWhole, keyIsHere, keyOf, offered, unfilledSays, worthSeeing } from './setup.ts';
 import type { Asked, Fields, Happening, Trying } from './setup.ts';
 import { Words } from './Words.tsx';
 
@@ -76,7 +76,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     happen({ kind: 'try-runs' });
     const { servers, removed, contextWindow } = now.current;
     const said = await shell.tryServers(servers, removed, contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
-    happen({ kind: 'tried', ask, said });
+    happen({ kind: 'tried', ask, said, beside: contextWindow });
     const block = form.current?.querySelector('textarea');
     if (block && placeIn(now.current.tried) !== undefined) pointAt(block, placeIn(now.current.tried)!);
   };
@@ -143,8 +143,10 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       // The same for the MCP servers: a wrong command is seen here and not in the session. One that did not start stops
       // the start once, and the session can do without it. So does a value that nothing fills in.
       if (isWhole(now.current) && hasServers(now.current) && !canStart(now.current.tried)) {
+        const pressed = now.current;
         const tried = await tryServers();
-        if (!canStart(tried) || worthSeeing(tried)) {
+        // That may have taken minutes. What was typed meanwhile is not started with before the person says so.
+        if (!canStart(tried) || worthSeeing(tried) || !isSameStart(pressed, now.current)) {
           // Where the text breaks is in view, and has the focus.
           if (placeIn(tried) === undefined) stop(Symbol('stopped'));
           return setStarting(false);

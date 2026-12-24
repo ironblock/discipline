@@ -1165,7 +1165,9 @@ impl Server {
         let link = match link {
             Ok(link) => link,
             Err(why) => {
-                (server.late, server.offers) = (stop(), Err(why));
+                // One that cannot be started has no use for more time.
+                server.late = why == unlisted(Unanswered::Stopped, within);
+                server.offers = Err(why);
                 return server;
             }
         };
@@ -2378,18 +2380,27 @@ mod tests {
 
     /// A person who tries the servers can stop waiting. The one that has said
     /// nothing by then is named as late, as one is whose time was over, and its
-    /// input ends. One that was not started by then is not started at all.
+    /// input ends. One that was not started by then is not started at all, and is
+    /// late too. One that cannot be started is not: more time would not help it.
     #[test]
     fn a_try_ends_when_the_person_stops_waiting() {
         let folder = folder("stopped");
         let slow = folder.join("slow");
         let given = [("HEARD", &*slow.to_string_lossy())];
-        let named = block(&json!({"slow": stand_in(&["silent"], &given)}));
+        let named = block(&json!({
+            "slow": stand_in(&["silent"], &given),
+            "wrong": {"command": "no-such-mcp"},
+        }));
         let guard = || Command::new("/usr/bin/env");
         let tried = |stop: Stop| {
             let servers = Servers::tried(&named, &guard, (&folder, &folder), stop);
-            let why = "It had not listed its tools when you stopped waiting.".to_owned();
-            assert_eq!(servers.logged()[0].offers, Err(why));
+            let whys = [
+                "It had not listed its tools when you stopped waiting.",
+                "The program `no-such-mcp` was not found on the PATH.",
+            ];
+            for (server, why) in servers.logged().into_iter().zip(whys) {
+                assert_eq!(server.offers, Err(why.to_owned()));
+            }
             assert_eq!(servers.late().collect::<Vec<_>>(), ["slow"]);
         };
         tried(&|| true);

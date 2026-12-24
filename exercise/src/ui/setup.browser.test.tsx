@@ -127,6 +127,38 @@ test('two tries of the MCP servers never run at once, and a second one of the sa
   expect(tries.length).toBe(2);
 });
 
+test('a try of the MCP servers goes on while the person chooses another model, and a session starts with it', async () => {
+  const { started, tries, stops } = await withServers('{"notes": {"command": "notes-mcp"}}');
+  await press('Try the servers');
+  await userEvent.selectOptions(document.querySelector<HTMLSelectElement>('select[name="model"]')!, 'my-other-model');
+  await expect.poll(() => document.querySelector<HTMLInputElement>('#ex-setup-context')!.value).toBe('128000');
+  const says = () => document.querySelector('#ex-setup-tried')?.textContent;
+  expect(says()).toMatch(/^Waiting for each server to start\./);
+  expect(stops).toEqual([]);
+  // What it says of the room holds for the window before.
+  await act(async () => tries[0]!.answer({ ...STARTS, room: 9_000 }));
+  await expect.poll(says).toBe('The server starts.notes: 1 tool, about 412 tokensFind a noteIts tools add about 412 tokens to every request.');
+  await press('Start session');
+  await expect.poll(() => started[0]?.model).toBe('my-other-model');
+  expect(tries.length).toBe(1);
+});
+
+test('a start that waited for the MCP servers goes no further when the address has changed meanwhile, and the next press starts', async () => {
+  const { started, tries, stops } = await withServers('{"notes": {"command": "notes-mcp"}}');
+  await press('Start session');
+  await expect.poll(() => tries.length).toBe(1);
+  await userEvent.fill(document.querySelector('#ex-setup-endpoint')!, 'http://localhost:9999/v1');
+  expect(document.querySelector('.ex-shell__go')?.textContent).toBe('Starting…');
+  await act(async () => tries[0]!.answer(STARTS));
+  await expect.poll(() => document.querySelector('.ex-shell__go')?.textContent).toBe('Start session');
+  expect([stops, started]).toEqual([[], []]);
+  // That server is asked for its models first, and the MCP servers are tried beside the window that it gives.
+  await press('Start session');
+  await expect.poll(() => tries.length).toBe(2);
+  await act(async () => tries[1]!.answer(STARTS));
+  await expect.poll(() => started.map(({ endpoint }) => endpoint)).toEqual(['http://localhost:9999/v1']);
+});
+
 test('a person stops waiting for the MCP servers, and the keyboard goes on at the button that began it', async () => {
   const { started, field, tries, stops } = await withServers('');
   const LATE: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It had not listed its tools when you stopped waiting.' }], late: ['notes'] };
