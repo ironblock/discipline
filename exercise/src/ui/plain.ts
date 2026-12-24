@@ -419,6 +419,13 @@ export function leftOut(why: OffTrunk): string {
 export const picturesGiven = (count: number): string =>
   count === 1 ? 'The picture is from the earlier session, and the model does not have it.' : 'The pictures are from the earlier session, and the model does not have them.';
 
+/** What the box says of a message that went: each of its WORDS ends in `.png` and names no file, so no picture went along for it. */
+export function noSuchFile(words: readonly string[]): string {
+  const [last, ...before] = words.map((word) => `“${word}”`).reverse();
+  if (before.length === 0) return `No picture went along for ${last}, because there is no such file.`;
+  return `No pictures went along for ${before.reverse().join(', ')} and ${last}, because there are no such files.`;
+}
+
 /** Why a picture is not in the box again: its file is gone, another session has it, or nothing came of reading it. NAME is what its file was called, where the person attached it from this tab. */
 export function noPicture(why: 'gone' | 'elsewhere' | 'unread', name?: string): string {
   const because = { gone: 'its file is gone', elsewhere: 'this session does not have it', unread: 'its file cannot be read' }[why];

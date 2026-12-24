@@ -732,6 +732,8 @@ p.ex-wrong {
 .ex-box__says {
   flex: 1 1 0;
   min-width: 0;
+  /* It may name a file. */
+  overflow-wrap: anywhere;
 }
 
 .ex-box__files {

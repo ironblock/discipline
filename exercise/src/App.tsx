@@ -123,7 +123,7 @@ export function App({
         dispatch: steady,
         // Tangents are the served drive's (#608): the canned script plays none.
         tangents: drive === true,
-        ...(uploader ? { upload: (bytes: Uint8Array) => uploader.call(transport, bytes) } : {}),
+        ...(uploader ? { upload: (bytes: Uint8Array, signal?: AbortSignal) => uploader.call(transport, bytes, signal) } : {}),
         ...((transport as DriveTransport).paths ? { paths: (transport as DriveTransport).paths } : {}),
         ...((transport as DriveTransport).slashCommands ? { slashCommands: (transport as DriveTransport).slashCommands } : {}),
         hint: drive

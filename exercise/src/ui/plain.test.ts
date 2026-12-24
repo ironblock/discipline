@@ -9,7 +9,8 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { refusalOf } from './sets.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -370,6 +371,8 @@ describe('what a person must know, as a sentence', () => {
   it('is there for the pictures that an earlier session gave back', () => {
     for (const count of [1, 2]) isSentence(picturesGiven(count));
     for (const why of ['gone', 'elsewhere', 'unread'] as const) for (const name of [undefined, 'mock.png']) isSentence(noPicture(why, name));
+    for (const words of [['icon.png'], ['a.png', 'b.png'], ['a.png', 'b.png', 'c.png']]) isSentence(noSuchFile(words));
+    expect(noSuchFile(['a.png', 'b.png', 'c.png'])).toBe('No pictures went along for “a.png”, “b.png” and “c.png”, because there are no such files.');
   });
 
   it('is there where the server keeps refusing what came from an earlier session', () => {
@@ -393,6 +396,15 @@ describe('what a person must know, as a sentence', () => {
     expect(toldOf(ran({}), true)).toMatchObject({ lost: false });
     expect(toldOf(ran({ refused: '7' }), false)).toMatchObject({ lost: true });
     expect(toldOf(ran({ rolledBack: '7' }), false)).toMatchObject({ lost: true });
+  });
+
+  it('is there for each reason that the drive has for not taking a picture, and says what the person can do', () => {
+    for (const reason of ['not-png', 'unreadable', 'secret', 'outside-read-scope', 'no-read-scope', 'copy-conflict', 'copy-failed', 'upload-late']) {
+      const { known, label } = refusalOf(reason);
+      expect([reason, known]).toEqual([reason, true]);
+      isSentence(asSentence(label));
+      expect(asSentence(label).split('. ')).toHaveLength(2);
+    }
   });
 });
 

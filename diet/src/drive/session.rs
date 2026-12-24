@@ -10742,7 +10742,7 @@ fn begin_turn<S: Streaming + 'static>(
     attached: super::attach::Attached,
     (scoping, task, steer): (bool, Option<String>, Option<u64>),
 ) -> Admitted {
-    let super::attach::Attached { message, files } = attached;
+    let super::attach::Attached { message, files, .. } = attached;
     state.turns += 1;
     // A new turn's outputs are its own to cover, and its gap's forks
     // its own (#783).
@@ -22563,6 +22563,7 @@ pub(in crate::drive) mod tests {
             )
             .expect("attached"),
             files: vec![file.clone()],
+            no_such_file: Vec::new(),
         };
         let blind = Session::open_with(
             Canned::new([deltas(&["just the words"])]),

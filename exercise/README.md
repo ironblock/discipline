@@ -191,7 +191,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     page is loaded again. What an earlier session gives back stands in the box
     with its pictures, and the box says that the model does not have it. Where
     a picture cannot be there, the box says which one is missing and why: its
-    file is gone, or it was attached in another session.
+    file is gone, or it was attached in another session. A message that names
+    a picture where there is no file goes without one, and the box says that
+    too.
   - **Nothing on it moves by itself.** What is new comes in at the end.
     Whoever scrolls up stays where they went, and what a person opens at the
     end stays where they pressed it, on either page. What
