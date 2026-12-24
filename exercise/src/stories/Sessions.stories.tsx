@@ -140,6 +140,15 @@ export const OnePieceOfWork: Story = {
   },
 };
 
+const ASKED = session(3, 'Write the docs.');
+export const NamesItOnce: Story = {
+  name: 'a session that goes on from one whose words end a sentence themselves',
+  args: { shell: shellWith([session(2, 'Now shorten them.', { from: ASKED.began }), ASKED]) },
+  play: async ({ canvasElement }) => {
+    await expect(await within(canvasElement).findByText('It goes on from “Write the docs.”')).toBeVisible();
+  },
+};
+
 export const FullInLight: Story = { ...Full, name: 'the kept sessions, in light', args: { shell: shellWith(KEPT) }, globals: { mode: 'light' } };
 
 export const Reading: Story = {

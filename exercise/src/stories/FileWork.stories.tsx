@@ -80,8 +80,8 @@ export const EditAsDiff: Story = {
     await expect(block.querySelector('.ex-block__head .ex-tool__path')?.textContent).toBe('src/report.rs');
     await expect(block.querySelector('.ex-tool__delta [aria-hidden]')?.textContent).toBe('+5 −1');
     // Its words are text a screen reader has, not a name on a span with no role.
-    await expect(block.querySelector('.ex-tool__delta .ex-diff__said')?.textContent).toBe('5 lines added, 1 lines taken out');
-    await expect(canvasElement.querySelector('[aria-label="5 lines added, 1 lines taken out"]')).toBeNull();
+    await expect(block.querySelector('.ex-tool__delta .ex-diff__said')?.textContent).toBe('5 lines added, 1 line taken out');
+    await expect(canvasElement.querySelector('[aria-label="5 lines added, 1 line taken out"]')).toBeNull();
     // Two unchanged lines, the one taken out, the five put in, the unchanged lines after.
     await expect(lineOf(canvasElement)).toEqual([
       'same:    let width = columns.len();',

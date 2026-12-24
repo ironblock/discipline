@@ -6,14 +6,14 @@ import type { Ack, Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
-import { diffLines, newlineOnly, withContext } from './diff.ts';
+import { diffLines, linesSaid, newlineOnly, withContext } from './diff.ts';
 import type { Row } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -214,7 +214,8 @@ function inOneLine(command: string): string {
 /**
  * A turn that the person took back, in one line. It opens to what they had said, to the model's answer, and to what became of
  * the files. A file that is not as it was before the turn is named under the line, also while that is closed. So is a command
- * that the undo stopped, and the folder that has what the turn had written, where the person may have saved some of it.
+ * that the undo stopped, and the folder that has what the turn had written, where the person may have saved some of it. Where
+ * a server's tool ran, it says there that what this did elsewhere stays: the drive may have asked nothing before.
  */
 export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNode>; readonly onPutBack?: PutBack }) {
   const target = useTarget() === node.id;
@@ -222,6 +223,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
   const open = chosen ?? target;
   const back = node.back.length + node.backMore;
   const asked = leftAsAsked(node);
+  const elsewhere = staysElsewhere(node.servers);
   return (
     <div className="ex-undone" role="group" aria-label="you took this back" id={node.id} data-id={node.id} data-target={target ? '' : undefined}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
@@ -255,6 +257,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
         </p>
       ))}
       {asked !== undefined ? <p className="ex-mark">{asked}</p> : null}
+      {elsewhere !== undefined ? <p className="ex-mark">{elsewhere}</p> : null}
       {node.stopped.map((command, i) => (
         <p key={i} className="ex-mark">
           <span>
@@ -330,8 +333,9 @@ function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
       ) : null}
       {node.failure ? (
         <div className="ex-wrong" role="alert">
-          <p>{failedBecause(node.failure.reason)}</p>
-          <p>{node.failure.message}</p>
+          {failedBecause(node.failure).map((says, i) => (
+            <p key={i}>{says}</p>
+          ))}
         </div>
       ) : null}
       {/* What closes a turn is what a person takes with them; what stands before a call seldom is. */}
@@ -388,7 +392,7 @@ function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readon
       {refusesEarlier === undefined ? null : (
         <>
           <p className="ex-mark" role="note">
-            {keepsRefusing(refusesEarlier)}
+            {keepsRefusing(refusesEarlier, `“${FROM_THE_NOTES.label}”`)}
           </p>
           {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} alone={refusesEarlier.alone} /> : null}
         </>
@@ -523,7 +527,8 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
       ) : wrong !== '' ? (
         <pre className="ex-under ex-output">{wrong}</pre>
       ) : null}
-      {node.files ? <Files files={node.files} /> : null}
+      {/* A picture is what the call gave. That a long text is kept whole is asked for with the text. */}
+      {node.files ? <Files files={open ? node.files : node.files.filter(isPicture)} /> : null}
       {node.keptInPart ? (
         <p className="ex-mark">
           It printed {size(node.keptInPart.printed)}. The session keeps the beginning of that, {size(node.keptInPart.kept)}.
@@ -545,7 +550,7 @@ function Counted({ added, removed }: { readonly added: number; readonly removed:
       <span aria-hidden="true">
         {added > 0 ? <ins>+{count(added)}</ins> : null} {removed > 0 ? <del>−{count(removed)}</del> : null}
       </span>
-      <span className="ex-diff__said">{`${added} lines added, ${removed} lines taken out`}</span>
+      <span className="ex-diff__said">{linesSaid(added, removed)}</span>
     </span>
   );
 }
@@ -636,7 +641,7 @@ function YouRan({ node, over, onStop }: { readonly node: Folded<ShellNode>; read
       </div>
       {node.output ? (
         <div className="ex-under">
-          <Output text={node.output} />
+          <Output text={withoutNotice(node.output)} />
         </div>
       ) : null}
       {node.files ? <Files files={node.files} /> : null}
@@ -649,13 +654,16 @@ function YouRan({ node, over, onStop }: { readonly node: Folded<ShellNode>; read
   );
 }
 
+const isPicture = (file: FileRef): boolean => file.media_type.startsWith('image/');
+
 /** The files that came with a message or out of a call: the pictures drawn, and a word for any other. */
 function Files({ files }: { readonly files: readonly FileRef[] }) {
+  if (files.length === 0) return null;
   return (
     <ul className="ex-kept">
       {files.map((file) => (
         <li key={`${file.sha256}/${file.path}`}>
-          {file.media_type.startsWith('image/') ? (
+          {isPicture(file) ? (
             <Picture file={file} />
           ) : (
             <p className="ex-mark" title={file.path}>
@@ -779,11 +787,17 @@ export const TurnCame = memo(
   (was, is) => was.onUndo === is.onUndo && was.again === is.again && sameChanges(was.changed, is.changed),
 );
 
+/** What takes the last turn back; AGAIN, where the person has just taken back the one after it. */
+interface TakesBack {
+  readonly onUndo: () => Promise<void>;
+  readonly again: boolean;
+}
+
 /**
  * Takes the last turn back. Once that is done, this button stands under the turn before it, and often in the same place on the
  * screen. So a press before a person could have seen that is a second press of the one before, and takes nothing back.
  */
-function Undo({ onUndo, again }: { readonly onUndo: () => Promise<void>; readonly again: boolean }) {
+function Undo({ onUndo, again }: TakesBack) {
   const [out, setOut] = useState(false);
   const since = useRef(performance.now());
   const takes = async () => {
@@ -799,15 +813,15 @@ function Undo({ onUndo, again }: { readonly onUndo: () => Promise<void>; readonl
   );
 }
 
-/** After a turn that ended short: what a person is likely to do next, as buttons. */
-export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack }) {
+/** After a turn that ended short: what a person is likely to do next, as buttons; and UNDO, where the turn has no other place for it. */
+export function WhatNext({ next, act, onPutBack, undo }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack; readonly undo?: TakesBack | undefined }) {
   const { ask, also } = next;
   const [why, setWhy] = useState<string>();
   const takes = async (command: Command) => {
     setWhy(undefined);
     const ack = await act(command);
     if (ack.ok) return;
-    setWhy(ack.refused === 'nothing-to-meditate' ? 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.' : asSentence(refusalOf(ack.refused).label));
+    setWhy(ack.refused === 'nothing-to-meditate' ? NO_NOTES : asSentence(refusalOf(ack.refused).label));
   };
   return (
     <p className="ex-next">
@@ -824,6 +838,7 @@ export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readon
           {also.label}
         </button>
       ) : null}
+      {undo ? <Undo {...undo} /> : null}
       {why !== undefined ? <span role="alert">{why}</span> : null}
     </p>
   );

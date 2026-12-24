@@ -65,7 +65,7 @@ describe('the list of commands', () => {
 
   it('holds the person’s own and those that are built in, the ones that begin as typed first', () => {
     const commands = [own('changelog'), own('commit'), own('team/commit')];
-    expect(names('', commands)).toEqual(['/changelog', '/commit', '/team/commit', '/refill', '/pin', '/undo']);
+    expect(names('', commands)).toEqual(['/changelog', '/commit', '/team/commit', '/pin', '/undo', '/refill']);
     expect(names('co', commands)).toEqual(['/commit', '/team/commit', '/changelog']);
     expect(names('re', [own('review')])).toEqual(['/review', '/refill']);
     // One that is typed in full comes first, whatever begins with it.

@@ -4,13 +4,15 @@ import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-g
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
+import { AUTHORED } from '../drive/examples.ts';
 import type { LogLine, McpServer } from '../drive/log.ts';
+import { placed } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import type { TurnChanges } from './plain.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, staysElsewhere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 import { refusalOf } from './sets.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
@@ -58,11 +60,18 @@ describe('what a call did, in one line', () => {
     const args = { file_path: 'a.ts', old_string: 'x', new_string: 'y' };
     expect(line({ name: 'edit', args })).toBe('Editing a.ts');
     expect(line({ name: 'edit', args, gave: EDITED('a.ts') })).toBe('Edited a.ts');
-    expect(line({ name: 'edit', args, gave: 'Failed to edit, 0 occurrences found for old_string in a.ts.' })).toBe('Could not edit a.ts');
+    // Why not is said on the line, in other words than the tool has for the model, and nothing stands under it then.
+    const failed = (gave: string) => [line({ name: 'edit', args, gave }), failureOf(called({ name: 'edit', args, gave }))];
+    expect(failed('Failed to edit, 0 occurrences found for old_string in a.ts. No edits made.')).toEqual(['Could not edit a.ts the text to change is not in the file', '']);
+    expect(failed('Failed to edit. Found 2 occurrences for old_string in a.ts but replace_all was not enabled.')).toEqual(['Could not edit a.ts the text to change is there more than once', '']);
+    expect(failed('No changes to apply. The old_string and new_string are identical in file: a.ts')).toEqual(['Could not edit a.ts the new text is the same as the old one', '']);
+    expect(failed('Error executing edit: File not found: a.ts')).toEqual(['Could not edit a.ts', 'Error executing edit: File not found: a.ts']);
     expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' }, gave: MADE('b.ts') })).toBe('Wrote b.ts');
     expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
     expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
     expect(line({ name: 'grep', args: { pattern: 'fn print', path: 'src' }, gave: 'a match' })).toBe('Searched for fn print in src');
+    // Where it looks through the whole project folder, there is no more to say.
+    for (const where of [{}, { path: '.' }]) expect(line({ name: 'glob', args: { pattern: '**/*.rs', ...where }, gave: 'a match' })).toBe('Looked for **/*.rs');
     // A tool that this page does not know is named.
     expect(line({ name: 'web_search', args: { query: 'jq' }, gave: 'a page' })).toBe('Used web_search');
   });
@@ -140,10 +149,23 @@ describe('what a call did, in one line', () => {
     expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
   });
 
+  it('shows a part of a long output without the notice on it, which tells the model how to read the rest', () => {
+    // As a drive wrote it: the recorded example has one.
+    const [cut] = placed(AUTHORED['kitchen-sink']).flatMap((line) => (line.kind === 'tool_call' && line.shown?.startsWith('Tool output was too large') ? [line.shown] : []));
+    const gave = gaveOf(called({ name: 'read', args: { path: 'shifts.csv' }, gave: cut! }));
+    expect(gave).toMatch(/^Worker 1;Mon;1,5\n[^]*\n\n… A part is left out here\. …\n\n[^]*\n/);
+    expect(gave).not.toMatch(/truncated/i);
+    expect(gaveOf(called({ name: 'read', args: { path: 'a.txt' }, gave: 'Tool output was too large.' }))).toBe('Tool output was too large.');
+  });
+
   it('shows of a failure where a command says it, which is at its end, and where a server’s tool does, which is at the beginning', () => {
     const under = (name: string, gave: Call['gave']) => failureOf(tools(new Day(SERVERS).asks('Go on.').step({ calls: [{ name, args: { command: 'npm test' }, gave: gave! }] }).session())[0]!);
     const error = (text: string) => under('mcp__notes__add', `MCP tool 'add' reported an error: ${text}`);
     expect(under('bash', { exit: 1, stdout: 'one\ntwo\n', stderr: '\nthree\nfour\n' })).toBe('two\nthree\nfour');
+    // After an error in JavaScript comes where it was thrown from, which nobody asks for first.
+    const thrown = 'test.mjs:5\n  throw new Error(why);\n        ^\n\nError: one line for each file\n    at run (test.mjs:5:9)\n    at async node:internal/modules/esm/loader:639:26\n\nNode.js v26.15.1\n';
+    expect(under('bash', { exit: 1, stdout: '', stderr: thrown })).toBe('test.mjs:5\n  throw new Error(why);\nError: one line for each file');
+    expect(under('bash', { exit: 1, stdout: '', stderr: '    at run (test.mjs:5:9)\n' })).toBe('    at run (test.mjs:5:9)');
     expect(error('You are not signed in.\n\nOpen tickets.test first.')).toBe('You are not signed in.\nOpen tickets.test first.');
     // As the most used library of such servers says it, where the model gave wrong arguments.
     expect(error(`Invalid arguments for tool add: ${JSON.stringify([{ code: 'invalid_type', path: ['text'], message: 'Required' }], null, 2)}`)).toBe('Invalid arguments for tool add: [\n  {\n    "code": "invalid_type",…');
@@ -322,6 +344,25 @@ describe('what an undo takes back', () => {
     expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, again: true });
     expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
     expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
+    // Under one that ended short there is no answer that the button could stand beside.
+    expect([undoableIn(session), undoableIn(new Day().asks('Test it.').fails('server', 'It is busy.').ends('failed').session())].map((undo) => undo?.short)).toEqual([false, true]);
+  });
+
+  it('is not what a server’s tool did elsewhere, and names the servers whose tools ran', () => {
+    const add = { name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' };
+    const day = new Day(SERVERS).asks('Note it, twice.').step({ calls: [add, add, { name: 'bash', args: { command: 'ls' }, gave: 'a.ts' }] }).step({ says: 'Noted.' }).ends();
+    expect(undoableIn(day.session())).toMatchObject({ servers: ['notes'] });
+    expect(nodes(day.undoes().session())[0]).toMatchObject({ kind: 'undone', servers: ['notes'] });
+    // One that never ran did nothing.
+    const refused = { ...add, gave: { outcome: 'refused', refusal: 'server_gone', shown: 'It has stopped.' } };
+    day.asks('Once more.').step({ calls: [refused] }).step({ says: 'It has stopped.' }).ends();
+    expect(undoableIn(day.session())).toMatchObject({ servers: [] });
+    expect(nodes(day.undoes().session()).at(-1)).toMatchObject({ kind: 'undone', servers: [] });
+    expect([[], ['notes'], ['notes', 'tickets']].map(staysElsewhere)).toEqual([
+      undefined,
+      'What the tools of notes did outside the project folder, such as making a ticket, stays as it is.',
+      'What the tools of notes and tickets did outside the project folder, such as making a ticket, stays as it is.',
+    ]);
   });
 
   it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command or a server’s tool ran', () => {
@@ -441,11 +482,18 @@ describe('what a person must know, as a sentence', () => {
 
   it('is there for each reason that the log has', () => {
     for (const why of ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed', 'rolled-back', 'refused'] as const) isSentence(leftOut(why));
-    for (const why of ['server', 'timeout', 'transport', 'crashed', 'context_overflow', 'refusal', 'api_cap', 'one-of-tomorrow']) isSentence(failedBecause(why));
+    for (const why of ['server', 'timeout', 'transport', 'crashed', 'context_overflow', 'refusal', 'api_cap', 'one-of-tomorrow']) isSentence(failedBecause({ reason: why, message: 'It is busy.' })[0]);
     for (const reason of ['max_steps', 'timeout', 'failed', 'capped', 'api_cap', 'summary_failed', 'stopped', 'one-of-tomorrow']) isSentence(endedBecause({ reason }));
     for (const stop of ['length', 'cancelled', 'cut', 'content_filter', 'one-of-tomorrow']) isSentence(stoppedBecause({ stop } as AssistantNode)!);
     for (const stop of ['stop', 'tool_calls']) expect(stoppedBecause({ stop } as AssistantNode)).toBeUndefined();
     isSentence(stoppedBecause({ stop: 'tool_calls', capped: true } as AssistantNode)!);
+  });
+
+  it('tells a server that is not there from a connection that dropped, and leaves the server’s own words as they are', () => {
+    const failed = (reason: string, message: string) => failedBecause({ reason, message });
+    expect(failed('transport', 'could not connect: Connection refused (os error 61)')).toEqual(['The model server cannot be reached. Check that it is running.', 'Could not connect: Connection refused (os error 61).']);
+    expect(failed('transport', 'could not read the reply: Connection reset by peer (os error 54)')).toEqual(['The connection to the model server dropped.', 'Could not read the reply: Connection reset by peer (os error 54).']);
+    expect(failed('server', 'model not loaded')).toEqual(['The request failed.', 'model not loaded']);
   });
 
   it('is there for the pictures that an earlier session gave back', () => {
@@ -461,6 +509,7 @@ describe('what a person must know, as a sentence', () => {
     expect(keepsRefusing({ notes: five })).toContain('It may refuse your message itself, or something from the earlier session. If it is the earlier session, /refill lets the model go on from its 5 notes alone');
     // The log of a carried session does not tell them.
     expect(keepsRefusing({})).toContain('/refill lets the model go on from its notes alone');
+    expect(keepsRefusing({}, '“Go on from the notes”')).toMatch(/“Go on from the notes” lets the model go on from its notes alone.* and “Go on from the notes” does not help\.$/);
     expect(keepsRefusing({ notes: [] })).toContain('start a new one');
     // The model has its notes alone by now.
     expect(keepsRefusing({ notes: five, alone: true })).toContain('It may refuse your message itself, or one of the notes. You can edit a note');

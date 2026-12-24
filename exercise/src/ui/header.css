@@ -197,7 +197,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.15rem 0.9rem;
-  min-width: 22rem;
+  min-width: min(22rem, calc(100vw - 2rem));
   max-width: min(36rem, calc(100vw - 2rem));
   margin: 0;
   padding: 0.6rem 0.8rem;
@@ -210,6 +210,13 @@
   box-shadow: var(--relief-panel);
   max-height: calc(100vh - 8rem);
   overflow: auto;
+}
+
+/* In a narrower window there may be no room for it from its word on. */
+@media (max-width: 75rem) {
+  .ex-header__levers > dl {
+    left: 1rem;
+  }
 }
 
 .ex-header__levers dl > div {

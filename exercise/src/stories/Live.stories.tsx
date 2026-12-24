@@ -1690,9 +1690,9 @@ export const ServedCommandList: Story = {
       expect(offered(canvasElement)).toEqual([
         '/commit Commit what is staged',
         '/team/review from the project · Review a file for the team',
-        '/refill makes room: the model goes on from notes on the older messages',
         '/pin and a fact, for the model to keep',
         '/undo takes back your last message, and what the model did after it',
+        '/refill makes room: the model goes on from notes on the older messages',
       ]),
     );
     const list = canvasElement.querySelector('.ex-choices')!;

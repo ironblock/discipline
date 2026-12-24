@@ -498,6 +498,21 @@ test('/pin keeps a fact for the model, and the box says so until the person writ
   await expect.poll(says).toBe('');
 });
 
+test('a / and Enter alone change nothing, and a /refill that comes too early is told what to do first', async () => {
+  const sent: Command[] = [];
+  const dispatch = async (command: Command) => (sent.push(command), { ok: false as const, refused: 'nothing-to-meditate' as const });
+  await session(new Day().log, { composer: { phases: PHASES, tangents: true, slashCommands: async () => ({ commands: [], left_out: [] }), dispatch } });
+  await userEvent.keyboard('/');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(3);
+  await userEvent.keyboard('{Enter}');
+  await expect.element(field()).toHaveValue('/pin ');
+  expect(sent).toEqual([]);
+  await userEvent.clear(field());
+  await userEvent.keyboard('/refill{Enter}');
+  await expect.poll(says).toBe('The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.');
+  expect(sent).toEqual([{ kind: 'meditation' }]);
+});
+
 test('a message that the model never read is in the box again, and the box says why until it goes', async () => {
   const sent = await box('turn');
   await userEvent.keyboard('Use pnpm.{Enter}');
@@ -526,7 +541,7 @@ test('Undo under the last turn takes it back: the words are in the box, to be ch
   const day = turnOf(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 5, removed: 0 }]), 'Now rename it.').changes([{ path: 'a.ts', added: 1, removed: 1 }, { path: 'b.ts', added: 2, removed: 0 }]);
   const { sent } = await live(day, alsoUndoes(day, { back: ['a.ts', 'b.ts'], left: [{ path: '.env', why: 'ignored' }] }));
   // It stands beside the files of that turn, under it and under no other.
-  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 lines taken outUndo']);
+  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 line taken outUndo']);
   await settle(CONFIRM_AFTER_MS);
   await userEvent.click(undoButton());
   await expect.element(field()).toHaveValue('Now rename it.');
@@ -702,7 +717,7 @@ test('where no file can go back, the question is whether the conversation goes a
   const { sent, at, undone, press, question } = await asking(day);
   await press({ left: [{ path: '.env', why: 'ignored' }, { path: 'a.ts', why: 'changed-since' }], more: 0 });
   await expect.element(question).toHaveAccessibleName('take back only the conversation');
-  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back..env stays as it is, because git ignores it, so there is no copy of what it wasa.ts stays as it is, because it was changed after the turnTake back the conversationCancel');
+  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back..env stays as it is, because git ignores it, so there is no copy of what it was.a.ts stays as it is, because it was changed after the turn.Take back the conversationCancel');
   await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
   await press({ left: [{ path: 'a.ts' }], more: 3, allStay: 'The turn switched the project to another branch, other.' });
   expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back. The turn switched the project to another branch, other. These files stay as they are:a.tsand 3 moreTake back the conversationCancel');
@@ -716,6 +731,25 @@ test('where no file can go back, the question is whether the conversation goes a
   await expect.poll(() => document.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('a.ts, b.ts, c.ts and 4 more stay as the turn left them. The turn switched the project to another branch, other.');
   await userEvent.click(page.getByRole('button', { name: /^You took back/ }));
   await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toContain('Not as before the turn:a.tsb.tsc.tsd.ts3 more');
+});
+
+test('where the tool of a server ran, the question and the line of the turn say that what it did elsewhere stays', async () => {
+  const notes = { name: 'notes', tools: ['mcp__notes__add'], titles: ['Add a note'], tools_sha256: 'a'.repeat(64), tools_tokens: 240 };
+  const day = new Day({ version: 60, mcp_servers: [notes] }).asks('Note it.').step({ calls: [{ name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' }] }).step({ says: 'Noted.' }).ends();
+  const { at, undone, press, question } = await asking(day);
+  const stays = 'What the tools of notes did outside the project folder, such as making a ticket, stays as it is.';
+  for (const asks of [FEW, { left: [{ path: 'a.ts' }], more: 0 }] as const) {
+    await press(asks);
+    await expect.element(question).toHaveAccessibleDescription(new RegExp(`${stays}$`));
+    await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  }
+  // The drive asks nothing where the turn changed no file.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  day.undoes();
+  await at();
+  undone();
+  await expect.poll(() => [...document.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([stays]);
 });
 
 /** Does IN a window of WIDTH what the test is about, and gives it its size back. */
@@ -873,6 +907,22 @@ test('Undo goes from under a turn as the next one begins, and nothing that stand
   }
 });
 
+test('under a turn that ended short Undo stands in one row with the other buttons, or beside the files that the turn changed', async () => {
+  const day = turnOf(new Day(), 'Add a flag.').asks('Now rename it.').fails('server', 'That is not allowed here.').ends('failed');
+  const { sent, show } = await live(day, alsoUndoes(day));
+  const buttons = (row: string) => [...document.querySelectorAll(`${row} button`)].map((button) => button.textContent);
+  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([[], ['Ask again', 'Change it first', 'Undo']]);
+  expect(new Set([...document.querySelectorAll('.ex-next button')].map((button) => button.getBoundingClientRect().top)).size).toBe(1);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(field()).toHaveValue('Now rename it.');
+  expect(sent).toEqual([{ kind: 'undo', turn: 2 }]);
+  const edit = { name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y' }, gave: EDITED('a.ts') };
+  day.asks('Rename it.').step({ calls: [edit] }).fails('server', 'It is busy.').ends('failed');
+  await show();
+  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([['Changed 1 file+1 −11 line added, 1 line taken out', 'Undo'], ['Go on']]);
+});
+
 test('what the person had said while the turn ran comes back with it, and so does a picture', async () => {
   const files = [SCENE_REF];
   const day = new Day().asks('What is this?', { files }).adds('Be brief.', true).step({ says: 'A scene.' }).ends();
@@ -913,17 +963,17 @@ test('a file that a command changed opens to its lines, and one whose lines are 
   const files = async (sha256: string) => (sha256 === digest ? { kind: 'bytes' as const, bytes: lines } : { kind: 'not-found' as const });
   const row = () => document.querySelector('.ex-came__row')?.textContent;
   await session(day.log, { files });
-  expect(row()).toBe('Changed 1 file+2 −12 lines added, 1 lines taken outUndo');
+  expect(row()).toBe('Changed 1 file+2 −12 lines added, 1 line taken outUndo');
   // The log names them all a moment after the turn is over.
   day.changes([{ path: 'a.ts', added: 1, removed: 0 }], { lines_sha256: digest });
   await session(day.log, { files });
-  expect(row()).toBe('Changed 1 file+1 1 lines added, 0 lines taken outUndo');
+  expect(row()).toBe('Changed 1 file+1 1 line added, 0 lines taken outUndo');
   day.undoes().asks('Format it.').step({ calls: [edit] }).step({ says: 'Done.' }).ends();
   day.changes([{ path: 'a.ts', added: 1, removed: 0 }, { path: 'logo.png' }, { path: 'old.ts', change: 'gone', added: 0, removed: 4 }], { lines_sha256: digest });
   await session(day.log, { files });
   await userEvent.click(page.getByRole('button', { name: /^Changed 3 files/ }));
   const file = (name: string) => [...document.querySelectorAll<HTMLElement>('.ex-came li > .ex-line')].find((line) => line.textContent?.startsWith(name))!;
-  expect(['a.ts', 'logo.png', 'old.ts'].map((name) => file(name).textContent)).toEqual(['a.ts+1 1 lines added, 0 lines taken out', 'logo.png', 'old.tsdeleted −40 lines added, 4 lines taken out']);
+  expect(['a.ts', 'logo.png', 'old.ts'].map((name) => file(name).textContent)).toEqual(['a.ts+1 1 line added, 0 lines taken out', 'logo.png', 'old.tsdeleted −40 lines added, 4 lines taken out']);
   await userEvent.click(file('a.ts'));
   await expect.poll(() => [...document.querySelectorAll('.ex-diff > *')].map((row) => row.textContent)).toEqual(['… 7 unchanged lines', ' before', '+added: const json = true;', ' after']);
   await userEvent.click(file('a.ts'));
@@ -1169,6 +1219,28 @@ test.each([900, 480])('in a window %i pixels wide nothing runs over its edge, an
   for (const el of row) expect(el.classList.contains('ex-top__space') || el.getBoundingClientRect().height < 36, `${el.textContent}`).toBe(true);
 });
 
+test.each([360, 720, 820, 1280])('in a window %i pixels wide each list of the row on top opens inside it, on either page', async (width) => {
+  await page.viewport(width, 700);
+  const tickets = { name: 'tickets', tools: ['mcp__tickets__find'], titles: ['Find a ticket'], tools_sha256: 'a'.repeat(64), tools_tokens: 240 };
+  const made = { name: 'write', args: { path: `src/${'a-long-folder-name/'.repeat(4)}a.ts`, content: 'x\n' }, gave: MADE('a.ts') };
+  await session(new Day({ version: 60, mcp_servers: [tickets] }).asks('Make it.').step({ calls: [made] }).ends().log);
+  const stands = (list: Element) => {
+    const { left, right } = list.getBoundingClientRect();
+    return left >= 0 && right <= width ? 'inside' : `from ${left} to ${right}`;
+  };
+  await userEvent.click(page.getByRole('button', { name: '1 file changed' }));
+  expect(stands(document.querySelector('.ex-top__panel')!)).toBe('inside');
+  await userEvent.click(page.getByRole('button', { name: 'Details' }));
+  await expect.poll(focused).toBe('close details');
+  const lists = [...document.querySelectorAll('.ex-header__levers')].map((list) => [list.querySelector('summary')!, list.querySelector('dl')!] as const);
+  for (const [word, list] of lists) {
+    await userEvent.click(word);
+    expect(stands(list), word.textContent).toBe('inside');
+    await userEvent.click(word);
+  }
+  expect(lists.map(([word]) => word.textContent)).toEqual(['levers', 'servers']);
+});
+
 test('someone who reads further up is left there as new text comes in, and someone at the end stays at the end', async () => {
   const day = flag(5);
   await session(day.log);
@@ -1345,6 +1417,28 @@ test('when the connection drops, the page says so where it says what goes on, an
   expect(says()).toBe('');
   expect(places()).toEqual(before);
   await expect.element(field()).toHaveValue('A draft.');
+});
+
+test('that a long output is kept whole is said with the output, and not under a closed line', async () => {
+  const kept = { path: `files/${'c'.repeat(64)}`, sha256: 'c'.repeat(64), media_type: 'text/plain', bytes: 120_000 };
+  const long = { name: 'bash', args: { command: 'npm test' }, gave: { exit: 0, stdout: 'ok\n', stderr: '', shown: 'ok\n', files: [kept] } };
+  await session(new Day().asks('Test it.').step({ calls: [long] }).step({ says: 'Done.' }).ends().log);
+  const said = () => document.querySelector('.ex-did .ex-kept')?.textContent;
+  expect(said()).toBeUndefined();
+  await userEvent.click(page.getByRole('button', { name: /^Ran npm test/ }));
+  expect(said()).toMatch(/^The whole of it, .* is kept with the session\.$/);
+  // It begins where the words of the line do, as every mark under a call.
+  const left = (el: Element) => el.getBoundingClientRect().left;
+  expect(Math.abs(left(document.querySelector('.ex-did .ex-kept .ex-mark')!) - left(document.querySelector('.ex-did > .ex-line > span')!))).toBeLessThan(1);
+});
+
+test('what a person’s own command printed stands there without the notice that the model gets with a long output', async () => {
+  const day = new Day();
+  const shell = day.put({ kind: 'shell', command: 'seq 1 3000', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
+  const notice = 'Tool output was too large and has been truncated.\nThe full output has been saved to: ~/logs/files/abc\n\nTruncated part of the output:\n';
+  day.put({ kind: 'shell.ended', shell, outcome: 'exited', exit: 0, shown: `${notice}1\n2\n3\n` });
+  await session(day.log);
+  expect(document.querySelector('.ex-output')?.textContent).toBe('1\n2\n3');
 });
 
 test('a request that fails says so once, also where it fails in the middle of a call', async () => {

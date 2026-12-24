@@ -11,7 +11,7 @@ import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
-import { asSentence, noPicture, noSuchFile, picturesGiven } from './plain.ts';
+import { asSentence, NO_NOTES, noPicture, noSuchFile, picturesGiven } from './plain.ts';
 import type { Undoable } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen, UndoQuestion } from './PlainBox.tsx';
@@ -346,6 +346,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
+    if (plain && ack.refused === 'nothing-to-meditate') return setRefusal(NO_NOTES);
     const refused = refusalOf(ack.refused);
     setRefusal(refused.known ? refused.label : `not taken: ${refused.label}`);
   };
@@ -621,6 +622,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const undoing = asking ? (
     <UndoQuestion
       {...asking}
+      servers={undo?.servers ?? []}
       out={taking}
       onUndo={(files) => void takeBack(files)}
       onCancel={() => {
