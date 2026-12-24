@@ -105,9 +105,10 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     await list();
     if (document.activeElement === from) requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('select[name="model"]')?.focus());
   };
-  /** What was pressed goes with what it removes, so the keyboard goes on at the first that is there of PLACES. */
+  /** What was pressed goes with what it removes, so the keyboard goes on at the first that is there of PLACES, unless the person is elsewhere by then. */
   const goOnAt = (...places: readonly string[]) =>
     requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
       const there = places.map((place) => form.current?.querySelector<HTMLElement>(place));
       there.find((el) => el)?.focus();
     });

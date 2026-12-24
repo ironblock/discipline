@@ -517,6 +517,12 @@ p.ex-wrong {
   text-align: center;
 }
 
+.ex-changed-to code {
+  color: var(--ink);
+  font: 12.5px var(--face-mono);
+  overflow-wrap: anywhere;
+}
+
 /* And what a server wrote before it stopped, in full once it is asked for. */
 .ex-changed-to > .ex-under {
   margin: -0.9rem 0 1.4rem;

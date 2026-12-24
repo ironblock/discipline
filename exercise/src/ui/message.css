@@ -76,6 +76,11 @@
   text-align: center;
 }
 
+.ex-model-change__cost code {
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
 /* What a server wrote last stands as it was written. */
 .ex-model-change__cost > pre {
   margin: 0.35rem 0 0;

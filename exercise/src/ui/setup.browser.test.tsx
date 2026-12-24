@@ -142,9 +142,22 @@ test('a start that stops at an MCP server leaves the focus on its button, and th
   expect(wrote.scrollHeight).toBeLessThanOrEqual(wrote.clientHeight);
   await expect.poll(() => start.getBoundingClientRect().bottom <= window.innerHeight && start.getBoundingClientRect().top >= 0).toBe(true);
   expect(started).toEqual([]);
-  await userEvent.keyboard('{Enter}');
+  // The second of two presses comes while the first one's session starts.
+  await userEvent.keyboard('{Enter}{Enter}');
   await expect.poll(() => started.length).toBe(1);
-  expect(tries.length).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect([started.length, tries.length]).toEqual([1, 1]);
+});
+
+test('someone who goes to the field right after they removed an MCP server is left there', async () => {
+  const { field } = await withServers('', ['notes', 'web']);
+  const remove = document.querySelector<HTMLElement>('[aria-label="Remove notes"]')!;
+  remove.focus();
+  // Both within one frame, as on a slow machine.
+  await act(async () => remove.click());
+  field.focus();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(document.activeElement).toBe(field);
 });
 
 test('the keyboard goes on after a kept MCP server is removed: at the next one, and at the field after the last', async () => {
