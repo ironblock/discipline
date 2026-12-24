@@ -33,6 +33,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - When the page is loaded again, the pictures in the box are still there, as its words are. In the app that is each time that you come back from Settings or from the list of sessions. Before, the words stayed and the pictures were gone without a word. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
 - When you scroll up while the model writes, you stay there. Before, the page could take you back to its end: on a slow machine, and in the app after the PageUp key. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- When you open something at the end of the page, it stays where you pressed it. Before, the page went on to its new end, and what you had pressed moved away, sometimes out of view.
 - The page stays fast in a session with more than 300 edits. Before, it counted the lines of every edit again each time the model wrote something. ([#1219](https://github.com/ironblock/discipline/pull/1219))
 
 ## [0.4.0] - 2026-12-22
