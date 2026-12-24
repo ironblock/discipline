@@ -503,6 +503,11 @@ pre.ex-under {
   margin: 0.5rem 0;
 }
 
+/* Under a call it begins where the words of the line do, as its marks. */
+.ex-did > .ex-kept {
+  margin-left: calc(10px + 0.45rem);
+}
+
 .ex-kept > li {
   min-width: 0;
 }

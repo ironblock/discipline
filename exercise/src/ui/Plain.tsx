@@ -527,7 +527,8 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
       ) : wrong !== '' ? (
         <pre className="ex-under ex-output">{wrong}</pre>
       ) : null}
-      {node.files ? <Files files={node.files} /> : null}
+      {/* A picture is what the call gave. That a long text is kept whole is asked for with the text. */}
+      {node.files ? <Files files={open ? node.files : node.files.filter(isPicture)} /> : null}
       {node.keptInPart ? (
         <p className="ex-mark">
           It printed {size(node.keptInPart.printed)}. The session keeps the beginning of that, {size(node.keptInPart.kept)}.
@@ -653,13 +654,16 @@ function YouRan({ node, over, onStop }: { readonly node: Folded<ShellNode>; read
   );
 }
 
+const isPicture = (file: FileRef): boolean => file.media_type.startsWith('image/');
+
 /** The files that came with a message or out of a call: the pictures drawn, and a word for any other. */
 function Files({ files }: { readonly files: readonly FileRef[] }) {
+  if (files.length === 0) return null;
   return (
     <ul className="ex-kept">
       {files.map((file) => (
         <li key={`${file.sha256}/${file.path}`}>
-          {file.media_type.startsWith('image/') ? (
+          {isPicture(file) ? (
             <Picture file={file} />
           ) : (
             <p className="ex-mark" title={file.path}>

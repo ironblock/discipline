@@ -1419,6 +1419,19 @@ test('when the connection drops, the page says so where it says what goes on, an
   await expect.element(field()).toHaveValue('A draft.');
 });
 
+test('that a long output is kept whole is said with the output, and not under a closed line', async () => {
+  const kept = { path: `files/${'c'.repeat(64)}`, sha256: 'c'.repeat(64), media_type: 'text/plain', bytes: 120_000 };
+  const long = { name: 'bash', args: { command: 'npm test' }, gave: { exit: 0, stdout: 'ok\n', stderr: '', shown: 'ok\n', files: [kept] } };
+  await session(new Day().asks('Test it.').step({ calls: [long] }).step({ says: 'Done.' }).ends().log);
+  const said = () => document.querySelector('.ex-did .ex-kept')?.textContent;
+  expect(said()).toBeUndefined();
+  await userEvent.click(page.getByRole('button', { name: /^Ran npm test/ }));
+  expect(said()).toMatch(/^The whole of it, .* is kept with the session\.$/);
+  // It begins where the words of the line do, as every mark under a call.
+  const left = (el: Element) => el.getBoundingClientRect().left;
+  expect(Math.abs(left(document.querySelector('.ex-did .ex-kept .ex-mark')!) - left(document.querySelector('.ex-did > .ex-line > span')!))).toBeLessThan(1);
+});
+
 test('what a person’s own command printed stands there without the notice that the model gets with a long output', async () => {
   const day = new Day();
   const shell = day.put({ kind: 'shell', command: 'seq 1 3000', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
