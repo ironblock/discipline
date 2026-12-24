@@ -184,7 +184,7 @@ const NO_BLOCK: &str = "The text is not the block that the page of an MCP server
 fn servers_in(read: &Value) -> Option<&serde_json::Map<String, Value>> {
     // A server may have the name `mcp`, in a block that is given without
     // `mcpServers`.
-    let a_server = |one: &Value| one.get("command").is_some() || address_of(one);
+    let a_server = |one: &Value| one.get("command").is_some() || address_of(one).is_some();
     let inner = read.get("mcp").filter(|inner| !a_server(inner));
     let under = [Some(read), inner].into_iter().flatten();
     let mut blocks = under
@@ -197,10 +197,10 @@ fn servers_in(read: &Value) -> Option<&serde_json::Map<String, Value>> {
     servers.filter(|servers| servers.values().all(Value::is_object))
 }
 
-/// Whether a server of a block is reached over the network, by an address.
-fn address_of(server: &Value) -> bool {
+/// The address that a server of a block is reached by over the network.
+fn address_of(server: &Value) -> Option<&Value> {
     let named = ["url", "httpUrl", "serverUrl"];
-    named.iter().any(|name| server.get(name).is_some())
+    named.iter().find_map(|name| server.get(name))
 }
 
 /// Where `text` stops being JSON, and what to do about it. `why` was said of
@@ -288,14 +288,12 @@ fn one(name: &str, server: &Value) -> Result<Named, String> {
         .first()
         .is_none_or(|program| program.trim().is_empty())
     {
-        let why = if address_of(server) || !here {
-            "It is reached over the network, and a session starts only programs that run here. \
-             Put this in its place, with its address: \
-             {\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"THE ADDRESS\"]}"
+        let address = address_of(server);
+        return Err(if address.is_some() || !here {
+            over_the_network(name, address.and_then(Value::as_str))
         } else {
-            "It names no `command`, which is the program to start."
-        };
-        return Err(why.to_owned());
+            "It names no `command`, which is the program to start.".to_owned()
+        });
     }
     let program = command.remove(0);
     command.extend(texts("args")?);
@@ -322,6 +320,31 @@ fn one(name: &str, server: &Value) -> Result<Named, String> {
         left_out: false,
         unusable: None,
     })
+}
+
+/// What the server `name` is told, which is reached over the network at
+/// `address`: a block that can be pasted in the place of its own. An address
+/// that is none, or that holds a key, is left to the person.
+fn over_the_network(name: &str, address: Option<&str>) -> String {
+    let shown = address.filter(|address| {
+        let mut keys = Vec::new();
+        keys_in("url", address, &mut keys);
+        address.starts_with("http") && address.contains("://") && keys.is_empty()
+    });
+    let with_it = if shown.is_some() {
+        ""
+    } else {
+        ", with its address"
+    };
+    let (name, shown) = (
+        Value::from(name),
+        Value::from(shown.unwrap_or("THE ADDRESS")),
+    );
+    format!(
+        "It is reached over the network, and a session starts only programs that run here. Put \
+         this in its place{with_it}: {{{name}: {{\"command\": \"npx\", \"args\": [\"-y\", \
+         \"mcp-remote\", {shown}]}}}}"
+    )
 }
 
 /// The `servers` of a block, of which a session starts all but those that
@@ -579,14 +602,14 @@ impl Named {
         }
     }
 
-    /// Where its block still has a placeholder, such as `${TOKEN}` or
-    /// `${input:token}`, or a text that is `<TOKEN>` and nothing else:
-    /// `env.NAME`, `args`, `command` or `cwd`. Nothing fills one in here, so the
-    /// server is started with it as it stands.
+    /// Where its block still has a placeholder: `env.NAME`, `args`, `command` or
+    /// `cwd`. One is `${TOKEN}` or `${input:token}`, `{env:TOKEN}` as `OpenCode`
+    /// writes it, or a text that is `<TOKEN>` and nothing else. Nothing fills one
+    /// in here, so the server is started with it as it stands.
     #[must_use]
     pub fn unfilled(&self) -> Vec<String> {
         let holds = |text: &String| {
-            let mut after = text.split("${").skip(1);
+            let mut after = text.split("${").skip(1).chain(text.split("{env:").skip(1));
             let inside = text.trim().strip_prefix('<');
             let inside = inside.and_then(|inside| inside.strip_suffix('>'));
             after.any(|after| after.find('}').is_some_and(|end| end > 0))
@@ -615,7 +638,8 @@ impl Named {
     ///
     /// # Errors
     ///
-    /// When its program is not on the `PATH`, or its block gives none.
+    /// When its program is not on the `PATH`, when the folder is not there, or
+    /// when its block gives none.
     fn command(
         &self,
         mut guard: Command,
@@ -636,20 +660,32 @@ impl Named {
                     .zip(real(project))
                     .is_some_and(|(folder, project)| folder.starts_with(project))
             };
-            std::env::split_paths(&path)
-                .filter(|folder| folder.is_absolute() && !inside(folder))
-                .map(|folder| folder.join(&self.program))
-                .find(|program| program.is_file())
-                .ok_or_else(|| {
-                    // A key may stand behind the first space, where somebody
-                    // gave the whole command in one text.
-                    let mut words = self.program.split_whitespace();
-                    let first = words.next().unwrap_or_default();
-                    let more = if words.next().is_some() { " …" } else { "" };
-                    format!("The program `{first}{more}` was not found on the PATH.")
-                })?
+            let there = |program: &str| {
+                std::env::split_paths(&path)
+                    .filter(|folder| folder.is_absolute() && !inside(folder))
+                    .map(|folder| folder.join(program))
+                    .find(|program| program.is_file())
+            };
+            there(&self.program).ok_or_else(|| {
+                // Somebody may have given the whole command in one text, and a
+                // key may stand behind the first space.
+                let mut words = self.program.split_whitespace();
+                let first = words.next().unwrap_or_default();
+                match words.next() {
+                    None => format!("The program `{first}` was not found on the PATH."),
+                    Some(_) if there(first).is_some() => format!(
+                        "Its `command` is more than a program. Leave `{first}` there, and put \
+                         what follows into its `args`."
+                    ),
+                    Some(_) => format!("The program `{first} …` was not found on the PATH."),
+                }
+            })?
         };
         let folder = self.folder.as_ref().map(|folder| project.join(folder));
+        if let Some(folder) = folder.as_ref().filter(|folder| !folder.is_dir()) {
+            let folder = folder.display();
+            return Err(format!("Its `cwd` is a folder that is not there: {folder}"));
+        }
         guard
             .arg(program)
             .args(&self.arguments)
@@ -662,11 +698,20 @@ impl Named {
     }
 
     /// The keys that the server is given: in its environment, and in its
-    /// arguments, where the option before one names it.
+    /// arguments, where the option before one names it. A password that is a
+    /// word, and stands in plain sight beside it, is none: it would hide the name
+    /// of a user or of a database everywhere.
     fn keys(&self) -> Keys {
-        let mut keys = Vec::new();
-        for (name, value) in &self.environment {
+        let (mut keys, mut plain) = (Vec::new(), vec![self.name.as_str(), &self.program]);
+        let mut judged = |name: &str, value| {
+            let before = keys.len();
             keys_in(name, value, &mut keys);
+            if keys.len() == before {
+                plain.push(value);
+            }
+        };
+        for (name, value) in &self.environment {
+            judged(name, value);
         }
         let option = |argument: &str| argument.starts_with('-');
         let mut before = "";
@@ -676,10 +721,16 @@ impl Named {
             let own = argument.split_once('=').filter(|_| option(argument));
             let unnamed = (if named { before } else { "" }, argument.as_str());
             let (name, value) = own.unwrap_or(unnamed);
-            keys_in(name, value, &mut keys);
+            judged(name, value);
             before = argument;
         }
-        Keys(repeated(keys.iter().map(String::as_str)))
+        let words = plain
+            .iter()
+            .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()));
+        let words: BTreeSet<&str> = words.collect();
+        let in_sight = |key: &str| key.chars().all(char::is_alphabetic) && words.contains(key);
+        let keys = keys.iter().map(String::as_str).filter(|key| !in_sight(key));
+        Keys(repeated(keys))
     }
 }
 
@@ -1566,6 +1617,23 @@ mod tests {
         assert_eq!((named_so[0].name.as_str(), named_so.len()), ("mcp", 1));
     }
 
+    /// The desktop app reads a block too, for the names that it shows and to add
+    /// one to another (`servers_in` in `exercise/src-tauri/src/setup.rs`). A test
+    /// there reads the same examples.
+    #[test]
+    fn each_example_names_the_servers_that_are_on() {
+        let examples = include_str!("../../tests/fixtures/mcp-blocks.json");
+        let examples: Vec<Value> = serde_json::from_str(examples).expect("the examples");
+        for example in examples {
+            let text = example["text"].as_str().expect("a text");
+            let names = named(text).ok().map(|servers| {
+                let names = servers.into_iter().map(|server| server.name);
+                names.collect::<Vec<_>>()
+            });
+            assert_eq!(json!(names), example["servers"], "{text}");
+        }
+    }
+
     /// A text that is not quite JSON says what to do about it, in words that a
     /// person who pasted it can use, and where, for the page to mark the place.
     #[test]
@@ -1695,10 +1763,16 @@ mod tests {
     fn a_server_that_cannot_be_started_says_why_and_leaves_the_others() {
         let key = "a-key-of-theirs";
         let remote = "It is reached over the network, and a session starts only programs that run \
-                      here. Put this in its place, with its address: {\"command\": \"npx\", \
-                      \"args\": [\"-y\", \"mcp-remote\", \"THE ADDRESS\"]}";
+                      here. Put this in its place, with its address: {\"broken\": {\"command\": \
+                      \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"THE ADDRESS\"]}}";
+        let whole = "It is reached over the network, and a session starts only programs that run \
+                     here. Put this in its place: {\"broken\": {\"command\": \"npx\", \"args\": \
+                     [\"-y\", \"mcp-remote\", \"https://notes.test/mcp\"]}}";
+        let hidden = format!("https://notes.test/mcp?apiKey={key}");
         let no_command = "It names no `command`, which is the program to start.";
         for (server, says) in [
+            (json!({"url": "https://notes.test/mcp"}), whole),
+            (json!({"type": "remote", "url": hidden}), remote),
             (json!({"url": key}), remote),
             (json!({"type": "http", "httpUrl": key}), remote),
             (
@@ -1750,6 +1824,7 @@ mod tests {
             "docker": {"command": "docker", "args": ["run", "-e", "TOKEN", "--x=${input:x}", "${Y}"],
                 "env": {"TOKEN": "${input:token}", "LEVEL": "info", "HOME_OF": "~/${USER}/x"}},
             "github": {"command": "gh", "args": ["--key", " <A KEY> "], "env": {"PAT": "<YOUR_TOKEN>"}},
+            "opencode": {"command": ["notes", "--key={env:KEY}"], "environment": {"LEVEL": "{env:}"}},
             "local": {"command": "${ROOT}/notes", "cwd": "${workspaceFolder}"},
             "notes": {"command": "notes", "args": ["$HOME", "${}", "{TOKEN}", "$ {X}", "<>",
                 "<b>bold</b>", "a <TOKEN>", "YOUR_TOKEN"]},
@@ -1759,7 +1834,8 @@ mod tests {
         assert_eq!(places[1], ["env.PAT", "args"]);
         assert_eq!(places[2], ["command", "cwd"]);
         assert!(places[3].is_empty(), "{places:?}");
-        let folder = Path::new("/");
+        assert_eq!(places[4], ["args"]);
+        let folder = Path::new("/no-project");
         for (program, says) in [
             (
                 "no-such-program",
@@ -1769,11 +1845,22 @@ mod tests {
                 "no-such-program --key a-key",
                 "The program `no-such-program …` was not found on the PATH.",
             ),
+            (
+                "sh -c a-key",
+                "Its `command` is more than a program. Leave `sh` there, and put what follows \
+                 into its `args`.",
+            ),
         ] {
             let servers = block(&json!({"notes": {"command": program}}));
             let started = servers[0].command(Command::new("env"), (folder, folder));
             assert_eq!(started.expect_err("it is not there"), says);
         }
+        let nowhere = json!({"notes": {"command": "sh", "cwd": "no/such/folder"}});
+        let started = block(&nowhere)[0].command(Command::new("env"), (folder, folder));
+        assert_eq!(
+            started.expect_err("it is not there"),
+            "Its `cwd` is a folder that is not there: /no-project/no/such/folder"
+        );
     }
 
     /// The names expected here are the ones that Qwen Code's own functions give
@@ -2011,6 +2098,37 @@ mod tests {
         let others = "on: 4096 verbose lines of https://a.test/mcp in /srv/notes, by A. Somebody \
                       and somebody, --api-key, 2022-06-28, db.test, postgres";
         assert_eq!(keys.hidden(others), others);
+    }
+
+    /// A password that is a word, and is the name of the user or of something else
+    /// in the block too, stays, since it would hide that name everywhere. Any
+    /// other is hidden, and so is one that is no word, wherever it stands again.
+    #[test]
+    fn a_password_that_is_a_word_in_plain_sight_is_not_hidden() {
+        let hidden = |server: Value, said: &str| {
+            let servers = block(&json!({"notes": server}));
+            servers[0].keys().hidden(said)
+        };
+        let says = "The database postgres belongs to the role postgres.";
+        for server in [
+            json!({"command": "x", "env": {"PGPASSWORD": "postgres", "PGUSER": "postgres"}}),
+            json!({"command": "npx", "args": ["-y", "@a/server-postgres", "--password=postgres"]}),
+            json!({"command": "postgres-mcp", "env": {"PGPASSWORD": "postgres"}}),
+        ] {
+            assert_eq!(hidden(server, says), says);
+        }
+        for (server, key) in [
+            (
+                json!({"command": "x", "env": {"PGPASSWORD": "postgres"}}),
+                "postgres",
+            ),
+            (
+                json!({"command": "x", "args": ["a-key-of-1234"], "env": {"API_KEY": "a-key-of-1234"}}),
+                "a-key-of-1234",
+            ),
+        ] {
+            assert_eq!(hidden(server, key), "[hidden]");
+        }
     }
 
     /// A password may stand in an address as it is, with what divides one there.

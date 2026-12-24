@@ -3735,7 +3735,7 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
             "missing": {"command": "no-such-mcp-server"},
             "notes": mcp_stand_in(&[], &json!({})),
             "off": {"command": "no-such-mcp-server", "disabled": true},
-            "remote": {"type": "http", "url": "https://a.test/a-key-of-theirs"},
+            "remote": {"type": "http", "url": "https://a.test/mcp?key=a-key-of-theirs"},
         }),
     );
     let (log, record) = kept_in(&desk, "1");

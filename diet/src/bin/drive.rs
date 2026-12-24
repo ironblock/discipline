@@ -4762,7 +4762,7 @@ fn mcp_tools_usage() -> String {
          tokens the tools add to every request. A server that did not start has `failed`\n\
          in their place, which says why, and `said`, the last lines that it wrote to its\n\
          standard error. `unfilled` lists where the block of a server still has a\n\
-         placeholder, ${TOKEN} or <TOKEN>: `env.NAME`, `args`, `command` or `cwd`.\n\
+         placeholder, such as ${TOKEN}: `env.NAME`, `args`, `command` or `cwd`.\n\
          `late` names those that had not answered when their time was over.\n\
          A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
          context window of the model in tokens, the line has `room`: about how many tokens\n\
