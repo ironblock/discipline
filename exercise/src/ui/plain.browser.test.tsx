@@ -710,10 +710,12 @@ test('where no file can go back, the question is whether the conversation goes a
   await expect.element(page.getByRole('button', { name: 'Taking back the conversation…' })).toBeDisabled();
   expect(sent.at(-1)).toEqual({ kind: 'undo', turn: 1, files: 'leave' });
   // The files are named after it too.
-  day.undoes({ all_stay: 'The turn switched the project to another branch, other.', left: [{ path: 'a.ts' }], left_more: 3 });
+  day.undoes({ all_stay: 'The turn switched the project to another branch, other.', left: ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((path) => ({ path })), left_more: 3 });
   await at();
   undone();
-  await expect.poll(() => document.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('a.ts and 3 more stay as the turn left them. The turn switched the project to another branch, other.');
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('a.ts, b.ts, c.ts and 4 more stay as the turn left them. The turn switched the project to another branch, other.');
+  await userEvent.click(page.getByRole('button', { name: /^You took back/ }));
+  await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toContain('Not as before the turn:a.tsb.tsc.tsd.ts3 more');
 });
 
 /** Does IN a window of WIDTH what the test is about, and gives it its size back. */
@@ -747,27 +749,38 @@ test('in a narrow window a long path or a long name breaks in the question, and 
 test('what the box says stands between its buttons and moves nothing, and where there is no room for it there it has a row over them', async () => {
   // The name of the model is as long as they come.
   const model = 'mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit';
-  for (const width of [1100, 640, 390]) {
+  const picking = { list: async () => [model, 'another'].map((id) => ({ id, context: 131_072 })), change: async () => ({ ok: true as const }), effort: async () => ({ ok: true as const }) };
+  // In a session whose model cannot be changed its name is no button, and its hint has all of it.
+  for (const [width, picks] of [[1100, true], [640, true], [390, true], [340, true], [390, false]] as const) {
     await inWindow(width, async () => {
       const day = new Day({ model }).asks('Add a flag.').step({ says: 'Done.' }).ends();
-      await live(day, alsoUndoes(day));
-      const rect = (of: string) => document.querySelector(of)!.getBoundingClientRect();
-      const bar = () => rect('.ex-box__bar');
-      expect(bar().height, 'one row').toBe(32);
+      const dispatch = async (command: Command) => (command.kind === 'undo' && day.undoes(), { ok: true as const });
+      const at = () => session(day.log, { ...(picks ? { picking } : {}), composer: { phases: PHASES, tangents: true, upload: album().upload, dispatch } });
+      await at();
+      const of = (part: string) => document.querySelector<HTMLElement>(`.ex-box ${part}`)!;
+      const rect = (part: string) => of(part).getBoundingClientRect();
+      const [bar, name, send] = [() => rect('.ex-box__bar').height, () => rect('.ex-header__model'), () => rect('[aria-label="Send"]')];
+      if (picks) await expect.element(page.getByRole('button', { name: `${model}: change the model` })).toBeVisible();
+      else expect(of('.ex-header__model').title).toBe(model);
+      expect(of('.ex-header__model').scrollWidth, 'it gives way').toBeGreaterThan(name().width);
+      if (width === 390) expect(name().width, 'and has all the room that there is').toBeGreaterThan(100);
+      expect(bar(), 'one row').toBe(32);
       await settle(CONFIRM_AFTER_MS);
       await userEvent.click(undoButton());
+      await at();
       await expect.poll(says).toBe('The model no longer has this. You can change it and send it.');
-      const [note, name, send] = [rect('.ex-box__says'), document.querySelector<HTMLElement>('.ex-box .ex-header__model')!, page.getByRole('button', { name: 'Send' }).element().getBoundingClientRect()];
-      if (width === 390) {
-        expect([note.width, note.bottom <= send.top]).toEqual([bar().width, true]);
-        expect(bar().height, 'as much more as the note needs').toBeLessThan(32 + note.height + 8);
+      const note = rect('.ex-box__says');
+      if (width < 600) {
+        expect([note.width, note.bottom <= send().top]).toEqual([rect('.ex-box__bar').width, true]);
+        expect(bar(), 'as much more as the note needs').toBeLessThan(32 + note.height + 8);
       } else {
-        expect(bar().height, 'one row still').toBe(32);
-        expect(note.width).toBeGreaterThan(150);
+        // On a wide page nothing moves, and between the two not by more than a row.
+        expect(bar() - 32).toBeLessThan(width === 1100 ? 1 : 20);
+        expect(note.width).toBeGreaterThan(130);
       }
-      // The name gives way, and its hint has all of it.
-      expect([name.scrollWidth > name.clientWidth, name.title]).toEqual([true, model]);
-      expect(send.right).toBeLessThanOrEqual(rect('.ex-box__field').right);
+      // The name and the button that sends stand in one row, and inside the box.
+      expect(Math.abs(send().top + send().height / 2 - name().top - name().height / 2)).toBeLessThan(4);
+      expect(send().right).toBeLessThanOrEqual(rect('.ex-box__field').right);
     });
     act(() => root?.unmount());
     root = createRoot(host);

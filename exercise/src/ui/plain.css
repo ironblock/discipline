@@ -827,9 +827,16 @@ p.ex-wrong {
     order: -1;
   }
 
+  .ex-box__bar > .ex-box__says:empty {
+    flex: none;
+  }
+
+  /* It takes what room there is, so that a long one sends no button to a row of its own. */
   .ex-box__bar > .ex-header__model {
+    flex: 1 1 0;
     max-width: 8rem;
     margin-left: auto;
+    text-align: right;
   }
 }
 

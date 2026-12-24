@@ -1856,7 +1856,13 @@ mod tests {
         let group = ended.id();
         let left = tree.join(format!("diet-output-{group}-0"));
         fs::write(&left, "").expect("a file");
-        let places: [(&str, &dyn Fn()); 9] = [
+        let places: [(&str, &dyn Fn()); 10] = [
+            // The next one waits for its pipes already, whether this waits or not.
+            ("a command's start", &|| {
+                let mut leads = process::Command::new("true");
+                let leads = seatbelt::spawn_leading_a_group(&mut leads);
+                leads.expect("it starts").wait().expect("it ends");
+            }),
             ("a command", &|| {
                 let ran = open.run(&policy, tree, &argv(&["true"]));
                 assert_eq!(ran.expect("it ran").exit, Some(0));

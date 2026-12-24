@@ -31,9 +31,9 @@
 //! the file system keeps, and while no command of the person's own did. One
 //! that somebody changed between two calls stays too, whatever a later call wrote
 //! into it: each call that can change a file notes those as it begins
-//! ([`Copies::note`]). And where the turn left the project on another branch that
-//! was there before it, every file stays, since what differs there is the branch's
-//! ([`NoState::Elsewhere`]).
+//! ([`Copies::note`]). And where the turn left the project on another branch, and
+//! did not make that itself, every file stays, since what differs there is the
+//! branch's ([`NoState::Elsewhere`]).
 //!
 //! **What nobody can tell** is who wrote a file while a command ran. A person
 //! may have saved it then. So the turn says which files these are
@@ -135,8 +135,8 @@ pub enum NoState {
     /// The turn's calls did not wait for it any longer, and so changed files
     /// while it was taken.
     Late,
-    /// The turn left the project at another commit, and on another branch that was
-    /// there before it, which this names, or on none.
+    /// The turn left the project at another commit, and on another branch, which this
+    /// names, or on none. A branch that it made itself is none of these.
     Elsewhere(Option<String>),
     /// Anything else, in the words of what failed.
     Failed(String),
@@ -598,7 +598,7 @@ impl Copies {
             if last.is_none_or(|last| last.bytes() != is.stat.bytes()) {
                 self.also.insert(path.to_owned());
             }
-            if was.is_none() && !self.came.contains_key(path) {
+            if was.is_none() {
                 let came = first((path, &is), (began, &self.came), wrote);
                 self.came.insert(path.to_owned(), came);
             }
@@ -642,7 +642,7 @@ impl Copies {
             .ok_or_else(|| NoState::Failed("the turn's beginning was not seen".to_owned()))??;
         let ended = self.take()?;
         let theirs = theirs();
-        let elsewhere = elsewhere(&began.head, &ended.head);
+        let elsewhere = elsewhere(&self.project, &began, &ended.head);
         let mut changes = self.differences(&began, &ended)?;
         let before: BTreeMap<(u64, u64), (&String, Stat)> = began
             .files
@@ -1681,13 +1681,18 @@ fn first(
 }
 
 /// Why every file stays, where the turn left the project at another commit and on
-/// another branch, or on none. A branch that was not there as the turn began is the
-/// turn's own, and so is a commit that it made anew on the same one.
-fn elsewhere(began: &Head, ended: &Head) -> Option<NoState> {
-    let moved = began.commit.is_some() && began.commit != ended.commit;
+/// another branch, or on none. On the branch that it began on, each commit is the
+/// turn's own, also one that it made anew. So is a branch that was not there then, if
+/// nothing older tells it from where the turn began. A colleague's that is checked out
+/// for the first time was not there either, and it holds their work.
+fn elsewhere(project: &Path, began: &State, ended: &Head) -> Option<NoState> {
+    let was = &began.head;
     let there = ended.branch.as_ref();
-    let own = |there| began.branch.as_ref() == Some(there) || !began.branches.contains(there);
-    if !moved || there.is_some_and(own) {
+    let own = |there: &String| {
+        was.branch.as_ref() == Some(there)
+            || (!was.branches.contains(there) && !older_between(project, began, ended))
+    };
+    if was.commit == ended.commit || there.is_some_and(own) {
         return None;
     }
     let name = |branch: &str| {
@@ -1695,6 +1700,25 @@ fn elsewhere(began: &Head, ended: &Head) -> Option<NoState> {
         name.to_owned()
     };
     Some(NoState::Elsewhere(there.map(|there| name(there))))
+}
+
+/// Whether a commit from before the turn is on one of the two and not on the other:
+/// where it began, and where it `ended`. So it is taken to be where git cannot say.
+fn older_between(project: &Path, began: &State, ended: &Head) -> bool {
+    let (Some(was), Some(is)) = (&began.head.commit, &ended.commit) else {
+        return false;
+    };
+    let since = began.at.duration_since(SystemTime::UNIX_EPOCH);
+    // git counts in seconds, and a turn can commit within the one that it began in.
+    let before = since.map_or(0, |since| since.as_secs()).saturating_sub(1);
+    let asked = [
+        "rev-list",
+        "-1",
+        &format!("--min-age={before}"),
+        &format!("{was}...{is}"),
+    ];
+    let said = git_reading(project, &asked);
+    !said.is_some_and(|said| said.status.success() && said.stdout.is_empty())
 }
 
 /// Why `change`'s file stays at an undo, as far as that is known when the turn
@@ -1988,9 +2012,17 @@ mod tests {
 
         /// git as the person runs it.
         fn git(&self, arguments: &[&str]) {
+            self.git_at(SystemTime::now(), arguments);
+        }
+
+        /// The same, where its clock says `now`.
+        fn git_at(&self, now: SystemTime, arguments: &[&str]) {
+            let now = now.duration_since(SystemTime::UNIX_EPOCH);
+            let now = format!("{} +0000", now.expect("a time").as_secs());
             let done = Command::new("git")
                 .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
                 .args(arguments)
+                .env("GIT_COMMITTER_DATE", now)
                 .current_dir(self.project())
                 .output()
                 .expect("git runs");
@@ -2456,21 +2488,21 @@ mod tests {
         let place = Place::plain("grew");
         place.write("0", "0123456789");
         let mut copies = place.copies();
-        copies.most = (99, 99, 30, 3 * BLOCK);
+        copies.most = (99, 99, 29, 3 * BLOCK);
         let first = turn(&mut copies, || place.write("1", "0123456789"));
-        let second = turn(&mut copies, || place.write("2", "0123456789"));
+        let second = turn(&mut copies, || place.write("1", "9876543210"));
         copies.begin().expect("nothing is new");
-        place.write("3", "0123456789");
-        let too_large = NoState::TooLarge(4);
+        place.write("2", "0123456789");
+        let too_large = NoState::TooLarge(3);
         let ended = copies.end((&[], &Wrote::new()), Vec::new);
         assert_eq!(ended, Err(too_large.clone()));
-        place.remove("3");
+        place.remove("2");
         assert_eq!(copies.begin(), Err(too_large));
         assert!(!place.0.join("store-2").exists());
-        for (turn, left) in [(second, 2), (first, 1)] {
-            assert_eq!(undo(&place, &mut copies, &turn).back.len(), 1);
-            assert_eq!(place.all("project").len(), left);
-        }
+        assert_eq!(undo(&place, &mut copies, &second).back, named(&["1"]));
+        assert_eq!(place.all("project")["1"].1, b"0123456789");
+        assert_eq!(undo(&place, &mut copies, &first).back, named(&["1"]));
+        assert_eq!(place.all("project").len(), 1);
     }
 
     /// A file that git does not list, and one outside the project, are named where a
@@ -2788,6 +2820,61 @@ mod tests {
         assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
     }
 
+    /// A branch that was not there as the turn began can hold the work of others all the
+    /// same: a colleague's that was fetched and is checked out for the first time, or one
+    /// from an older commit. Every file stays there, also where the turn commits on it. A
+    /// new branch on top of the commit that the turn began at is the turn's own.
+    #[test]
+    fn a_new_branch_with_the_work_of_others_leaves_the_files_there() {
+        let place = Place::repository("theirs");
+        let older = |text: &str| {
+            place.write("a", text);
+            place.git(&["add", "-A"]);
+            place.git_at(long_ago().0, &["commit", "-q", "-m", text]);
+        };
+        older("one\n");
+        place.git(&["tag", "old"]);
+        older("a colleague's\n");
+        place.git(&["update-ref", "refs/remotes/origin/theirs", "HEAD"]);
+        place.git(&["reset", "-q", "--hard", "old"]);
+        older("two\n");
+        place.git(&["tag", "now"]);
+        let mut copies = place.copies();
+        for (from, commits, own) in [
+            ("origin/theirs", false, false),
+            ("origin/theirs", true, false),
+            ("old", false, false),
+            ("old", true, false),
+            ("now", true, true),
+        ] {
+            let done = turn(&mut copies, || {
+                place.git(&["checkout", "-q", "-b", "new", from]);
+                if commits {
+                    place.write("a", "the turn's\n");
+                    place.commit();
+                }
+            });
+            let ahead = copies.ahead(&done);
+            if own {
+                assert_eq!(ahead.expect("it goes back").by_command, named(&["a"]));
+            } else {
+                let why = NoState::Elsewhere(Some("new".to_owned()));
+                assert_eq!(ahead, Err(why), "{from} {commits}");
+            }
+            place.git(&["checkout", "-q", "-"]);
+            place.git(&["branch", "-q", "-D", "new"]);
+        }
+        // One that was there is not the turn's, though it began at the same commit.
+        place.git(&["branch", "there"]);
+        let done = turn(&mut copies, || {
+            place.git(&["checkout", "-q", "there"]);
+            place.write("a", "the turn's\n");
+            place.commit();
+        });
+        let why = NoState::Elsewhere(Some("there".to_owned()));
+        assert_eq!(copies.ahead(&done), Err(why));
+    }
+
     /// Before an undo it can be asked what it would do, and nothing is done by that.
     /// Of the files that a command may not have changed alone, a person can want that
     /// they stay. The others go back then.
@@ -2940,8 +3027,23 @@ mod tests {
         assert!(!all.contains_key("new"));
     }
 
+    /// A file comes back where the turn left a folder that has nothing in it.
+    #[test]
+    fn a_file_comes_back_where_an_empty_folder_stands() {
+        let place = Place::plain("empty");
+        place.write("a", "one\n");
+        let mut copies = place.copies();
+        let done = turn(&mut copies, || {
+            place.remove("a");
+            fs::create_dir_all(place.project().join("a/deep")).expect("a folder");
+        });
+        assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+        assert_eq!(place.all("project")["a"].1, b"one\n");
+    }
+
     /// One that cannot take its place stays as it is, and is named, and so does one that
-    /// cannot be deleted. The others go back.
+    /// cannot be deleted. The others go back. Where none does, that is said of all, and
+    /// there is no folder of copies.
     #[test]
     fn a_file_in_a_folder_that_takes_none_stays() {
         let place = Place::plain("shut");
@@ -2963,6 +3065,15 @@ mod tests {
             let stays = |path: &str| (path.to_owned(), Stays::Unwritable);
             assert_eq!(back.left, ["shut/b", "shut/new"].map(stays));
             assert_eq!(place.all("project")["shut/b"].1, b"two\n");
+            place.permit("shut", 0o755);
+            let done = turn(&mut copies, || place.write("shut/b", "three\n"));
+            place.permit("shut", 0o555);
+            let into = place.0.join("none");
+            let Err(NoState::Failed(why)) = copies.undo(&done, false, &into) else {
+                panic!("it went back");
+            };
+            assert!(why.starts_with("shut/b: "), "{why}");
+            assert!(!into.exists());
         }
         place.permit("shut", 0o755);
     }
