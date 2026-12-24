@@ -7181,14 +7181,32 @@ impl<S: Streaming + 'static> Session<S> {
         }
     }
 
-    /// What the session's commands run under, where it runs any. The writer of
-    /// its log ends them with it ([`crate::isolation::Confinement::end_session`]):
-    /// that runs under the session's lock, where [`Self::end_commands`] would
-    /// wait for ever.
+    /// What ends the session's commands, every process group that one led, under
+    /// Seatbelt, and then removes what they had in the system's temporary
+    /// directory. The writer of the session's log calls it too: that runs under the
+    /// session's lock, where [`Self::end_commands`] would wait for ever.
+    ///
+    /// Without a sandbox, what a command left running outlives the session. The
+    /// directory of the background jobs' files stays while one may still write
+    /// into it, and a later serve removes it
+    /// ([`crate::isolation::remove_left_behind`]).
     #[must_use]
-    pub fn confinement(&self) -> Option<crate::isolation::Confinement> {
-        let tools = self.shared.tools.as_ref()?;
-        Some(tools.confinement.clone())
+    pub fn ending(&self) -> Box<dyn Fn() + Send> {
+        let background = temporary_background(self.opened());
+        let Some(tools) = &self.shared.tools else {
+            return Box::new(|| {});
+        };
+        let (confinement, tmpdir) = (tools.confinement.clone(), tools.policy.tmpdir.clone());
+        Box::new(move || {
+            confinement.end_session();
+            if let Some(tmpdir) = &tmpdir {
+                let _ = std::fs::remove_dir_all(tmpdir);
+            }
+            let sandboxed = confinement.isolation() == crate::isolation::Isolation::Sandbox;
+            if sandboxed || !super::background::runs_in(&background) {
+                let _ = std::fs::remove_dir_all(&background);
+            }
+        })
     }
 
     /// End what the session's commands left running: every process group a
@@ -7204,13 +7222,7 @@ impl<S: Streaming + 'static> Session<S> {
                 }
             }
         }
-        if let Some(tools) = &self.shared.tools {
-            tools.confinement.end_session();
-            // The session's own TMPDIR, gone with it.
-            if let Some(tmpdir) = &tools.policy.tmpdir {
-                let _ = std::fs::remove_dir_all(tmpdir);
-            }
-        }
+        self.ending()();
     }
 
     /// Move the running foreground `bash` call to the background (#614): it
@@ -11643,9 +11655,11 @@ fn background_dir<S>(shared: &Shared<S>, state: &State) -> std::path::PathBuf {
 }
 
 /// The session's own directory for background jobs' files when it keeps no
-/// recording (#614), under the system's temporary directory.
+/// recording (#614), under the system's temporary directory. It goes with the
+/// session ([`Session::ending`]).
 fn temporary_background(opened: u64) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("diet-background-{opened}-{}", std::process::id()))
+    let (named, process) = (super::background::DIR_NAMED, std::process::id());
+    std::env::temp_dir().join(format!("{named}{process}-{opened}"))
 }
 
 /// `tools` with the directories serve points the model to readable under
@@ -25727,6 +25741,11 @@ pub(in crate::drive) mod tests {
         recording: Option<&Path>,
         replies: Vec<Vec<Step>>,
     ) -> Session<Canned> {
+        // Without a recording, the folder of the jobs' files is named after the
+        // process and the millisecond in which the session was opened. So no two
+        // of these are opened in the same one: the end of one would take the
+        // folder of the other away.
+        static APART: Mutex<()> = Mutex::new(());
         let mut tools = tools(
             Confinement::Unconfined,
             tree,
@@ -25739,6 +25758,8 @@ pub(in crate::drive) mod tests {
         tools.recording = recording.map(Path::to_path_buf);
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
+        let _apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::sleep(Duration::from_millis(2));
         Session::open_looping(Canned::new(replies), shape, None, tools)
     }
 
@@ -25962,6 +25983,9 @@ pub(in crate::drive) mod tests {
         let group = std::fs::read_to_string(tree.join("group")).expect("its group");
         let group = group.trim().parse().expect("a number");
         assert!(super::super::background::group_runs(group), "it left one");
+        let folder = super::temporary_background(session.opened());
+        session.end_commands();
+        assert!(folder.is_dir(), "what it left still writes there");
         std::fs::write(tree.join("go"), "").expect("the word");
         let give_up = std::time::Instant::now() + PATIENCE;
         while super::super::background::group_runs(group) {
@@ -25979,7 +26003,8 @@ pub(in crate::drive) mod tests {
             }),
             "{notes:?}"
         );
-        let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
+        session.end_commands();
+        assert!(!folder.exists(), "nothing writes there any more");
         tidy(&[&tree]);
     }
 

@@ -1,0 +1,4 @@
+# Every program that cargo runs, and so every test program, gets a temporary
+# folder of its own that goes with it.
+[target.'cfg(unix)']
+runner = "scripts/in-own-temp.sh"

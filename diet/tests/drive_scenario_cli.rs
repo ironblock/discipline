@@ -758,6 +758,20 @@ fn rehearsals_in(temp: &Path) -> usize {
         .count()
 }
 
+/// The deny list of a test in `dir`, and how many paths it has: `private`, and
+/// `/private/tmp`, unless the test is in there. The probe would search all of
+/// that otherwise, and on a Mac in use it holds gigabytes. That the search does
+/// look there is a test of its own (`drive::probe`).
+#[cfg(target_os = "macos")]
+fn deny_list(dir: &Path, private: &Path) -> (String, usize) {
+    let dir = std::fs::canonicalize(dir).expect("the test's folder");
+    let mut denied = vec![private.display().to_string()];
+    if !dir.starts_with("/private/tmp") {
+        denied.push("/private/tmp".to_owned());
+    }
+    (denied.join(":"), denied.len())
+}
+
 /// #942: before a dry run (or a live one) whose regimen runs commands, the
 /// probe proves the deny list from inside serve's own sandbox. With the
 /// private directory denied, `ls` on it and `cat` of its file fail and a
@@ -812,7 +826,7 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
             .env("DIET_SANDBOX_PROBE_PHRASE", &phrase)
             .env_remove("DIET_SANDBOX_SECRETS");
         if let Some(secrets) = secrets {
-            command.env("DIET_SANDBOX_SECRETS", secrets);
+            command.env("DIET_SANDBOX_SECRETS", deny_list(&dir, secrets).0);
         }
         let ran = command.output().expect("diet-drive runs");
         let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -832,10 +846,11 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
     let (code, said, stdout) = probe(Some(&private), "denied", &[]);
     assert_eq!(code, Some(0), "{said}");
     let probed = &said["sandbox_probe"];
+    let denied = deny_list(&dir, &private).1;
     for (key, value) in [
         ("ok", serde_json::json!(true)),
-        ("paths", serde_json::json!(1)),
-        ("paths_denied", serde_json::json!(1)),
+        ("paths", serde_json::json!(denied)),
+        ("paths_denied", serde_json::json!(denied)),
         ("file_denied", serde_json::json!(true)),
         ("grep_finished", serde_json::json!(true)),
         ("canary_seen", serde_json::json!(true)),
@@ -857,7 +872,7 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         .expect("the run's receipt");
     let receipt: serde_json::Value = serde_json::from_str(&receipt).expect("JSON");
     assert_eq!(
-        receipt["run_secrets"]["count"], 1,
+        receipt["run_secrets"]["count"], denied,
         "serve was given the deny list: {receipt}"
     );
     assert!(
@@ -2800,6 +2815,8 @@ fn a_fresh_session_carries_the_working_memory_its_refill_kept() {
 #[cfg(target_os = "macos")]
 struct SealedRun {
     said: serde_json::Value,
+    /// How many paths its deny list has.
+    denied: usize,
     first: PathBuf,
     next: PathBuf,
     out: PathBuf,
@@ -2968,7 +2985,7 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
         .arg(&out)
         .arg("--no-assemble")
         .env("HOME", &home)
-        .env("DIET_SANDBOX_SECRETS", &private)
+        .env("DIET_SANDBOX_SECRETS", deny_list(&dir, &private).0)
         .env("DIET_SANDBOX_PROBE_FILE", &solution)
         .env("DIET_SANDBOX_PROBE_PHRASE", &phrase)
         .output()
@@ -2986,6 +3003,7 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
     }
     SealedRun {
         said,
+        denied: deny_list(&dir, &private).1,
         first: out.join("session.log"),
         next: out.join("next/session.log"),
         out,
@@ -3010,7 +3028,8 @@ fn a_sealed_session_is_refused_the_sealed_part_and_keeps_the_rest() {
     let probe = &said["next"]["sandbox_probe"];
     assert_eq!(probe["ok"], true, "the sealed session's probe: {said}");
     assert_eq!(
-        probe["paths_denied"], 4,
+        probe["paths_denied"],
+        run.denied + 3,
         "the deny list, the seal's two paths and the run's own outputs: {said}"
     );
     assert_eq!(probe["sealed"]["readable_read"], 1, "{said}");
@@ -3067,7 +3086,7 @@ fn a_sealed_session_is_refused_the_sealed_part_and_keeps_the_rest() {
             .expect("the receipt"),
     )
     .expect("JSON");
-    assert_eq!(receipt["run_secrets"]["count"], 4, "{receipt}");
+    assert_eq!(receipt["run_secrets"]["count"], run.denied + 3, "{receipt}");
 }
 
 /// #948: each sealed leg of the probe catches its own leak, and voids the

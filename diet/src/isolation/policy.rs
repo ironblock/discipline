@@ -184,19 +184,24 @@ pub struct Policy {
     pub run_secrets: Vec<String>,
 }
 
-/// A new directory of the drive's own, its name begun with `name`. Never the
+/// How the name of a session's temporary directory begins
+/// ([`Policy::session_tmpdir`]).
+pub const TMPDIR_NAMED: &str = "diet-commands-";
+
+/// A new directory of the drive's own, whose name begins with `named`. Never the
 /// shared `/tmp`: it is under the drive's own temporary directory, named for
 /// this process and the moment, so concurrent sessions cannot see each other's
-/// files. Made owner-only. Returns its canonical path.
+/// files. Made owner-only. Returns its canonical path. It goes with the process
+/// ([`super::remove_own`], which knows the names).
 ///
 /// # Errors
 ///
 /// When it cannot be made.
-pub fn own_tmpdir(name: &str) -> std::io::Result<std::path::PathBuf> {
+pub fn own_tmpdir(named: &str) -> std::io::Result<std::path::PathBuf> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{named}{}-{nanos}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -221,7 +226,7 @@ impl Policy {
     ///
     /// When it cannot be made.
     pub fn session_tmpdir(&mut self) -> std::io::Result<std::path::PathBuf> {
-        let dir = own_tmpdir("diet-session")?;
+        let dir = own_tmpdir(TMPDIR_NAMED)?;
         let named = dir.to_string_lossy().into_owned();
         self.writable.push(named.clone());
         self.tmpdir = Some(named);

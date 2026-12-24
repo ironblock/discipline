@@ -397,6 +397,30 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// How the name of the folder begins that a session without a recording keeps
+/// its jobs' files in.
+pub const DIR_NAMED: &str = "diet-background-";
+
+/// Whether a job runs whose files are in the folder `dir`, or something that
+/// one left running, as far as its process group says.
+#[must_use]
+pub fn runs_in(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|file| {
+            let status = file.path();
+            let pid = status
+                .extension()
+                .filter(|kind| *kind == "status")
+                .and_then(|_| std::fs::read_to_string(&status).ok())
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|status| u32::try_from(status["pid"].as_u64()?).ok());
+            pid.is_some_and(group_runs)
+        })
+}
+
 /// Whether job `pid`'s process group has a member: the job itself, or what it
 /// left running.
 #[must_use]

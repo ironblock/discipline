@@ -45,7 +45,9 @@ This file says what changed in each version for a person who uses it, newest fir
 - The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
 - A command that prints without end does not fill your disk any more. The session keeps the first 256 MB of an output, and the command runs on. In the background, a command is stopped once it has printed 1 GB. The page and the model say so.
 - An edit of a large file no longer loses a part of it when the disk is full or hangs. Before, a file of more than 3 MB could lose a part, and the model was told that the edit had worked. Now such an edit is refused.
+- A file that the model writes or edits is never left half written. When the disk is full, the file stays as it was, and the model is told so. Before, a part of the new text could be left, and the old text was gone.
 - When you stop a command that has printed very much, the model gets the beginning and the end of that. Before, it got up to 3 MB, and your next message began with a rebuild of the context.
+- `diet-drive` takes its folders out of your computer's temporary folder when it ends, also when it refuses its start. Before, each refused start left one there. Where it cannot do that, because it was killed or because a command of its session still runs, a later start does it.
 - When `diet-drive` cannot write the session's log, for example on a full disk, it ends, and the model's commands end with it. Before, commands in the background ran on, and nothing stopped them.
 
 ## [0.4.0] - 2026-12-22

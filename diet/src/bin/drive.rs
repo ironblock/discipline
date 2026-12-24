@@ -1643,7 +1643,7 @@ fn serve(args: &[String]) -> ExitCode {
         session.stop_after(calls);
     }
     // What a `serve` that was killed could not remove.
-    std::thread::spawn(|| diet::isolation::remove_left_spills(&std::env::temp_dir()));
+    std::thread::spawn(|| diet::isolation::remove_left_behind(&std::env::temp_dir()));
     // Every session keeps its refills' carries beside its log (#948).
     if let Some(dir) = &attaching.recording {
         session.keep_recording_in(dir.clone());
@@ -1817,11 +1817,10 @@ fn keep_log(
     render: diet::drive::serve::Render,
     file: std::fs::File,
 ) {
-    let confinement = session.confinement();
+    let end = session.ending();
     diet::drive::serve::write_through(session, render, file, move |why| {
-        if let Some(confinement) = &confinement {
-            confinement.end_session();
-        }
+        end();
+        diet::isolation::remove_own();
         let _ = fail(EXIT_OUTPUT, &format!("the log could not be written: {why}"));
         std::process::exit(i32::from(EXIT_OUTPUT));
     });
@@ -3382,7 +3381,7 @@ fn started_mcp_servers(
         guard.arg(MCP_GUARD);
         guard
     };
-    let empty = isolation::policy::own_tmpdir("diet-mcp")
+    let empty = isolation::policy::own_tmpdir("diet-mcp-")
         .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
     let folders = (project.unwrap_or(&empty), empty.as_path());
     Ok(diet::drive::mcp_servers::Servers::start(
@@ -5178,7 +5177,7 @@ fn main() -> ExitCode {
     if std::env::var_os(isolation::SCRUBBED).is_none() {
         return scrubbed(&args);
     }
-    if let Some(done) = subcommand(&args) {
+    if let Some(done) = subcommand(&args).inspect(|_| isolation::remove_own()) {
         return done;
     }
     if args
