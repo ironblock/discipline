@@ -109,7 +109,7 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 ### Not there yet
 
 - Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
-- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block. Where it asks you to sign in, the app waits only 30 seconds for that. Sign in from Terminal first, with `npx -y mcp-remote` and the address. ([#1249](https://github.com/ironblock/discipline/issues/1249))
 - The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
 - The app is not notarized, and it does not update itself.
 
