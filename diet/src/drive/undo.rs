@@ -17,8 +17,9 @@
 //! **Which files.** The ones that a call's changes are counted over
 //! ([`super::call_changes`]), in a repository or in none. What git ignores is
 //! not looked at, and neither is a submodule or a file with a name that is not
-//! UTF-8. A file over [`SNAPSHOT_MAX_BYTES`] is looked at and not copied. A file
-//! that is not looked at does not go back. It is named all the same when an
+//! UTF-8. Nor is the text that a `write` or an `edit` puts beside a file for a
+//! moment ([`BESIDE`]). A file over [`SNAPSHOT_MAX_BYTES`] is looked at and not
+//! copied. A file that is not looked at does not go back. It is named all the same when an
 //! `edit` or a `write` of the turn wrote it, as those say which file they write
 //! ([`Stays::Ignored`], [`Stays::Outside`]).
 //!
@@ -100,6 +101,12 @@ const MANY: (usize, u64) = (200, 8 * 1024 * 1024);
 
 /// How many files a git of its own reads, where there are more.
 const EACH_READS: usize = 500;
+
+/// How a `write` and an `edit` name a file's new text while it stands beside that
+/// file, until it takes its place: what comes before some digits, and after them.
+/// Another session's can stand there as a state is taken, or one of a drive that was
+/// killed.
+const BESIDE: (&str, &str) = (".diet-", "~");
 
 /// When something ran: from when to when.
 pub type Span = (SystemTime, SystemTime);
@@ -438,6 +445,9 @@ pub struct Copies {
     began: Option<Result<State, NoState>>,
     /// The files that somebody changed since, while none of its calls ran.
     noted: BTreeSet<String>,
+    /// How each file stood that the state does not have, as the first `edit` or
+    /// `write` of the turn that names it began.
+    came: BTreeMap<String, Looked>,
     /// Whether this git writes many files into one pack.
     packs: bool,
     /// Why no state is taken any more in this session.
@@ -468,6 +478,7 @@ impl Copies {
             files: Arc::default(),
             began: None,
             noted: BTreeSet::new(),
+            came: BTreeMap::new(),
             packs: false,
             given_up: None,
             most: (MOST_FILES, MOST_COPIED, MOST_COPIED_BYTES, MOST_KEPT),
@@ -485,6 +496,7 @@ impl Copies {
         let said = began.as_ref().map(|_| ()).map_err(Clone::clone);
         self.began = Some(began);
         self.noted.clear();
+        self.came.clear();
         said
     }
 
@@ -502,10 +514,22 @@ impl Copies {
     /// changes the one that it `named` alone. A command can change `every` one: so
     /// each is looked at that the state before the turn has, and each that the
     /// turn's calls `named` until now, since it can have made them. None is read.
+    ///
+    /// Where the state does not have the one that an `edit` or a `write` changes, what
+    /// that one is now is kept: the call puts another in its place, which says nothing
+    /// of where the first came from.
     pub fn note(&mut self, calls: &[Span], named: &BTreeSet<String>, every: bool) {
         let Some(Ok(began)) = &self.began else {
             return;
         };
+        let new = |path: &&String| !every && !began.files.contains_key(*path);
+        for path in named.iter().filter(new) {
+            if !self.came.contains_key(path)
+                && let Some(is) = Looked::at(&self.project.join(path))
+            {
+                self.came.insert(path.clone(), is);
+            }
+        }
         let changed = |path: &&String| {
             let Ok(meta) = std::fs::symlink_metadata(self.project.join(path)) else {
                 return false;
@@ -551,17 +575,17 @@ impl Copies {
             .map(|(path, file)| (file.stat.inode(), (path, file.stat)))
             .collect();
         for change in &mut changes {
-            let known = change
-                .is
-                .as_ref()
-                .filter(|_| change.was.is_none())
-                .and_then(|is| before.get(&is.looked.stat.inode()));
+            // As it was before an `edit` of the turn put another in its place.
+            let came = (change.is.as_ref().filter(|_| change.was.is_none()))
+                .map(|is| self.came.get(&change.path).unwrap_or(&is.looked).clone());
+            let known = (came.as_ref()).and_then(|came| before.get(&came.stat.inode()));
             change.moved_from = known
                 .filter(|(path, _)| !ended.files.contains_key(*path))
                 .map(|(path, _)| (*path).clone());
             let known = known.map(|(_, stat)| *stat);
             let theirs = (&*theirs, &self.noted);
-            change.stays = judged(change, (calls, wrote), theirs, (began.at, known));
+            let came = (known, came.as_ref());
+            change.stays = judged(change, (calls, wrote), theirs, (began.at, came));
             change.by_command = change.is.is_some()
                 && change.stays.is_none()
                 && !elsewhere
@@ -849,6 +873,7 @@ impl Copies {
     /// held that are ignored since.
     fn looked_at(&self) -> Result<BTreeMap<String, Looked>, NoState> {
         let mut paths = listed(&self.project).map_err(NoState::Failed)?;
+        paths.retain(|path| !stands_beside(path));
         if paths.len() > self.most.0 {
             return Err(NoState::TooLarge(paths.len()));
         }
@@ -1458,17 +1483,25 @@ impl Git<'_> {
     }
 }
 
+/// Whether `path` names a file's new text that stands beside it ([`BESIDE`]).
+fn stands_beside(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let digits = (name.strip_prefix(BESIDE.0)).and_then(|name| name.strip_suffix(BESIDE.1));
+    digits.is_some_and(|it| !it.is_empty() && it.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Why `change`'s file stays at an undo, as far as that is known when the turn
 /// has ended. `calls` says when the turn's calls ran, and `wrote` names the files
 /// that its `edit`s and `write`s wrote. `theirs` says when the person's own
 /// commands ran, and `noted` names the files that changed between two calls
 /// ([`Copies::note`]). The turn began at `began`, and `known` is how the same file
-/// stood then under another name, when it did.
+/// stood then under another name, when it did. `came` is how a file stood that was not
+/// there then, before an `edit` or a `write` of the turn.
 fn judged(
     change: &Change,
     (calls, wrote): (&[Span], &BTreeSet<String>),
     (theirs, noted): (&[Span], &BTreeSet<String>),
-    (began, known): (SystemTime, Option<Stat>),
+    (began, (known, came)): (SystemTime, (Option<Stat>, Option<&Looked>)),
 ) -> Option<Stays> {
     // Of a file that is gone nothing says who took it. To put it back loses
     // nothing.
@@ -1494,11 +1527,12 @@ fn judged(
     if is.blob.is_none() || change.was.as_ref().is_some_and(|was| was.blob.is_none()) {
         return Some(Stays::NoCopy);
     }
-    // One that a turn unpacks can say that it was made and last changed at one
-    // time long ago.
-    let made = is.looked.created?;
+    // It was there before the turn, or it came in it. One that a turn unpacks can say
+    // that it was made and last changed at one time long ago.
+    let came = came?;
+    let made = came.created?;
     let since = made.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    if change.was.is_some() || known.is_some() || since == stat.stamps()[0] {
+    if known.is_some() || since == came.stat.stamps()[0] {
         None
     } else if made + BEFORE < began {
         // Moved here from a place that is not looked at.
@@ -2604,6 +2638,106 @@ mod tests {
         assert_eq!(back.back, named(&[".gitignore", "name.rs", "other.rs"]));
         let there: Vec<String> = place.all("project").into_keys().collect();
         assert_eq!(there, named(&[".env", ".gitignore", "name.rs", "photo"]));
+    }
+
+    /// An `edit` puts another file in the place of the one that it changes, and that
+    /// one has an inode and a time of creation of its own. What the first one was is
+    /// known all the same, however often it was edited: one that the turn moved into
+    /// the project stays, and one that it unpacked or gave another name goes back.
+    #[test]
+    fn where_a_file_came_from_is_known_after_it_was_edited() {
+        for edits in [1, 2, 3] {
+            let place = Place::repository("edited");
+            place.write("name.rs", "code\n");
+            fs::write(place.0.join("photo"), "the only one\n").expect("a file");
+            std::thread::sleep(BEFORE * 4);
+            let mut copies = place.copies();
+            copies.begin().expect("a state");
+            let at = |path: &str| place.project().join(path);
+            let mut calls = Vec::new();
+            let mut call = |copies: &mut Copies, wrote: Option<&str>, does: &dyn Fn()| {
+                copies.note(
+                    &calls,
+                    &wrote.map(str::to_owned).into_iter().collect(),
+                    wrote.is_none(),
+                );
+                let from = SystemTime::now();
+                does();
+                calls.push((from, SystemTime::now()));
+                std::thread::sleep(BEFORE * 2);
+            };
+            call(&mut copies, None, &|| {
+                fs::rename(place.0.join("photo"), at("photo")).expect("moved");
+                fs::rename(at("name.rs"), at("other.rs")).expect("renamed");
+                place.write("made", "made\n");
+                place.write("unpacked", "unpacked\n");
+                (fs::File::open(at("unpacked")))
+                    .and_then(|file| file.set_modified(long_ago().0))
+                    .expect("a file");
+            });
+            let edited = ["made", "other.rs", "photo", "unpacked"];
+            for n in 0..edits {
+                for path in edited {
+                    call(&mut copies, Some(path), &|| {
+                        let beside = at(".diet-0123456789ab~");
+                        let mut cp = Command::new("cp");
+                        let said = cp.arg("-a").arg(at(path)).arg(&beside).status();
+                        assert!(said.expect("cp runs").success());
+                        fs::write(&beside, format!("edit {n}\n")).expect("a file");
+                        fs::rename(&beside, at(path)).expect("it takes its place");
+                    });
+                }
+            }
+            let done = copies.end((&calls, &named(&edited).into_iter().collect()), Vec::new);
+            let back = undo(&place, &mut copies, &done.expect("a state"));
+            assert_eq!(back.left, [("photo".to_owned(), Stays::Older)], "{edits}");
+            assert_eq!(
+                back.back,
+                named(&["made", "name.rs", "other.rs", "unpacked"])
+            );
+            let there: Vec<String> = place.all("project").into_keys().collect();
+            assert_eq!(there, named(&["name.rs", "photo"]));
+            // It holds for that turn alone: this file of the same name is the turn's.
+            place.remove("photo");
+            let next = turn(&mut copies, || place.write("photo", "another one\n"));
+            assert_eq!(undo(&place, &mut copies, &next).back, named(&["photo"]));
+        }
+    }
+
+    /// The text that a `write` puts beside a file, until it takes its place, is no file
+    /// of the project's. A state does not have it, and nothing is said of it, whether it
+    /// stands there as the turn begins or as it ends. An undo does nothing to it.
+    #[test]
+    fn what_a_write_puts_beside_a_file_is_no_file_of_the_project() {
+        for kind in ["repository", "plain"] {
+            let place = if kind == "plain" {
+                Place::plain("a-write")
+            } else {
+                Place::repository("a-write")
+            };
+            let (first, second) = ("src/.diet-0123456789ab~", ".diet-ba9876543210~");
+            // A person's own git may ignore every name that ends so.
+            place.write(".gitignore", "!*~\n");
+            place.write("src/a", "one\n");
+            place.write(first, "half of it");
+            let mut copies = place.copies();
+            let done = turn(&mut copies, || {
+                place.remove(first);
+                place.write(second, "half of another");
+                place.write("src/a", "two\n");
+                place.write(".diet-notes~", "a person's own\n");
+            });
+            let names = done.changes.iter().map(|change| change.path.as_str());
+            assert_eq!(names.collect::<Vec<_>>(), [".diet-notes~", "src/a"]);
+            let back = undo(&place, &mut copies, &done);
+            assert_eq!(
+                (back.back, back.left),
+                (named(&[".diet-notes~", "src/a"]), Vec::new())
+            );
+            let there: Vec<String> = place.all("project").into_keys().collect();
+            let all = named(&[second, ".gitignore", "src", "src/a"]);
+            assert_eq!(there, all, "{kind}");
+        }
     }
 
     /// What a turn unpacks goes away again, whatever times it was packed with.
