@@ -1,4 +1,5 @@
 import type { Session } from '../session/fold.ts';
+import { linesSaid } from './diff.ts';
 import { count } from './format.ts';
 import { changesOf, leavesOut } from './work.ts';
 
@@ -30,7 +31,7 @@ export function ChangedFiles({ session }: { readonly session: Pick<Session, 'era
                 <span aria-hidden="true">
                   <span className="ex-tool__added">+{count(change.added)}</span> <span className="ex-tool__removed">−{count(change.removed)}</span>
                 </span>
-                <span className="ex-diff__said">{`${change.added} lines added, ${change.removed} lines taken out${change.overwritten ? ', not counting the lines an overwrite replaced' : ''}`}</span>
+                <span className="ex-diff__said">{`${linesSaid(change.added, change.removed)}${change.overwritten ? ', not counting the lines an overwrite replaced' : ''}`}</span>
                 {change.overwritten ? <span title="a write replaced the whole file and does not say how many lines it took out"> or more</span> : null}
                 {change.replaceAll ? <span title="an edit replaced every occurrence: its lines are counted once, as the call wrote them"> per occurrence</span> : null}
               </span>

@@ -6,7 +6,7 @@ import type { Ack, Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
-import { diffLines, newlineOnly, withContext } from './diff.ts';
+import { diffLines, linesSaid, newlineOnly, withContext } from './diff.ts';
 import type { Row } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
@@ -549,7 +549,7 @@ function Counted({ added, removed }: { readonly added: number; readonly removed:
       <span aria-hidden="true">
         {added > 0 ? <ins>+{count(added)}</ins> : null} {removed > 0 ? <del>−{count(removed)}</del> : null}
       </span>
-      <span className="ex-diff__said">{`${added} lines added, ${removed} lines taken out`}</span>
+      <span className="ex-diff__said">{linesSaid(added, removed)}</span>
     </span>
   );
 }

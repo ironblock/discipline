@@ -526,7 +526,7 @@ test('Undo under the last turn takes it back: the words are in the box, to be ch
   const day = turnOf(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 5, removed: 0 }]), 'Now rename it.').changes([{ path: 'a.ts', added: 1, removed: 1 }, { path: 'b.ts', added: 2, removed: 0 }]);
   const { sent } = await live(day, alsoUndoes(day, { back: ['a.ts', 'b.ts'], left: [{ path: '.env', why: 'ignored' }] }));
   // It stands beside the files of that turn, under it and under no other.
-  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 lines taken outUndo']);
+  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 line taken outUndo']);
   await settle(CONFIRM_AFTER_MS);
   await userEvent.click(undoButton());
   await expect.element(field()).toHaveValue('Now rename it.');
@@ -702,7 +702,7 @@ test('where no file can go back, the question is whether the conversation goes a
   const { sent, at, undone, press, question } = await asking(day);
   await press({ left: [{ path: '.env', why: 'ignored' }, { path: 'a.ts', why: 'changed-since' }], more: 0 });
   await expect.element(question).toHaveAccessibleName('take back only the conversation');
-  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back..env stays as it is, because git ignores it, so there is no copy of what it wasa.ts stays as it is, because it was changed after the turnTake back the conversationCancel');
+  expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back..env stays as it is, because git ignores it, so there is no copy of what it was.a.ts stays as it is, because it was changed after the turn.Take back the conversationCancel');
   await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
   await press({ left: [{ path: 'a.ts' }], more: 3, allStay: 'The turn switched the project to another branch, other.' });
   expect(document.querySelector('.ex-question')?.textContent).toBe('Take back only the conversation?No file can go back. The turn switched the project to another branch, other. These files stay as they are:a.tsand 3 moreTake back the conversationCancel');
@@ -905,7 +905,7 @@ test('under a turn that ended short Undo stands in one row with the other button
   const edit = { name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y' }, gave: EDITED('a.ts') };
   day.asks('Rename it.').step({ calls: [edit] }).fails('server', 'It is busy.').ends('failed');
   await show();
-  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([['Changed 1 file+1 −11 lines added, 1 lines taken out', 'Undo'], ['Go on']]);
+  expect([buttons('.ex-came'), buttons('.ex-next')]).toEqual([['Changed 1 file+1 −11 line added, 1 line taken out', 'Undo'], ['Go on']]);
 });
 
 test('what the person had said while the turn ran comes back with it, and so does a picture', async () => {
@@ -948,17 +948,17 @@ test('a file that a command changed opens to its lines, and one whose lines are 
   const files = async (sha256: string) => (sha256 === digest ? { kind: 'bytes' as const, bytes: lines } : { kind: 'not-found' as const });
   const row = () => document.querySelector('.ex-came__row')?.textContent;
   await session(day.log, { files });
-  expect(row()).toBe('Changed 1 file+2 −12 lines added, 1 lines taken outUndo');
+  expect(row()).toBe('Changed 1 file+2 −12 lines added, 1 line taken outUndo');
   // The log names them all a moment after the turn is over.
   day.changes([{ path: 'a.ts', added: 1, removed: 0 }], { lines_sha256: digest });
   await session(day.log, { files });
-  expect(row()).toBe('Changed 1 file+1 1 lines added, 0 lines taken outUndo');
+  expect(row()).toBe('Changed 1 file+1 1 line added, 0 lines taken outUndo');
   day.undoes().asks('Format it.').step({ calls: [edit] }).step({ says: 'Done.' }).ends();
   day.changes([{ path: 'a.ts', added: 1, removed: 0 }, { path: 'logo.png' }, { path: 'old.ts', change: 'gone', added: 0, removed: 4 }], { lines_sha256: digest });
   await session(day.log, { files });
   await userEvent.click(page.getByRole('button', { name: /^Changed 3 files/ }));
   const file = (name: string) => [...document.querySelectorAll<HTMLElement>('.ex-came li > .ex-line')].find((line) => line.textContent?.startsWith(name))!;
-  expect(['a.ts', 'logo.png', 'old.ts'].map((name) => file(name).textContent)).toEqual(['a.ts+1 1 lines added, 0 lines taken out', 'logo.png', 'old.tsdeleted −40 lines added, 4 lines taken out']);
+  expect(['a.ts', 'logo.png', 'old.ts'].map((name) => file(name).textContent)).toEqual(['a.ts+1 1 line added, 0 lines taken out', 'logo.png', 'old.tsdeleted −40 lines added, 4 lines taken out']);
   await userEvent.click(file('a.ts'));
   await expect.poll(() => [...document.querySelectorAll('.ex-diff > *')].map((row) => row.textContent)).toEqual(['… 7 unchanged lines', ' before', '+added: const json = true;', ' after']);
   await userEvent.click(file('a.ts'));

@@ -116,7 +116,7 @@ function Named({ files, more }: { readonly files: readonly { readonly path: stri
         <li key={path}>
           <span>
             <code>{path}</code>
-            {why !== undefined ? ` stays as it is, because ${why}` : null}
+            {why !== undefined ? ` stays as it is, because ${why}.` : null}
           </span>
         </li>
       ))}

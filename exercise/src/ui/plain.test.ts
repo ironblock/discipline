@@ -65,6 +65,8 @@ describe('what a call did, in one line', () => {
     expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
     expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
     expect(line({ name: 'grep', args: { pattern: 'fn print', path: 'src' }, gave: 'a match' })).toBe('Searched for fn print in src');
+    // Where it looks through the whole project folder, there is no more to say.
+    for (const where of [{}, { path: '.' }]) expect(line({ name: 'glob', args: { pattern: '**/*.rs', ...where }, gave: 'a match' })).toBe('Looked for **/*.rs');
     // A tool that this page does not know is named.
     expect(line({ name: 'web_search', args: { query: 'jq' }, gave: 'a page' })).toBe('Used web_search');
   });
