@@ -62,7 +62,7 @@ The format has no grammar of its own, so it has no directory under `diet/formats
 | `live_regimen` | optional | the regimen a re-fire on an endpoint runs under |
 | `head` | required | the trunk's head, relative to the file |
 | `answer_tool` | optional | the tools the tasks are answered through (#971): a file relative to the scenario, or a non-empty list of them, each passed to serve as its own `--answer-tool`, in order, on every run (below) |
-| `approvals` | optional | the `POST /approve` scope (`once`, `session`, `workspace`, `decline`) that answers each prompt; absent, a prompt fails the run |
+| `approvals` | optional | the `POST /approve` scope (`once`, `session`, `workspace`, `decline`) that answers each question before a call, or a list of them: one for each question in order, and the last one for every later question. Absent, a question fails the run. |
 | `seed` | optional | `{worktree path: file}`: each file, relative to the scenario, copied into the fresh worktree before serve starts (an `AGENTS.md`, say). The regimen must run commands. |
 | `fixed_asks` | optional | the asks, by their place among the asks from 0, that are fixed: an operator script (below) lists `[0]`. Every later ask was typed in answer to what the model did, so a scripted run of it is not that answer. A person who knows a later ask was written in advance adds its index. |
 | `ports` | optional | names of loopback ports reserved for each run (below) |
@@ -314,7 +314,6 @@ Beside it the command writes:
 - **A move with no step here is refused, naming its line, and never dropped:**
   - a stop, and a message sent while a turn ran (`steer`): a scenario has both, but each step written here runs between turns;
   - a call the operator moved to the background;
-  - approvals answered with different scopes;
   - a tangent closed with more than one ruling;
   - a meditation declared with a phase move;
   - a refused command that is not an ask;

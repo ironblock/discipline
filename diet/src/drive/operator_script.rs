@@ -17,9 +17,8 @@
 //! knows a later ask was written in advance adds its index.
 //!
 //! A move with no step here is refused, naming its line, and never
-//! dropped: a stop, a call moved to the background, an approval answered
-//! call by call, a tangent closed with more than one ruling, a meditation
-//! declared with a phase move, a refused command that is not an ask, a keep
+//! dropped: a stop, a call moved to the background, a tangent closed with more
+//! than one ruling, a meditation declared with a phase move, a refused command that is not an ask, a keep
 //! from an ask, a message sent while a turn ran, a command of the operator's
 //! own that they stopped, an undo that the drive asked about and that they did
 //! not go through with, a gesture whose line the runner would not find
@@ -91,9 +90,9 @@ pub struct Derived {
     pub steps: Vec<Value>,
     /// The indices, among the asks, of those that are fixed: the first.
     pub fixed_asks: Vec<u64>,
-    /// The scope every approval the operator answered was given, when any
-    /// was answered (the header's `approvals`).
-    pub approvals: Option<String>,
+    /// The operator's answer to each question of the drive's before a call, in
+    /// order (the header's `approvals`).
+    pub approvals: Vec<String>,
     /// Each file an ask attached: its place in the replay's worktree, and
     /// its path in the recording beside the log.
     pub files: BTreeMap<String, String>,
@@ -439,7 +438,10 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
     let mut gap: Option<(u64, u64)> = None;
     let mut asks = 0_u64;
     let mut held_open = false;
-    let mut approvals: Option<(String, u64)> = None;
+    let mut approvals: Vec<String> = Vec::new();
+    // When the latest yes to more than one call was given, which stands on the
+    // line of each.
+    let mut for_more: Option<u64> = None;
     let mut awaiting = false;
     // Whether a turn runs (audit 14): a gesture logged then has no step, but
     // for a wrap. Then its place is said by the trunk requests that the turn
@@ -1014,23 +1016,14 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                 ));
             }
             "tool_call" => {
-                if let Some(approval) = line.get("approval").and_then(Value::as_object)
-                    && approval.contains_key("decided_at")
+                if text(line, "reason") == Some("declined") {
+                    approvals.push("decline".to_owned());
+                } else if let Some(approval) = line.get("approval").and_then(Value::as_object)
+                    && let Some(at) = approval.get("decided_at").and_then(Value::as_u64)
                 {
-                    let scope = text(approval, "scope").unwrap_or_default().to_owned();
-                    match &approvals {
-                        Some((first, _)) if *first != scope => {
-                            return Err(refused(
-                                line,
-                                format!(
-                                    "an approval answered `{scope}` where an earlier one was \
-                                     answered `{first}`: the header's `approvals` gives every \
-                                     prompt one answer"
-                                ),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => approvals = Some((scope, seq)),
+                    let scope = text(approval, "scope").unwrap_or_default();
+                    if scope == "once" || for_more.replace(at) != Some(at) {
+                        approvals.push(scope.to_owned());
                     }
                 }
                 if line.contains_key("background") {
@@ -1083,7 +1076,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
         instruction_files,
         steps,
         fixed_asks: if asks > 0 { vec![0] } else { Vec::new() },
-        approvals: approvals.map(|(scope, _)| scope),
+        approvals,
         files,
     })
 }
@@ -1275,7 +1268,7 @@ pub fn operator_lines(log: &str) -> Result<Vec<Value>, Refusal> {
 }
 
 /// The scenario `derived` makes, as JSON Lines: its header -- `name`, the
-/// regimen and head beside it, the files it seeds, the approvals scope and
+/// regimen and head beside it, the files it seeds, the operator's answers and
 /// the fixed asks -- then the `reply` lines of another
 /// scenario (`canned`) when a canned replay needs them, then its steps. A
 /// canned source's own `seed` joins the files seeded, each under `seed/`, and
@@ -1299,8 +1292,8 @@ pub fn scenario_text(name: &str, derived: &Derived, canned: &Canned) -> String {
     if !seed.is_empty() {
         header["seed"] = Value::Object(seed);
     }
-    if let Some(scope) = &derived.approvals {
-        header["approvals"] = json!(scope);
+    if !derived.approvals.is_empty() {
+        header["approvals"] = json!(derived.approvals);
     }
     if let Some(servers) = &canned.mcp_servers {
         header["mcp_servers"] = servers.clone();
@@ -1427,15 +1420,6 @@ mod tests {
             "kind": "tool_call", "background": "bg_1", "arguments": "{\"command\": \"sleep 9\"}",
         })]);
         assert_eq!(moved.kind.as_deref(), Some("tool_call"), "{moved}");
-        let approvals = refusal(&[
-            json!({"kind": "tool_call", "approval": {"scope": "once", "decided_at": 5}}),
-            json!({"kind": "tool_call", "approval": {"scope": "always", "decided_at": 9}}),
-        ]);
-        assert_eq!(
-            approvals.seq,
-            Some(2),
-            "the second answer is the one apart: {approvals}"
-        );
         let mixed = refusal(&[json!({
             "kind": "tangent.close", "id": "t", "kept": ["a"], "dropped": ["b"], "parked": [],
         })]);
@@ -1493,6 +1477,27 @@ mod tests {
             boundary.to_string().contains("queued mid-turn"),
             "{boundary}"
         );
+    }
+
+    /// Each answer of the operator's before a call is written once, in the order
+    /// they gave them: a yes to more than one call stands on the line of each
+    /// that ran under it, and a call that they said no to is refused `declined`.
+    #[test]
+    fn each_answer_before_a_call_is_written_once_in_order() {
+        let ran = |scope: &str, at: u64| json!({"kind": "tool_call", "approval": {"scope": scope, "decided_at": at}});
+        let lines = [
+            json!({"kind": "tool_call", "approval": {"scope": "off"}}),
+            ran("once", 5),
+            json!({"kind": "tool_call", "outcome": "refused", "reason": "declined"}),
+            json!({"kind": "tool_call", "outcome": "refused", "reason": "unparsable"}),
+            ran("session", 9),
+            ran("session", 9),
+        ];
+        let read = derived(&log("h", &lines), None).expect("derived");
+        assert_eq!(read.approvals, ["once", "decline", "session"]);
+        let written = scenario_text("s", &read, &Canned::default());
+        let read = crate::drive::scenario::parse(&written).expect("it reads back");
+        assert_eq!(read.approvals, ["once", "decline", "session"]);
     }
 
     /// Audit 14: serve admits a keep, a flag, an edit, a retire and a command
