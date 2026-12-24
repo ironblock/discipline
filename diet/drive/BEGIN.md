@@ -264,6 +264,8 @@ Send `end`: `{"kind":"end"}` posted to `serve`'s `/commands`. `serve` then:
 
 You do not need to interrupt it. Once it has exited, a later command finds nothing listening. In the moment before (while the record is written and the streams drain) one is answered `409` and writes nothing to the log.
 
+A program of your own that starts `serve` can have the session end with it, also when the program crashes. It gives the credential with `--auth-stdin` and holds that input open ([`diet/README.md`](../README.md), **A session can end with the program that started it**).
+
 ## A profile, and the first-run check
 
 The endpoint, the model, the head and the regimen can live in a per-user config instead of on every start's command line. The file is `$XDG_CONFIG_HOME/discipline/drive.toml`, or `~/.config/discipline/drive.toml` when `XDG_CONFIG_HOME` is unset. It is your own file, outside any checkout; nothing about it goes in the tree. It is written in the regimen's TOML subset, with two tables of tables:

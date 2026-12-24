@@ -235,6 +235,18 @@ fn own_server_usage(out: &mut String) {
     out.push_str("the log says so.\n\n");
 }
 
+/// serve's usage for the credential that every request presents.
+fn credential_usage(out: &mut String) {
+    out.push_str("--auth-file names a file holding user:password; every request must then\n");
+    out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
+    out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
+    out.push_str("--auth-stdin reads user:password from the first line of standard input. A\n");
+    out.push_str("program that starts serve can hold that input open, with a NUL after\n");
+    out.push_str("user:password in place of the line's end. When the input then ends, serve\n");
+    out.push_str("stops what runs, ends the session as an `end` does, and exits. So no\n");
+    out.push_str("session runs on when that program is gone.\n");
+}
+
 fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
@@ -281,9 +293,7 @@ fn serve_usage() -> String {
     out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
-    out.push_str("--auth-file names a file holding user:password; every request must then\n");
-    out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
-    out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
+    credential_usage(&mut out);
     out.push_str("--record FILE (needs a regimen) writes the session's record there once it\n");
     out.push_str("ends, projected from its log, beside FILE.unspellable.json naming what\n");
     out.push_str("the record could not spell, and FILE.product.txt, the working memory at\n");
@@ -1316,12 +1326,12 @@ fn serve(args: &[String]) -> ExitCode {
                 "--auth-file and --auth-stdin each name the credential: give one",
             );
         }
-        (Some(path), false) => credential_from(path).map(Some),
-        (None, true) => credential_from_stdin().map(Some),
-        (None, false) => Ok(None),
+        (Some(path), false) => credential_from(path).map(|credential| (Some(credential), None)),
+        (None, true) => credential_from_stdin().map(|(given, held)| (Some(given), held)),
+        (None, false) => Ok((None, None)),
     };
-    let credential = match credential {
-        Ok(credential) => credential,
+    let (credential, held) = match credential {
+        Ok(read) => read,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     let listen = match listen_on(listen, credential.is_some()) {
@@ -1687,20 +1697,29 @@ fn serve(args: &[String]) -> ExitCode {
     // written and before the first line announces the session, so a driver
     // that waits for it to settle never sees it idle first.
     let _ = watching.resume();
-    println!(
-        "{}",
-        announcement(
-            (&running.server.addr().to_string(), page),
-            opened,
-            substrate.map(|id| (id, registry_sha256.as_str())),
-            engine
-                .as_ref()
-                .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
-            log_path.as_deref().zip(running.log_held),
-            record_file.as_deref().zip(running.record_held),
-            (unsent_budget, window.filter(|_| unregistered), &their_tools),
-        )
+    let announced = announcement(
+        (&running.server.addr().to_string(), page),
+        opened,
+        substrate.map(|id| (id, registry_sha256.as_str())),
+        engine
+            .as_ref()
+            .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
+        log_path.as_deref().zip(running.log_held),
+        record_file.as_deref().zip(running.record_held),
+        (unsent_budget, window.filter(|_| unregistered), &their_tools),
     );
+    let told = std::io::Write::write_all(
+        &mut std::io::stdout().lock(),
+        format!("{announced}\n").as_bytes(),
+    );
+    // Nobody can reach the session once the one who started it is gone (#1252). They
+    // may have gone before it was there.
+    if told.is_err() {
+        watching.end_anyway();
+    } else if let Some(held) = held {
+        let session = std::sync::Arc::clone(&watching);
+        once_ended(held, move || session.end_anyway());
+    }
     ended(&watching, running)
 }
 
@@ -3441,19 +3460,20 @@ fn credential_from(path: &str) -> Result<Credential, String> {
 
 /// The credential on standard input's first line (#1047), read once at
 /// start by [`credential_from`]'s rule; what follows it is never read, and
-/// no command serve runs inherits the stream.
-fn credential_from_stdin() -> Result<Credential, String> {
-    use std::io::BufRead as _;
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
+/// no command serve runs inherits the stream. After a NUL in place of the line's
+/// end, the one who gives it holds the input open for as long as they want the
+/// session, as the desktop app does: that input is given back too, for
+/// [`once_ended`].
+fn credential_from_stdin() -> Result<(Credential, Option<std::io::Stdin>), String> {
+    let input = std::io::stdin();
+    let (line, held) = text_in(input.lock(), &[b'\n', 0])
         .map_err(|why| format!("--auth-stdin: standard input cannot be read: {why}"))?;
-    credential_of(&line).ok_or_else(|| {
+    let credential = credential_of(&line).ok_or_else(|| {
         "--auth-stdin read no usable credential: user:password on one line, with no control \
          character"
             .to_owned()
-    })
+    })?;
+    Ok((credential, held.then_some(input)))
 }
 
 /// A credential's text as an auth file or `--auth-stdin` holds it: one
@@ -4876,26 +4896,48 @@ type Input = std::io::BufReader<std::fs::File>;
 /// as long as they wait for the answer, as the desktop app does: that input is given
 /// back too, for [`no_longer_waited_for`].
 fn block_in(file: &str) -> std::io::Result<(String, Option<Input>)> {
-    use std::io::BufRead as _;
     let mut input = Input::new(std::fs::File::open(file)?);
-    let mut text = Vec::new();
-    input.read_until(0, &mut text)?;
-    let held = text.pop_if(|last| *last == 0).is_some();
-    let text = String::from_utf8(text).map_err(std::io::Error::other)?;
+    let (text, held) = text_in(&mut input, &[0])?;
     Ok((text, held.then_some(input)))
 }
 
+/// What `input` holds up to the first byte that is one of `ends`, and whether that
+/// is a NUL. The one who gives the text then holds the input open for as long as they
+/// want what they asked for ([`once_ended`]).
+fn text_in(input: impl std::io::BufRead, ends: &[u8]) -> std::io::Result<(String, bool)> {
+    let mut text = Vec::new();
+    for byte in input.bytes() {
+        let byte = byte?;
+        text.push(byte);
+        if ends.contains(&byte) {
+            break;
+        }
+    }
+    let held = text.pop_if(|last| *last == 0).is_some();
+    let text = String::from_utf8(text).map_err(std::io::Error::other)?;
+    Ok((text, held))
+}
+
+/// Do `then` once `input`, which was held open, has ended. It also ends with the
+/// program that held it, however that ends.
+fn once_ended(
+    mut input: impl std::io::Read + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        then();
+    });
+}
+
 /// Whether the person who tries the servers has stopped waiting: the `input` that
-/// was held open for them has ended. It also ends with the program that held it.
+/// was held open for them has ended.
 fn no_longer_waited_for(input: Option<Input>) -> impl Fn() -> bool + Sync {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let stopped = std::sync::Arc::new(AtomicBool::new(false));
-    if let Some(mut input) = input {
+    if let Some(input) = input {
         let stopped = std::sync::Arc::clone(&stopped);
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut input, &mut std::io::sink());
-            stopped.store(true, Relaxed);
-        });
+        once_ended(input, move || stopped.store(true, Relaxed));
     }
     move || stopped.load(Relaxed)
 }
