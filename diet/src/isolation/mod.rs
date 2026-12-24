@@ -3423,12 +3423,13 @@ for _ in range(20000):
         policy: &Policy,
         tree: &std::path::Path,
     ) -> usize {
-        let free = || {
-            let door = TcpListener::bind(("127.0.0.1", 0)).expect("a port to free");
-            TcpListener::local_addr(&door)
-                .expect("the door has an address")
-                .port()
-        };
+        // Two that are free, and stay so until the listener below takes its own:
+        // the system gives them to nobody who asks for any. It has those from
+        // 32768 on for that on Linux, and from 49152 on on a Mac.
+        let first = 20_000 + u16::try_from(process::id() % 5_000).expect("small") * 2;
+        let mut free =
+            (first..32_000).filter(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok());
+        let mut free = || free.next().expect("a free port");
         let (port, undeclared) = (free(), free());
         let declared = Policy {
             loopback: vec![port],

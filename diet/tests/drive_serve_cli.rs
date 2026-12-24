@@ -1392,11 +1392,8 @@ fn a_drive_server_refuses_a_contradicted_setting_and_takes_a_silent_draft_as_dec
         "{start_line}"
     );
     drop(served);
-    // An unreachable server is refused as one.
-    let gone = Stub::serving(Vec::new()).expect("loopback");
-    let url = gone.url();
-    drop(gone.received());
-    let (code, said) = run_briefly(&url, &["--regimen", &path]);
+    // An unreachable server is refused as one: nobody is ever given this port.
+    let (code, said) = run_briefly("http://127.0.0.1:9/v1", &["--regimen", &path]);
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("not reachable"), "{said}");
 }

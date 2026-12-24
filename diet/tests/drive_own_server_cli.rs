@@ -22,6 +22,11 @@ use diet::client::stub::PATIENCE;
 use serde_json::{Value, json};
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
+
+/// An address where nobody answers. The system gives this port to nobody who
+/// asks for any, so no other test has a server there. One that was bound and
+/// let go could be another's a moment later.
+const NOBODY: &str = "127.0.0.1:9";
 const DIET: &str = env!("CARGO_BIN_EXE_diet");
 
 /// `author:s3cret`, as a browser sends it (base64).
@@ -2121,13 +2126,9 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
     if !sandboxed() {
         return;
     }
-    // A port nothing listens on: bound, then let go.
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let desk = Desk::new();
     for scheme in ["http", "https"] {
-        let (code, error) = refused(&desk, &desk.flags(&format!("{scheme}://{gone}/v1"), &[]));
+        let (code, error) = refused(&desk, &desk.flags(&format!("{scheme}://{NOBODY}/v1"), &[]));
         assert_eq!(code, Some(1), "{error}");
         assert!(
             error.contains("did not answer") && error.contains("server is running"),
@@ -2135,7 +2136,7 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
         );
     }
     let bare: Vec<String> = desk
-        .flags(&format!("http://{gone}/v1"), &[])
+        .flags(&format!("http://{NOBODY}/v1"), &[])
         .into_iter()
         .take(7)
         .collect();
@@ -2221,9 +2222,6 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         )
     );
 
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let missing = kept.at("no-such-file");
     for (endpoint, more, kind, says) in [
         (
@@ -2246,7 +2244,7 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
             "not a list of models",
         ),
         (
-            &format!("http://{gone}/v1"),
+            &format!("http://{NOBODY}/v1"),
             &[],
             "unreachable",
             "did not answer",
@@ -2289,9 +2287,6 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
 /// one, and no command repeats it, nor a key in an address's query.
 #[test]
 fn a_drive_command_shows_no_secret_that_an_address_holds() {
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let desk = Desk::new();
     let run = |subcommand: &str, endpoint: &str| {
         let mut args = if subcommand == "models" {
@@ -2306,8 +2301,8 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
     let me = "me:hunter2";
     for subcommand in ["models", "serve", "check"] {
         for endpoint in [
-            format!("https://{me}@{gone}/v1"),
-            format!("http://{me}@{gone}"),
+            format!("https://{me}@{NOBODY}/v1"),
+            format!("http://{me}@{NOBODY}"),
         ] {
             let said = run(subcommand, &endpoint);
             assert!(
@@ -2315,7 +2310,7 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
                 "{subcommand}: {said}"
             );
         }
-        let said = run(subcommand, &format!("http://{gone}/v1?key=hunter2"));
+        let said = run(subcommand, &format!("http://{NOBODY}/v1?key=hunter2"));
         assert!(
             said.contains("did not answer") && !said.contains("hunter2"),
             "{subcommand}: {said}"
