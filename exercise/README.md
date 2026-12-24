@@ -184,8 +184,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     room when the conversation is too long. When the server keeps refusing
     in a session that goes on from an earlier one, another button lets the
     model go on from its notes alone, which can be read first. A rebuild of
-    the context is one
-    line that says whether the model still has all of the conversation. An MCP
+    the context is one line that says whether it left anything out. An MCP
     server that did not start is named at the top, and one that stops is named
     where that happened, each with the last lines that it wrote. How
     full the context is stands at the top from three quarters on. While the
