@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-trying"
+description = "Enables the stop_trying command without any pre-configured scope."
+commands.allow = ["stop_trying"]
+
+[[permission]]
+identifier = "deny-stop-trying"
+description = "Denies the stop_trying command without any pre-configured scope."
+commands.deny = ["stop_trying"]

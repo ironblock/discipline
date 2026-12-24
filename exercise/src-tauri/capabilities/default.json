@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The page's own window: the drive's credential (drive_authorization) and its notifications (notify), the shell's own pages (kept_setup to go_back: read what is kept without the key, open the system's folder panel, list a server's models, try the MCP servers of a block, start a session, open the setup page, start again, go one page back), the kept sessions (open_sessions: show the list of them, which tells the page that asks nothing; list_sessions to show_session, for the list alone: list them, open one to read, open its folder; old_log and old_file: the log and the pictures of the one that is open; go_on: start a session that goes on from the one that is open, or from one in the list; read_earlier: open the one that the session on this page goes on from), granted to it alone, and the two of Tauri's own commands that the overlay title bar's drag region (the header) uses: the start of a window drag, and the zoom of the window on a double click. None of Tauri's other commands, such as those of its menu, its paths and its events, none of the notification or dialog plugins' own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
+  "description": "The page's own window: the drive's credential (drive_authorization) and its notifications (notify), the shell's own pages (kept_setup to go_back: read what is kept without the key, open the system's folder panel, list a server's models, try the MCP servers of a block, stop that, start a session, open the setup page, start again, go one page back), the kept sessions (open_sessions: show the list of them, which tells the page that asks nothing; list_sessions to show_session, for the list alone: list them, open one to read, open its folder; old_log and old_file: the log and the pictures of the one that is open; go_on: start a session that goes on from the one that is open, or from one in the list; read_earlier: open the one that the session on this page goes on from), granted to it alone, and the two of Tauri's own commands that the overlay title bar's drag region (the header) uses: the start of a window drag, and the zoom of the window on a double click. None of Tauri's other commands, such as those of its menu, its paths and its events, none of the notification or dialog plugins' own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
   "windows": ["main"],
   "permissions": [
     "allow-drive-authorization",
@@ -10,6 +10,7 @@
     "allow-choose-folder",
     "allow-list-models",
     "allow-try-servers",
+    "allow-stop-trying",
     "allow-start-session",
     "allow-open-settings",
     "allow-try-again",

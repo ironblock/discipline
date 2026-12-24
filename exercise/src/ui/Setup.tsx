@@ -18,7 +18,12 @@ export function Setup({ shell }: { readonly shell: Shell }) {
   // The fields as they are now, for a start that waited for an answer, and as they are drawn.
   const now = useRef(EMPTY);
   const [fields, draw] = useState(EMPTY);
-  const happen = (happening: Happening) => draw((now.current = fieldsAfter(now.current, happening)));
+  const happen = (happening: Happening) => {
+    const { tried } = now.current;
+    draw((now.current = fieldsAfter(now.current, happening)));
+    // A try of what is not in the fields any more would go on for minutes, and the next one waits for its end.
+    if (tried.state === 'trying' && tried.at === 'runs' && now.current.tried.state === 'not-tried') stopTrying();
+  };
   // What the page opens with: nothing is drawn before it, so that no field is typed over.
   const [kept, setKept] = useState<Pick<Kept, 'back' | 'instead'>>();
   const [starting, setStarting] = useState(false);
@@ -42,6 +47,13 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     return now.current.asked.state;
   };
 
+  const stopTrying = () => void shell.stopTrying().catch((why: unknown) => setRefused(sentenceOf(why)));
+  /** The person waits no longer. This button goes once the servers are gone, so the keyboard goes on at the one that began the try. */
+  const stopWaiting = () => {
+    happen({ kind: 'stop-trying' });
+    stopTrying();
+    form.current?.querySelector<HTMLElement>(starting ? '.ex-shell__go' : '.ex-setup__tried button')?.focus();
+  };
   /** The last try of the MCP servers, whether it is over or not. */
   const lastTry = useRef<Promise<unknown>>(Promise.resolve());
   /**
@@ -61,6 +73,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     await before;
     // The fields may hold something else by now.
     if (!wanted()) return;
+    happen({ kind: 'try-runs' });
     const { servers, removed, contextWindow } = now.current;
     const said = await shell.tryServers(servers, removed, contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
     happen({ kind: 'tried', ask, said });
@@ -271,7 +284,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
                   Try the servers
                 </button>
               </div>
-              <TriedServers tried={fields.tried} />
+              <TriedServers tried={fields.tried} onStop={stopWaiting} />
             </div>
           ) : null}
         </div>
@@ -376,8 +389,8 @@ function serversHint({ keptServers }: Fields): string {
   return `${adds} Each server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. The model uses its tools without asking you. Add only servers that you trust.`;
 }
 
-/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. */
-function TriedServers({ tried }: { readonly tried: Trying }) {
+/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. While it runs, what may take a while, and the way to wait no longer. */
+function TriedServers({ tried, onStop }: { readonly tried: Trying; readonly onStop: () => void }) {
   const said = tried.state === 'tried' ? tried.said : undefined;
   const servers = said?.ok ? said.servers : [];
   const started = servers.filter((server) => !('failed' in server));
@@ -385,10 +398,17 @@ function TriedServers({ tried }: { readonly tried: Trying }) {
   const wrong = said?.ok === false ? said.error : said?.crowded;
   return (
     <div className="ex-setup__outcome" id="ex-setup-tried">
-      <span role="status">
-        {tried.state === 'trying' ? 'Starting each server once. This can take 30 seconds…' : null}
-        {said?.ok ? outcome(servers) : null}
-      </span>
+      <div className="ex-setup__row">
+        <span role="status">
+          {tried.state === 'trying' ? 'Waiting for each server to start. A download, or a sign-in in your browser, can take a few minutes.' : null}
+          {said?.ok ? outcome(servers) : null}
+        </span>
+        {tried.state === 'trying' && tried.at !== 'waits' ? (
+          <button type="button" aria-disabled={tried.at === 'ends'} onClick={onStop}>
+            {tried.at === 'ends' ? 'Stopping…' : 'Stop waiting'}
+          </button>
+        ) : null}
+      </div>
       {servers.length > 0 ? (
         <ul className="ex-setup__servers">
           {servers.map((server) => (
@@ -422,7 +442,7 @@ function outcome(servers: readonly TriedServer[]): string {
 
 /**
  * One MCP server as a try left it: with its tools to open, which are what a person allows the model, or with what it wrote,
- * where a program often says why it stopped. LATE: it was still waited for when its time was over.
+ * where a program often says why it stopped. LATE: it was still waited for when the waiting ended.
  */
 function TriedLine({ server, late }: { readonly server: TriedServer; readonly late: boolean }) {
   return (
@@ -433,7 +453,7 @@ function TriedLine({ server, late }: { readonly server: TriedServer; readonly la
           <span className="ex-shell__why">
             <Words text={server.failed} />
           </span>
-          {late ? ' The first start may have to download the server. Try once more.' : null}
+          {late ? ' A session that you start now leaves it out. Try the servers again to give it more time.' : null}
           {server.said !== undefined ? (
             <details open>
               <summary>What it wrote</summary>

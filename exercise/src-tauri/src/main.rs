@@ -120,12 +120,13 @@ const PAGE_HEADER: &str = "Exercise-Page";
 
 /// The commands that count from the setup page alone: what is kept, the system's
 /// folder panel, the models of a server at any address, a try of the MCP servers
-/// of a block, which are programs that it names, and a start.
-const OF_THE_SETUP_PAGE: [&str; 5] = [
+/// of a block, which are programs that it names, the end of that, and a start.
+const OF_THE_SETUP_PAGE: [&str; 6] = [
     "kept_setup",
     "choose_folder",
     "list_models",
     "try_servers",
+    "stop_trying",
     "start_session",
 ];
 
@@ -203,6 +204,10 @@ struct Now {
     again: bool,
     /// The project folder that the setup page shows.
     picked: Option<String>,
+    /// The try of the MCP servers that it asked for last, with its program once that
+    /// is started. The program goes on for as long as its input is open. So it ends
+    /// the servers when this is dropped, and also when the app is gone.
+    trying: Option<Option<CommandChild>>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
     titlebar: Option<f64>,
     /// The page that the shell shows now ([`Now::address`]).
@@ -218,8 +223,10 @@ struct Now {
 impl Now {
     /// The address of PAGE, which the shell shows now, with a token that no page
     /// before it has. That page's own is worth nothing from here on, so this comes
-    /// with whatever PAGE may ask for, and before the window is sent there.
+    /// with whatever PAGE may ask for, and before the window is sent there. What the
+    /// page before it still tries ends.
     fn address(&mut self, page: &str) -> String {
+        self.trying = None;
         self.shown = Some(page.to_owned());
         self.token = setup::token().ok();
         self.way = Way::Sent;
@@ -377,6 +384,14 @@ impl Now {
             Ok(())
         } else {
             Err("The settings are not open.".to_owned())
+        }
+    }
+
+    /// PROGRAM makes the try that the setup page has asked for. When the page waits
+    /// for none any more, its input ends here.
+    fn tries(&mut self, program: CommandChild) {
+        if let Some(trying) = &mut self.trying {
+            *trying = Some(program);
         }
     }
 
@@ -541,6 +556,9 @@ struct Shell {
     /// so that no sidecar is left without a holder. The app's exit waits for
     /// it on the main thread, so nobody asks that thread for anything here.
     handover: Mutex<()>,
+    /// Held while MCP servers are tried, until they are gone. The next try and the
+    /// next session wait for that, since a server may want the same port again.
+    tried: tauri::async_runtime::Mutex<()>,
 }
 
 /// The state's lock, whatever a thread that held it came to.
@@ -762,7 +780,9 @@ async fn ask_models(
 
 /// What the MCP servers of a block offer, or why one does not start, as
 /// `diet-drive mcp-tools` says it: it starts each of them for the project folder
-/// that the page shows, and ends them. The block is the one that a start would keep:
+/// that the page shows, and ends them. It waits until each has listed its tools or
+/// has ended, for ten minutes at most, or until the page waits no longer
+/// ([`stop_trying`]) or is gone. The block is the one that a start would keep:
 /// SERVERS is what the page's field holds, and REMOVED names the kept servers that go.
 /// `CONTEXT_WINDOW` is the one that the page shows, which their tools take a part of.
 #[tauri::command]
@@ -781,6 +801,14 @@ async fn try_servers(
         .unwrap_or_else(|why| setup::not_tried(&why))
 }
 
+/// The setup page waits no longer for the MCP servers that it tries. [`try_servers`]
+/// says what came of them by then, once they are gone.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn stop_trying(app: AppHandle) {
+    now(&app).trying = None;
+}
+
 /// [`try_servers`]. The block is in no file yet, so `diet-drive` reads it from its
 /// stdin.
 async fn ask_servers(
@@ -788,14 +816,20 @@ async fn ask_servers(
     page: &Page,
     (block, window): (&str, Option<u64>),
 ) -> Result<serde_json::Value, String> {
-    let folder = page.now(app)?.picked.clone();
+    let folder = {
+        let mut now = page.now(app)?;
+        now.trying = Some(None);
+        now.picked.clone()
+    };
     // The person's shell is asked first, away from the thread that others await on.
     let _ = spawn_blocking(login_shell::env).await;
+    let shell = app.state::<Shell>();
+    let _alone = shell.tried.lock().await;
     let args = setup::servers_args(folder.as_deref(), window);
     let (events, mut child) = diet_drive(app, args)?;
-    let _ = child.write(block.as_bytes());
-    // The block ends where the pipe closes.
-    drop(child);
+    let _ = child.write(&setup::held_open(block));
+    // The page may be gone by now, and the input ends here then.
+    let _ = page.now(app).map(|mut now| now.tries(child));
     let printed = printed(events).await;
     Ok(setup::servers_answer(
         printed.first().map_or(&[], Vec::as_slice),
@@ -1136,6 +1170,7 @@ fn main() {
             choose_folder,
             list_models,
             try_servers,
+            stop_trying,
             start_session,
             open_settings,
             try_again,
@@ -1587,9 +1622,11 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
     let titlebar = now(app).titlebar;
     let earlier = look_for_earlier(app);
     let has_earlier = || earlier.recv_timeout(EARLIER_WAIT).unwrap_or(false);
-    // Before the handover, since the person's shell may take a while to answer.
+    // Before the handover, since the person's shell may take a while to answer, and
+    // the servers that the last page tried a while to end.
     if !matches!(drive, Drive::Remote(_)) {
         login_shell::env();
+        drop(app.state::<Shell>().tried.blocking_lock());
     }
     let events = {
         let shell = app.state::<Shell>();
@@ -2997,6 +3034,47 @@ mod tests {
         assert_eq!(now.page.as_deref(), Some("second"));
     }
 
+    /// What the setup page tries goes on until the page waits no longer, whether its
+    /// program has started by then or not. It also ends when the shell shows another
+    /// page. The program is told by the end of its input, here `sh` in its place.
+    #[test]
+    fn a_try_ends_when_the_setup_page_waits_no_longer_or_is_gone() {
+        let program = || {
+            let nowhere = Path::new("none");
+            let (held, events) = sidecar_of(String::new(), "cat > /dev/null; exit 7", nowhere);
+            (held.child, events)
+        };
+        let ended = |mut events: Receiver<CommandEvent>| {
+            let given_up = later();
+            while Instant::now() < given_up {
+                if let Ok(CommandEvent::Terminated(exited)) = events.try_recv() {
+                    return exited.code;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+        let mut now = Now::default();
+        now.open_settings(None);
+        let stop: fn(&mut Now) = |now| now.trying = None;
+        let leave: fn(&mut Now) = |now| drop(now.address("index.html?shell=sessions"));
+        for ends in [stop, leave] {
+            let (child, mut events) = program();
+            now.trying = Some(None);
+            now.tries(child);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(events.try_recv().is_err(), "it goes on");
+            ends(&mut now);
+            assert_eq!(ended(events), Some(7));
+        }
+        // The person stopped before it was there.
+        let (child, events) = program();
+        now.trying = Some(None);
+        stop(&mut now);
+        now.tries(child);
+        assert_eq!(ended(events), Some(7));
+    }
+
     /// The setup page is left by its own buttons alone: a start that ends
     /// meanwhile waits behind it, and asking for it again does not empty it.
     #[test]
@@ -3405,6 +3483,7 @@ mod tests {
                 "allow-choose-folder",
                 "allow-list-models",
                 "allow-try-servers",
+                "allow-stop-trying",
                 "allow-start-session",
                 "allow-open-settings",
                 "allow-try-again",

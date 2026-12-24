@@ -198,6 +198,19 @@ describe('the MCP servers', () => {
     expect(after([pasted, trying, over, said]).tried).toEqual({ state: 'not-tried' });
   });
 
+  it('are waited for until the person stops that, and what came of them by then is heard', () => {
+    const [trying, said] = tried(STARTS) as [Happening, Happening];
+    const at = (...happenings: Happening[]) => {
+      const { tried } = after([pasted, trying, ...happenings]);
+      return tried.state === 'trying' ? tried.at : tried.state;
+    };
+    const [runs, stop]: Happening[] = [{ kind: 'try-runs' }, { kind: 'stop-trying' }];
+    // The servers of the try before it may still end.
+    expect([at(), at(runs!), at(runs!, stop!), at(runs!, stop!, said)]).toEqual(['waits', 'runs', 'ends', 'tried']);
+    // A stop that comes late stops nothing.
+    expect(at(runs!, said, stop!)).toBe('tried');
+  });
+
   it('let a session start without one that failed, and never with too many tools or a text that is none', () => {
     const at = (said: Tried) => after([pasted, ...tried(said)]).tried;
     const failed: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It stopped before it listed its tools.' }] };
@@ -211,7 +224,7 @@ describe('the MCP servers', () => {
   });
 
   it('let a session start without the ones that said nothing, which it would wait for again', () => {
-    const one: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It did not list its tools within 30 seconds.' }], late: ['notes'] };
+    const one: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It did not list its tools within 10 minutes.' }], late: ['notes'] };
     const known = after([pasted, ...tried(one)]);
     expect(entered(known).without).toEqual(['notes']);
     // The block that is typed over it has none that is known.

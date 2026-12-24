@@ -9,6 +9,7 @@ fn main() {
             "choose_folder",
             "list_models",
             "try_servers",
+            "stop_trying",
             "start_session",
             "open_settings",
             "try_again",

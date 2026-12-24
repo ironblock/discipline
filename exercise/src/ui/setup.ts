@@ -36,8 +36,11 @@ export type Asked =
 
 export type Trying =
   | { readonly state: 'not-tried' }
-  /** `ask` is the try under way: what an earlier one says is not heard. */
-  | { readonly state: 'trying'; readonly ask: symbol }
+  /**
+   * `ask` is the try under way: what an earlier one says is not heard. It `waits` until the servers of the one before it are
+   * gone, and `runs` then, until the person stops it. It `ends` once those that had not answered are gone.
+   */
+  | { readonly state: 'trying'; readonly ask: symbol; readonly at: 'waits' | 'runs' | 'ends' }
   | { readonly state: 'tried'; readonly said: Tried };
 
 export const EMPTY: Fields = {
@@ -70,6 +73,8 @@ export type Happening =
   | { readonly kind: 'servers'; readonly servers: string }
   | { readonly kind: 'remove-server'; readonly name: string }
   | { readonly kind: 'trying'; readonly ask: symbol }
+  | { readonly kind: 'try-runs' }
+  | { readonly kind: 'stop-trying' }
   | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried };
 
 /** NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. */
@@ -128,7 +133,10 @@ function changed(now: Fields, happening: Happening): Fields {
     case 'remove-server':
       return { ...now, keptServers: now.keptServers.filter((name) => name !== happening.name), removed: [...now.removed, happening.name] };
     case 'trying':
-      return { ...now, tried: { state: 'trying', ask: happening.ask } };
+      return { ...now, tried: { state: 'trying', ask: happening.ask, at: 'waits' } };
+    case 'try-runs':
+    case 'stop-trying':
+      return now.tried.state === 'trying' ? { ...now, tried: { ...now.tried, at: happening.kind === 'try-runs' ? 'runs' : 'ends' } } : now;
     case 'tried':
       if (now.tried.state !== 'trying' || now.tried.ask !== happening.ask) return now;
       return { ...now, tried: { state: 'tried', said: happening.said } };
