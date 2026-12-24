@@ -24522,7 +24522,7 @@ pub(in crate::drive) mod tests {
     }
 
     /// What a cut call is told names the tools that write a file where the
-    /// session has them, and none that it has not: a call of one ends the turn.
+    /// session has them, and none that it has not: a call of one does nothing.
     #[test]
     fn a_cut_off_call_is_told_of_no_tool_that_is_not_there() {
         let told = |surface: tool_loop::ToolSurface| tool_loop::cut_off_text(&surface.tools());
@@ -41411,17 +41411,17 @@ pub(in crate::drive) mod tests {
     /// #1200: once a request that held it was answered, it stays, whatever the
     /// server refuses later. That may be the next message's request, after one
     /// that met a busy server. Or the turn failed in the answer and ends on the
-    /// step before it: the output cap cut the answer off, or it called a tool
-    /// that is not there, under the id that the step's own call came with.
+    /// step before it: the output cap cut the answer off, or it made a call
+    /// without a name, under the id that the step's own call came with.
     #[test]
     fn what_an_answered_request_held_stays_when_a_message_is_refused_by_the_server() {
         let busy = Step::Reject(503, "busy".to_owned());
         let cut_off = Step::FinishReason("length".to_owned());
-        let no_tool = Step::call(0, "call-1", "no_such_tool", "{}");
+        let no_name = Step::call(0, "call-1", "", "{}");
         for (why, first, before) in [
             ("busy", busy, &["go on"][..]),
             ("cut off", cut_off, &[]),
-            ("no such tool", no_tool, &[]),
+            ("no name", no_name, &[]),
         ] {
             let tree = scratch("after-an-answer");
             let session = after_a_step(&tree, (Some(first), "a clean note"), |session| {
