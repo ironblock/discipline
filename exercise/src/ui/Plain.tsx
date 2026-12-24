@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 
 import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
+import { picturesIn } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
@@ -14,7 +15,7 @@ import { count, size } from './format.ts';
 import { EarlierSessions } from './GoesOn.tsx';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -199,8 +200,31 @@ function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly o
             </button>
           ) : null}
         </p>
+      ) : node.unseen !== undefined ? (
+        <Unseen says={picturesRefused(picturesIn(node.files))} said={node.unseen} />
       ) : null}
+      {node.olderUnseen !== undefined ? <Unseen says={OLDER_REFUSED} said={node.olderUnseen} /> : null}
     </div>
+  );
+}
+
+/** Which pictures the model does not have, as the line SAYS it. It opens to what the server SAID as it refused them. */
+function Unseen({ says, said }: { readonly says: string; readonly said: string }) {
+  const [open, setOpen] = useState(false);
+  if (said === '')
+    return (
+      <p className="ex-mark" data-lost="">
+        {says}
+      </p>
+    );
+  return (
+    <>
+      <button type="button" className="ex-line" data-lost="" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Arrow />
+        <span>{says}</span>
+      </button>
+      {open ? <p className="ex-under ex-output">The server said: {said}</p> : null}
+    </>
   );
 }
 
@@ -540,6 +564,8 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
         <p className="ex-mark" data-lost="">
           The model does not have what this gave, because the server refused it.
         </p>
+      ) : node.unseen !== undefined ? (
+        <Unseen says={picturesRefused(picturesIn(node.files))} said={node.unseen} />
       ) : null}
     </div>
   );

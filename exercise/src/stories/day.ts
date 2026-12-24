@@ -4,7 +4,7 @@
  */
 
 import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST, holding } from '../drive/log.ts';
-import type { LogLine } from '../drive/log.ts';
+import type { FileRef, LogLine } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import type { Session } from '../session/fold.ts';
 
@@ -20,6 +20,8 @@ export interface Call {
 }
 
 export interface Step {
+  /** The server refuses the pictures of its request, in these words, and it goes again without them. */
+  readonly refuses?: string;
   readonly thinks?: string;
   readonly says?: string;
   readonly calls?: readonly Call[];
@@ -42,7 +44,7 @@ export class Day {
   constructor(more: Loose = {}) {
     this.put({
       kind: 'session.start',
-      version: 59,
+      version: 60,
       opened: 1790000000000,
       model: 'my-model',
       substrate: 'own-server',
@@ -78,9 +80,10 @@ export class Day {
     return this;
   }
 
-  step({ thinks, says, calls = [], ends = {}, so }: Step): this {
+  step({ refuses, thinks, says, calls = [], ends = {}, so }: Step): this {
     const turn = this.#turn;
     const request = this.put({ kind: 'request', lane: 'trunk', turn });
+    if (refuses !== undefined) this.put({ kind: 'request.retried', request, status: 400, attempt: 1, wait_ms: 0, image_refused: refuses });
     if (typeof so === 'object') {
       this.put({ kind: 'progress', request, total: so.of, cache: 0, processed: so.reads, time_ms: 4_000 }, 4_000);
       return this;
@@ -141,6 +144,38 @@ export class Day {
   session(): Session {
     return fold(this.log);
   }
+}
+
+/** What a server says that takes no pictures. */
+export const NO_PICTURES = 'At most 0 image(s) may be provided in one prompt.';
+
+/**
+ * A server that refuses pictures, FILES: with the person's message, with what the model reads, and with what they say while
+ * it works. In a second turn it refuses the rest of the request too, so the model has nothing of what stood in it.
+ */
+export function picturesRefused(...files: readonly FileRef[]): Day {
+  const one = { files: files.slice(0, 1) };
+  const reads = (path: string): Step => ({ says: 'I look at it.', calls: [{ name: 'read', args: { path }, gave: { shown: '', ...one } }] });
+  const day = new Day()
+    .asks('Make the scene look like this.', { files })
+    .step({ refuses: NO_PICTURES, ...reads('shots/scene.png') })
+    .adds('The shadows are the hard part.', true, one)
+    .step({ refuses: NO_PICTURES, says: 'I cannot see pictures here. Say in words what is different.' })
+    .ends()
+    .asks('Then compare it with the old one.')
+    .step(reads('shots/old.png'))
+    .adds('This is an older one still.', true, one);
+  const request = day.put({ kind: 'request', lane: 'trunk', turn: 2 });
+  day.put({ kind: 'request.retried', request, status: 400, attempt: 1, wait_ms: 0, image_refused: NO_PICTURES });
+  day.put({ kind: 'request.failed', request, reason: 'server', message: 'The model server does not allow this request (HTTP 403).', status: 403, partial: '' });
+  return day.ends('failed');
+}
+
+/** Another model of the server refuses the pictures, FILES, that the one before it had taken. */
+export function olderPicturesRefused(...files: readonly FileRef[]): Day {
+  const day = new Day().asks('Make the scene look like this.', { files }).step({ says: 'The light has to come from the left.' }).ends();
+  day.put({ kind: 'model.changed', from: 'my-model', to: 'small-model', window: 65_536, window_by: 'reported' });
+  return day.asks('And how long is the shadow?').step({ refuses: NO_PICTURES, says: 'I cannot see the picture.' }).ends();
 }
 
 /** A command that printed more than the session keeps, and one in the background that was stopped for how much it printed. */

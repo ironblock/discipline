@@ -8,8 +8,8 @@ import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { DEFAULT_EFFORT } from './levels.ts';
-import { FileResults } from './Files.tsx';
-import { earlierGone, keepsRefusing, serverGone } from './plain.ts';
+import { FileResults, Unseen } from './Files.tsx';
+import { earlierGone, keepsRefusing, OLDER_REFUSED, serverGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
@@ -137,7 +137,8 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
     >
       <Prose text={node.text} kind="ask" />
       {/* What the operator attached (#372): the screenshot, from its checked bytes, under the words. */}
-      {node.files ? <FileResults files={node.files} label="what the operator attached" /> : null}
+      {node.files ? <FileResults files={node.files} label="what the operator attached" unseen={node.outOfContext === undefined ? node.unseen : undefined} /> : null}
+      {node.olderUnseen !== undefined ? <Unseen says={OLDER_REFUSED} said={node.olderUnseen} /> : null}
       {/* What the harness sent after the ask (#574), in the order it did (#619): never the operator's words. */}
       {node.phaseNoted ? <HarnessNote note="phase" label="harness · phase ground rules" text={node.phaseNoted} /> : null}
       {node.delivered ? <HarnessNote note="delivered" label={`harness · fork delivery · ${node.delivered.framing}`} text={node.delivered.text} /> : null}

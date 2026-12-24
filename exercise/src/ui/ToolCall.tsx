@@ -241,7 +241,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}
-      {node.files ? <FileResults files={node.files} /> : null}
+      {node.files ? <FileResults files={node.files} unseen={node.leftOut ? undefined : node.unseen} /> : null}
       {node.keptInPart ? <p className="ex-pruned">{`it printed ${size(node.keptInPart.printed)} · the file holds the beginning of that, ${size(node.keptInPart.kept)}`}</p> : null}
       {/* What a self-capture call did to working memory (#619): its outcome, and the entries it wrote or why not. */}
       {/* A phase proposal the operator ruled on (#651): how. */}

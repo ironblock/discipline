@@ -31,7 +31,7 @@ import { SessionView } from '../ui/SessionView.tsx';
 import type { SessionViewProps } from '../ui/SessionView.tsx';
 import { Titlebar } from '../ui/titlebar.ts';
 import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
-import { Day, flag, muchPrinted } from './day.ts';
+import { Day, flag, muchPrinted, NO_PICTURES, olderPicturesRefused, picturesRefused } from './day.ts';
 import { plainly } from './plainly.ts';
 
 /** What the page asked the drive for, in order. */
@@ -836,6 +836,54 @@ export const Picture: Story = {
     await expect(places()).toEqual([192, 192]);
     await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-picture > img')).toHaveLength(2));
     await expect(places()).toEqual([192, 192]);
+    await plainly(canvasElement);
+  },
+};
+
+/** The model server refused the pictures: the person sees it at each one, and can read what the server said. A message that the model has nothing of says only that. */
+export const PictureRefused: Story = {
+  name: 'pictures that the model did not get, because its server refused them',
+  args: {
+    session: () => picturesRefused(SCENE_REF, { ...SCENE_REF, path: 'shots/before.png' }).session(),
+    files,
+  },
+  play: async ({ canvasElement }) => {
+    const marks = [...canvasElement.querySelectorAll<HTMLElement>('[data-lost]')];
+    const one = 'The model did not get this picture, because the model server refused it.';
+    await expect(marks.map((mark) => [mark.parentElement!.className, mark.textContent])).toEqual([
+      ['ex-said', 'The model did not get these pictures, because the model server refused them.'],
+      ['ex-did', one],
+      ['ex-said', one],
+      ['ex-did', 'The model does not have what this gave, because the server refused it.'],
+      ['ex-said', 'The model does not have this message, because the server refused it.Put it back in the box'],
+    ]);
+    // Each picture is there to see, as before.
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-picture > img')).toHaveLength(6));
+    // The words of the server are behind each line, by the keyboard too.
+    marks[0]!.focus();
+    await userEvent.keyboard('{Enter}');
+    await userEvent.click(marks[1]!);
+    for (const mark of marks.slice(0, 2)) await expect(mark.nextElementSibling?.textContent).toBe(`The server said: ${NO_PICTURES}`);
+    await expect(marks[2]).toHaveAttribute('aria-expanded', 'false');
+    // In a narrow window the sentence takes the lines that it needs.
+    canvasElement.style.width = '380px';
+    for (const mark of marks) await expect(mark.scrollWidth).toBeLessThanOrEqual(mark.clientWidth);
+    canvasElement.style.width = '';
+    await plainly(canvasElement);
+  },
+};
+
+/** A model that takes no pictures meets a conversation that has one. The person sees it under the message that found it out. */
+export const OlderPictureRefused: Story = {
+  name: 'pictures from before that another model does not get',
+  args: { session: () => olderPicturesRefused(SCENE_REF).session(), files },
+  play: async ({ canvasElement }) => {
+    const [first, second] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-said')];
+    await expect(first!.querySelector('[data-lost]')).toBeNull();
+    const mark = second!.querySelector<HTMLElement>('[data-lost]')!;
+    await expect(mark.textContent).toBe('The model does not have the older pictures, because the model server refused them.');
+    await userEvent.click(mark);
+    await expect(mark.nextElementSibling?.textContent).toBe(`The server said: ${NO_PICTURES}`);
     await plainly(canvasElement);
   },
 };

@@ -40,7 +40,7 @@ use serde_json::Value;
 use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
-use super::compatible::{Compatible, Level, Refused, Takes};
+use super::compatible::{Compatible, Fields, Refused};
 use super::shape::{Dialect, RequestShape};
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
@@ -331,6 +331,11 @@ pub enum Piece<'a> {
         wait_ms: u64,
         /// The level of effort that was refused, when that is why.
         level: Option<LevelRefused<'a>>,
+        /// What the server said, when it refused images that the request carried:
+        /// the ones that came since the model's last message, where there are any,
+        /// and else all. Words go in the place of each from here on
+        /// ([`super::compatible::UNSEEN`]).
+        images: Option<&'a str>,
     },
     /// One fragment of a call the model is making: `delta.tool_calls[i]`,
     /// exactly as the server sent it (#298 T11). Never answer text: the
@@ -423,10 +428,6 @@ pub struct HttpStream {
     /// A server nobody registered, and what it has been seen to take.
     compatible: Option<Arc<Compatible>>,
 }
-
-/// What a server nobody registered is sent: the fields it takes, and the level
-/// of effort it is asked at.
-type Fields<'a> = (Takes, Option<Level<'a>>);
 
 /// How a session on a hosted API, or on the operator's own server, retries a
 /// 429 or 529 (#555), as its regimen declares: `api_retries` and
@@ -1110,7 +1111,9 @@ impl HttpStream {
     /// that is taken, and only the estimate that sized the cap was short.
     ///
     /// A refused level of effort is announced with the resend, since the
-    /// session goes on at another.
+    /// session goes on at another. So is a refused image, since nothing else says
+    /// that the model did not get it. An image that is new to the model is tried
+    /// also where another was refused before.
     ///
     /// A 429 or 529 is retried as a hosted API's is, under the policy the
     /// regimen declares (#555): it says nothing of what the request carried.
@@ -1123,6 +1126,7 @@ impl HttpStream {
         let (mut attempt, mut limited) = (0, 0);
         let mut overflowed: Option<(Ended, Option<u64>)> = None;
         let mut level = shape.effort().map(str::to_owned);
+        let mut tried = super::compatible::new_images(shape);
         loop {
             let sent = if overflowed.is_some() {
                 server.takes(&shape.model).uncapped()
@@ -1132,11 +1136,12 @@ impl HttpStream {
             let at = level
                 .as_deref()
                 .map(|name| server.level(&shape.model, name));
+            let left_out = server.left_out(&shape.model, &tried);
             let (mut seen, mut answers) = (None, false);
             // Read as the server wrote it: a header's value may be a word that a
             // refusal is read by. Nothing of it leaves this loop unhidden.
             let ended = self.attempt(
-                (shape, Some((sent, at)), deadline, cancel),
+                (shape, Some((sent, at, &left_out)), deadline, cancel),
                 &mut |piece| {
                     if !std::mem::replace(&mut answers, true) {
                         server.has_level(level.as_deref());
@@ -1145,19 +1150,24 @@ impl HttpStream {
                 },
                 (false, &mut seen),
             )?;
-            let mut refused = None;
+            let (mut refused, mut images) = (None, None);
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
-                    let learned = server.learned(shape, (*status, body), (sent, at));
+                    let fields = (sent, at, &left_out);
+                    let learned = server.learned(shape, (*status, body), fields);
+                    let said = || match self.hiding(ended.clone()) {
+                        Ended::Rejected { body, .. } => super::compatible::words(&body),
+                        _ => String::new(),
+                    };
+                    if learned == Some(Refused::Images) {
+                        tried.clear();
+                        images = Some(said());
+                    }
                     if learned == Some(Refused::Level)
                         && let Some(no) = level.take()
                     {
-                        let said = match self.hiding(ended.clone()) {
-                            Ended::Rejected { body, .. } => super::compatible::words(&body),
-                            _ => String::new(),
-                        };
                         level = server.instead_of(&no);
-                        refused = Some((no, said));
+                        refused = Some((no, said()));
                     }
                     let again = learned.is_some();
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
@@ -1186,6 +1196,7 @@ impl HttpStream {
                         to: level.as_deref(),
                         said,
                     }),
+                    images: images.as_deref(),
                 });
                 if !waited(wait, cancel) {
                     return Ok(Ended::Cancelled);
@@ -1255,6 +1266,7 @@ impl Streaming for HttpStream {
                 attempt,
                 wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
                 level: None,
+                images: None,
             });
             if !waited(wait, cancel) {
                 return Ok(Ended::Cancelled);
@@ -1818,6 +1830,9 @@ pub enum Step {
     /// and go on as if it had been sent again at the other: none is the
     /// server's own.
     RefuseLevel(String, Option<String>),
+    /// Refuse the images that the request carries, in these words, and go on as
+    /// if it had been sent again with others in the place of each.
+    RefuseImages(String),
     /// Report these timings when the call finishes.
     Timings(Timings),
     /// A prefill progress frame.
@@ -1951,6 +1966,15 @@ impl Streaming for Canned {
                         to: to.as_deref(),
                         said: &said,
                     }),
+                    images: None,
+                }),
+                Step::RefuseImages(said) => on_delta(Piece::Retried {
+                    status: 400,
+                    retry_after: None,
+                    attempt: 1,
+                    wait_ms: 0,
+                    level: None,
+                    images: Some(&said),
                 }),
                 Step::Progress(progress) => on_delta(Piece::Progress(progress)),
                 Step::Timings(measured) => timings = Some(measured),

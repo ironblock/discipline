@@ -3,9 +3,11 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { read } from '../drive/files.ts';
 import type { Checked, FileSource } from '../drive/files.ts';
 import type { FileRef } from '../drive/log.ts';
+import { picturesIn } from '../session/fold.ts';
 import { rowsOf } from './diff.ts';
 import type { Row } from './diff.ts';
 import { size } from './format.ts';
+import { picturesRefused } from './plain.ts';
 import './files.css';
 
 /** Where this session's files are read from, by digest (#372). Absent: none can be. */
@@ -17,21 +19,30 @@ export const FilesContext = createContext<FileSource | undefined>(undefined);
  * to its digest (`files.ts`), never from its path. What cannot be drawn says
  * why, under the reference: withheld from the publication, not found, bytes
  * that are not the digest, bytes that do not open as an image, or a source
- * that cannot be asked.
+ * that cannot be asked. UNSEEN is what the server said as it refused the pictures,
+ * where the model did not get them.
  */
-export function FileResults({ files, label = 'the files it wrote' }: { readonly files: readonly FileRef[]; readonly label?: string }) {
+export function FileResults({ files, label = 'the files it wrote', unseen }: { readonly files: readonly FileRef[]; readonly label?: string; readonly unseen?: string | undefined }) {
   return (
-    <ul className="ex-files" aria-label={label}>
-      {files.map((file) => (
-        <li key={`${file.sha256}/${file.path}`} className="ex-file">
-          {file.media_type.startsWith('image/') ? <CheckedImage file={file} /> : null}
-          <span className="ex-file__ref" title={`sha256 ${file.sha256}`}>
-            {file.path} · {file.media_type} · {size(file.bytes)} · {file.sha256.slice(0, 12)}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="ex-files" aria-label={label}>
+        {files.map((file) => (
+          <li key={`${file.sha256}/${file.path}`} className="ex-file">
+            {file.media_type.startsWith('image/') ? <CheckedImage file={file} /> : null}
+            <span className="ex-file__ref" title={`sha256 ${file.sha256}`}>
+              {file.path} · {file.media_type} · {size(file.bytes)} · {file.sha256.slice(0, 12)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {unseen !== undefined ? <Unseen says={picturesRefused(picturesIn(files))} said={unseen} /> : null}
+    </>
   );
+}
+
+/** Which pictures the model does not have, as the line SAYS it, and what the server SAID as it refused them. */
+export function Unseen({ says, said }: { readonly says: string; readonly said: string }) {
+  return <p className="ex-files__unseen">{said === '' ? says : `${says} The server said: ${said}`}</p>;
 }
 
 export type Reading = { readonly kind: 'reading' } | { readonly kind: 'unreadable' } | { readonly kind: 'unopened' } | Checked;

@@ -1323,6 +1323,7 @@ fn ridden_steps(messages: &[Message]) -> (Vec<Message>, Vec<Step>) {
                 .collect(),
             after: (joined(at + 1), None),
             unrebuilt: None,
+            unseen: false,
         })
         .collect();
     (joined(0), steps)
@@ -1501,6 +1502,9 @@ struct Step {
     /// Why a result's image could not be read back, from the first that
     /// could not: every head that carries the step names it (#557).
     unrebuilt: Option<String>,
+    /// Whether the server refused the images in its results, in the request that
+    /// carried them first (v60): the model never got one of them.
+    unseen: bool,
 }
 
 /// What the operator said while a turn ran and joined it at one place (v53),
@@ -1530,9 +1534,10 @@ impl Step {
     /// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers
     /// returned being kept in the folder `kept_in`.
     fn collapse(&mut self, kept_in: Option<&str>) {
+        let by = (kept_in, self.unseen);
         for (call, shown) in &mut self.calls {
             if let Some(shown) = shown {
-                *shown = super::mcp_servers::collapsed(&call.name, shown, kept_in);
+                *shown = super::mcp_servers::collapsed(&call.name, shown, by);
             }
         }
     }
@@ -2139,7 +2144,6 @@ impl<'a> Walk<'a> {
             // row names its cap.
             | Line::TrunkClamped { .. }
             | Line::TrunkWaited { .. }
-            | Line::RequestRetried { .. }
             // The operator's flag, and a model patch refused over the
             // operator's entry (#150): the meditation row names what was carried.
             | Line::Flag { .. }
@@ -2152,6 +2156,20 @@ impl<'a> Walk<'a> {
             // The trunk's own self-capture patch (#609): no fork row to
             // count it on, as its `capture` line has none.
             | Line::Patch { fork: None, .. } => self.no_row(line),
+            // A request sent again. Where the server refused images of the trunk's,
+            // the last step's are among them.
+            Line::RequestRetried {
+                request,
+                image_refused,
+                ..
+            } => {
+                let turn = self.turn_of.get(request);
+                let steps = turn.and_then(|turn| self.steps.get_mut(turn));
+                if let Some(step) = steps.and_then(|steps| steps.last_mut()) {
+                    step.unseen |= image_refused.is_some();
+                }
+                self.no_row(line);
+            }
             Line::Grade { .. } => self.graded(line),
             // A turn taken back (#1180): none of its lines is walked, and the
             // turn after it has its number.
@@ -3179,6 +3197,7 @@ impl<'a> Walk<'a> {
                 calls: Vec::new(),
                 after: Joined::default(),
                 unrebuilt: None,
+                unseen: false,
             });
             return;
         }
@@ -3916,6 +3935,7 @@ mod tests {
                 retry_after: None,
                 attempt: 1,
                 wait_ms: 5,
+                image_refused: None,
             },
         ]);
         let projection = project(&numbered(events), &regime(), None).expect("projected");

@@ -223,9 +223,10 @@ mod tests {
         };
         let read = serde_json::json!({"path": "a.txt", "content": "half"});
         let of = |body: &str| -> serde_json::Value { serde_json::from_str(body).expect("JSON") };
+        let no_images = std::collections::BTreeSet::new();
         for body in [
             wire::streaming_body(&shape),
-            wire::compatible_body(&shape, (compatible::Takes::default(), None)),
+            wire::compatible_body(&shape, (compatible::Takes::default(), None, &no_images)),
         ] {
             for message in of(&body)["messages"].as_array().expect("messages") {
                 let sent = &message["tool_calls"][0]["function"];

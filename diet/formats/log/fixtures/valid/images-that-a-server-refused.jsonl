@@ -1,0 +1,40 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"my-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"version":60}
+{"files":[{"bytes":48213,"media_type":"image/png","path":"files/1111111111111111111111111111111111111111111111111111111111111111","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}],"kind":"ask","seq":1,"t":5,"text":"What does this error say?","turn":1}
+{"from":"awaiting","kind":"settlement","seq":2,"t":10,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":3,"t":15,"turn":1}
+{"finish_reason":"stop","kind":"response","seq":4,"t":20,"text":"It says that the port is taken.","to_request":3}
+{"kind":"turn.settled","reason":"final","seq":5,"t":25,"turn":1}
+{"from":"turn","kind":"settlement","seq":6,"t":30,"to":"awaiting"}
+{"files":[{"bytes":48213,"media_type":"image/png","path":"files/2222222222222222222222222222222222222222222222222222222222222222","sha256":"2222222222222222222222222222222222222222222222222222222222222222"}],"kind":"ask","seq":7,"t":35,"text":"And this one?","turn":2}
+{"from":"awaiting","kind":"settlement","seq":8,"t":40,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":9,"t":45,"turn":2}
+{"attempt":1,"image_refused":"At most 1 image(s) may be provided in one prompt.","kind":"request.retried","request":9,"seq":10,"status":400,"t":50,"wait_ms":0}
+{"finish_reason":"stop","kind":"response","seq":11,"t":55,"text":"I cannot see the second picture.","to_request":9}
+{"kind":"turn.settled","reason":"final","seq":12,"t":60,"turn":2}
+{"from":"turn","kind":"settlement","seq":13,"t":65,"to":"awaiting"}
+{"kind":"ask","seq":14,"t":70,"text":"Look at shot.png, then.","turn":3}
+{"from":"awaiting","kind":"settlement","seq":15,"t":75,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":16,"t":80,"turn":3}
+{"finish_reason":"tool_calls","kind":"response","seq":17,"t":85,"text":"","to_request":16}
+{"arguments":"{\"path\":\"shot.png\"}","files":[{"bytes":48213,"media_type":"image/png","path":"files/3333333333333333333333333333333333333333333333333333333333333333","sha256":"3333333333333333333333333333333333333333333333333333333333333333"}],"id":"call-3","kind":"tool_call","name":"read","outcome":"ran","request":16,"seq":18,"shown":"","t":90,"turn":3}
+{"kind":"request","lane":"trunk","seq":19,"t":95,"turn":3}
+{"attempt":1,"image_refused":"At most 1 image(s) may be provided in one prompt.","kind":"request.retried","request":19,"seq":20,"status":400,"t":100,"wait_ms":0}
+{"finish_reason":"stop","kind":"response","seq":21,"t":105,"text":"I cannot see that one either.","to_request":19}
+{"kind":"turn.settled","reason":"final","seq":22,"t":110,"turn":3}
+{"from":"turn","kind":"settlement","seq":23,"t":115,"to":"awaiting"}
+{"from":"my-model","kind":"model.changed","seq":24,"t":120,"to":"another-model","window":65536,"window_by":"reported"}
+{"kind":"ask","seq":25,"t":125,"text":"What do the pictures show?","turn":4}
+{"from":"awaiting","kind":"settlement","seq":26,"t":130,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":27,"t":135,"turn":4}
+{"attempt":1,"image_refused":"another-model is not a multimodal model","kind":"request.retried","request":27,"seq":28,"status":404,"t":140,"wait_ms":0}
+{"finish_reason":"stop","kind":"response","seq":29,"t":145,"text":"I cannot see them.","to_request":27}
+{"kind":"turn.settled","reason":"final","seq":30,"t":150,"turn":4}
+{"from":"turn","kind":"settlement","seq":31,"t":155,"to":"awaiting"}
+{"files":[{"bytes":48213,"media_type":"image/png","path":"files/4444444444444444444444444444444444444444444444444444444444444444","sha256":"4444444444444444444444444444444444444444444444444444444444444444"}],"kind":"ask","seq":32,"t":160,"text":"And this one?","turn":5}
+{"from":"awaiting","kind":"settlement","seq":33,"t":165,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":34,"t":170,"turn":5}
+{"attempt":1,"image_refused":"","kind":"request.retried","request":34,"seq":35,"status":500,"t":175,"wait_ms":0}
+{"finish_reason":"stop","kind":"response","seq":36,"t":180,"text":"I cannot see it.","to_request":34}
+{"kind":"turn.settled","reason":"final","seq":37,"t":185,"turn":5}
+{"from":"turn","kind":"settlement","seq":38,"t":190,"to":"awaiting"}
+{"from":"awaiting","kind":"settlement","seq":39,"t":195,"to":"ended"}

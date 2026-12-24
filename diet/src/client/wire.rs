@@ -15,7 +15,7 @@
 //! Pointing the record's reader at a foreign format would be the eleven
 //! divergent decline-detectors again, one level down.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Write as _};
 
@@ -155,8 +155,9 @@ struct Written<'a> {
     /// Whether the texts of a message go as one string, and as parts only
     /// beside an image: some servers of this surface take no parts.
     joined: bool,
-    /// Whether an image goes as one, or as the words in its place.
-    images: bool,
+    /// The images that go as the words in their place, each by its
+    /// [`super::shape::Image::id`].
+    left_out: Option<&'a BTreeSet<u64>>,
     /// How a call goes back.
     calls: Calls,
     /// The chat template's arguments, where they are not the shape's own.
@@ -180,7 +181,7 @@ const CANONICAL: Written<'static> = Written {
     thinking: Some(super::shape::REASONING_CONTENT),
     owed: false,
     joined: false,
-    images: true,
+    left_out: None,
     calls: Calls::Mended,
     template: None,
 };
@@ -260,7 +261,8 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 
 /// [`streaming_body`] for a server nobody registered: the fields it `takes`
 /// and no other ([`super::compatible`]), so no `return_progress`, which is
-/// llama.cpp's own, and `level`, the level of effort that it takes.
+/// llama.cpp's own, `level`, the level of effort that it takes, and no image that
+/// is `left_out`.
 ///
 /// [`head`] stays the canonical one, and is what the log hashes: these bytes
 /// differ from it only where this server is sent an earlier answer's
@@ -274,10 +276,7 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 #[must_use]
 pub fn compatible_body(
     shape: &RequestShape,
-    (takes, level): (
-        super::compatible::Takes,
-        Option<super::compatible::Level<'_>>,
-    ),
+    (takes, level, left_out): super::compatible::Fields<'_>,
 ) -> String {
     let mut at_level = shape.template_kwargs.clone();
     at_level.remove(super::shape::EFFORT);
@@ -292,7 +291,7 @@ pub fn compatible_body(
         thinking: takes.thinking_field(),
         owed: takes.thinking_with_each(),
         joined: true,
-        images: takes.images,
+        left_out: Some(left_out).filter(|images| !images.is_empty()),
         calls: Calls::Mended,
         template: Some(&at_level),
     };
@@ -445,11 +444,15 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
         string(id, out);
     }
     out.push_str(",\"content\":");
+    let left_out = |image: &super::shape::Image| {
+        let images = written.left_out;
+        images.is_some_and(|images| images.contains(&image.id()))
+    };
     if message.content.is_empty() && !message.tool_calls.is_empty() {
         out.push_str("null");
     } else if message.images.is_empty() && message.notes.is_empty() {
         string(&message.content, out);
-    } else if written.joined && (message.images.is_empty() || !written.images) {
+    } else if written.joined && message.images.iter().all(left_out) {
         // The same texts in the same order, the words in an image's place
         // among them.
         let texts: Vec<&str> = message
@@ -474,6 +477,12 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str("},");
         }
         for image in &message.images {
+            if left_out(image) {
+                out.push_str("{\"type\":\"text\",\"text\":");
+                string(super::compatible::UNSEEN, out);
+                out.push_str("},");
+                continue;
+            }
             out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
             string(&image.data_uri(), out);
             out.push_str("}},");

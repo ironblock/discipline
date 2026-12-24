@@ -7,6 +7,14 @@
   list-style: none;
 }
 
+/* The model has none of the pictures above it. */
+.ex-files__unseen {
+  margin: 0.35rem 0 0;
+  color: var(--warn);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  overflow-wrap: anywhere;
+}
+
 .ex-file {
   display: grid;
   gap: 0.25rem;

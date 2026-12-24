@@ -3271,6 +3271,49 @@ fn pictures_that_were_sent_alone_in_a_cut_turn_each_come_back() {
     tidy(&[&tree, &dir]);
 }
 
+/// The last step of a cut turn read an image, and the server of the session that
+/// goes on with it refuses that. A rebuild there keeps the step collapsed, and does
+/// not say that the model has seen the image. The log has the same words.
+#[test]
+fn a_cut_turn_goes_on_without_an_image_that_the_server_refuses() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let (tree, dir) = (scratch("unseen-ride-tree"), scratch("unseen-ride-1"));
+    let second = scratch("unseen-ride-2");
+    let picture = picture_in(&dir, 90);
+    std::fs::write(tree.join("shot.png"), &*picture.bytes).expect("written");
+    let look = Step::call(0, "call-0", "read", r#"{"path":"shot.png"}"#);
+    let too_long = vec![Step::Reject(400, TYPED.to_owned())];
+    let acts = vec![deltas(&["Yes."]), vec![look], too_long, refuses(503)];
+    let first = at_work(&tree, &dir, acts, None);
+    first.pin("the port is 5182").expect("pinned");
+    asked(&first, "hello");
+    asked(&first, "look");
+    let log = first.events_from(0);
+    let at = log[*mid_turn_refills(&log).first().expect("a refill")].seq;
+    let carry = carry_from(&first, &dir, Some(at));
+    assert_eq!(steps_in(&carry.riding), 1);
+    // It reads five files, and a rebuild follows the last.
+    let prompt = |n| if n == 5 { 90_000 } else { 2_000 };
+    let mut acts: Vec<Vec<Step>> = (1..6).map(|n| reads(&tree, n, prompt(n))).collect();
+    acts[0].insert(0, Step::RefuseImages("no image here".to_owned()));
+    acts.extend([
+        deltas(&["found = none\nsee = none\nthen = none\n"]),
+        deltas(&["Done."]),
+    ]);
+    let next = carried_at_work((&tree, &second), acts, carry);
+    next.resume().expect("the cut turn resumes");
+    let log = wait_until(&next, "the turn", settled);
+    assert_eq!(mid_turn_refills(&log).len(), 1, "{log:#?}");
+    let sent = next.shared.transport.sent();
+    let shown = |sent: &RequestShape| result_in(&sent.messages, "call-0").expect("its result");
+    assert_eq!(shown(&sent[0]), "");
+    let last = sent.last().expect("a request");
+    assert_eq!(shown(last), crate::client::compatible::UNSEEN);
+    projects(&log, &second);
+    reads_whole(&next);
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// What a carried session starts with stays when the server refuses its first
 /// message, where the session before had an answer to it (#1209): an answer
 /// that the output cap cut off is one too. What had none, as before a busy

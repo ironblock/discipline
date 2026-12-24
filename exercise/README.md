@@ -174,10 +174,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it for one visit.
   - **What a person must know or answer is on the plain page.** A question to
     them stands over the box. A message, an answer, a command of their own or
-    an output that the model does not have is marked. A call that never began
-    is not said to have run. Where the session keeps only the beginning of an
-    output, the page says how much was printed. A command in the background
-    that was stopped for that says so. A request that failed says why,
+    an output that the model does not have is marked. So is a picture that the
+    model server refused, and its mark opens to what the server said. Where the
+    server refused the pictures from before a message, that stands under it. A call
+    that never began is not said to have run. Where the session keeps only the
+    beginning of an output, the page says how much was printed. A command in the
+    background that was stopped for that says so. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. When the server keeps refusing
     in a session that goes on from an earlier one, another button lets the
