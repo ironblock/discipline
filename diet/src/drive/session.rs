@@ -9267,9 +9267,10 @@ fn run_calls<S: Streaming + 'static>(
             one_call(shared, cancel, (turn, request, sent), call, last)
         };
         // A call a cancel reached before it ran is still answered, as every
-        // harness answers it (#575).
+        // harness answers it (#575). One without a name goes back to no
+        // server, and so no result of it does.
         let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
-        let shown = if cancelled && shown.is_none() {
+        let shown = if cancelled && shown.is_none() && !call.name.is_empty() {
             Some(UNRECORDED_CALL.to_owned())
         } else {
             shown
@@ -26454,15 +26455,20 @@ pub(in crate::drive) mod tests {
 
     /// A call the cancel reached before it started -- the second of one
     /// message -- never runs, and is answered with Qwen Code's repair text
-    /// (#575), so every call of the kept step has its result.
+    /// (#575), so every call of the kept step has its result. One without a
+    /// name is not in the conversation, and neither is a result of it.
     #[test]
     fn a_call_a_cancel_reached_before_it_started_is_answered_as_unrecorded() {
         let tree = scratch("cancel-unstarted");
         let session = Session::open_looping(
-            Canned::new([vec![
-                Step::call(0, "call-1", "bash", r#"{"command":"sleep 600"}"#),
-                Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
-            ]]),
+            Canned::new([
+                vec![
+                    Step::call(0, "call-1", "bash", r#"{"command":"sleep 600"}"#),
+                    Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
+                    Step::call(2, "call-3", "", "{}"),
+                ],
+                deltas(&["done"]),
+            ]),
             looping(),
             None,
             tools(
@@ -26491,6 +26497,10 @@ pub(in crate::drive) mod tests {
         );
         assert_eq!(trunk[4].content, UNRECORDED_CALL);
         assert_eq!(trunk[4].tool_call_id.as_deref(), Some("call-2"));
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the next turn", |log| {
+            settled_as(log) == Some(SettleReason::Final)
+        });
         every_head_rebuilds(&log);
         tidy(&[&tree]);
     }
