@@ -559,18 +559,21 @@ fn read_bytes(
         return Err(Some(said(&ran)));
     }
     // Whole: from its spill when it passed what a call holds (#734).
-    ran.whole_stdout().map_err(|why| Some(why.to_string()))
+    ran.whole_stdout().map_err(|why| {
+        Some(format!(
+            "{why}. Use bash for a part of it, for example with sed, grep or tail."
+        ))
+    })
 }
 
-/// A helper's standard output whole, as text (#734): from its spill when
-/// it passed what a call holds.
+/// What a search found, whole, as text (#734): from its spill when it passed
+/// what a call holds.
 fn whole_text(ran: &crate::isolation::Ran) -> Result<String, String> {
-    if ran.stdout_spill.is_none() {
-        return Ok(ran.stdout.clone());
-    }
     ran.whole_stdout()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .map_err(|why| why.to_string())
+        .map_err(|why| {
+            format!("what it found was not read, because {why}. Use a narrower pattern or path.")
+        })
 }
 
 /// The image formats Pi and `OpenCode` 2 both read (JPEG, PNG, GIF, WebP),
@@ -1588,6 +1591,68 @@ mod tests {
             &shown[..80]
         );
         assert!(shown.ends_with("\n2000\n"));
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// What a search found is not shown in part as if it were all, and the model
+    /// is told what helps.
+    #[test]
+    fn a_search_that_finds_too_much_says_so() {
+        let tree = scratch("found-much");
+        let found = ["/bin/echo", "src/a.rs:1:x"];
+        let mut ran = confined(&unconfined(&tree), &found, None, &|| false).expect("it ran");
+        assert_eq!(whole_text(&ran), Ok("src/a.rs:1:x\n".to_owned()));
+        for (bytes, why) in [
+            (5_000_000, "there was no room for a copy of it"),
+            (
+                3 << 30,
+                "it is longer than 256 MB, the most that is read here at once",
+            ),
+        ] {
+            ran.stdout_bytes = bytes;
+            let said = format!(
+                "what it found was not read, because {why}. Use a narrower pattern or path."
+            );
+            assert_eq!(whole_text(&ran), Err(said));
+        }
+        ran.stdout_bytes = 13;
+        ran.missing = Some(crate::isolation::Missing::End);
+        let said = whole_text(&ran).expect_err("its end may be missing");
+        assert!(said.contains("its end was not read in time"), "{said}");
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A file longer than what is read here at once is not read in part and
+    /// taken for the whole: an `edit` would write that part back, and the rest
+    /// of the file would be gone. This one takes no room on the disk.
+    #[test]
+    fn a_file_that_is_too_long_is_neither_read_nor_edited() {
+        use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+        let tree = scratch("too-long");
+        let tools = unconfined(&tree);
+        let bytes = crate::formats::log::OUTPUT_FILE_MOST + 100;
+        let mut file = std::fs::File::create(tree.join("long.log")).expect("a file");
+        file.write_all(b"its first line\n").expect("written");
+        file.seek(SeekFrom::Start(bytes - 5)).expect("far");
+        file.write_all(b"last\n").expect("written");
+        let too_long = "it is longer than 256 MB, the most that is read here at once. Use bash \
+                        for a part of it, for example with sed, grep or tail.";
+        assert_eq!(
+            call(READ, &serde_json::json!({"path": "long.log"}), &tools),
+            format!("Error reading file long.log: {too_long}")
+        );
+        let edit = serde_json::json!({
+            "file_path": "long.log", "old_string": "first", "new_string": "only"
+        });
+        assert_eq!(
+            call(EDIT, &edit, &tools),
+            format!("Error executing edit: {too_long}")
+        );
+        let mut file = std::fs::File::open(tree.join("long.log")).expect("a file");
+        assert_eq!(file.metadata().expect("its size").len(), bytes);
+        let mut first = [0; 14];
+        file.read_exact(&mut first).expect("read");
+        assert_eq!(&first, b"its first line");
         let _ = std::fs::remove_dir_all(&tree);
     }
 

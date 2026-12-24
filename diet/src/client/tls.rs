@@ -341,6 +341,7 @@ mod native {
         use super::*;
         use crate::client::shape::{Limits, Message, RequestShape, Role, SamplerCard};
         use crate::client::stream::{Cancel, Ended, HttpStream, Piece, Streaming as _};
+        use crate::client::stub::PATIENCE;
 
         const CAPTURED: &[u8] =
             include_bytes!("../../client/fixtures/llama-server-4df29be-stream.http");
@@ -384,7 +385,7 @@ mod native {
                 let Ok((socket, _)) = listener.accept() else {
                     return;
                 };
-                let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = socket.set_read_timeout(Some(PATIENCE));
                 let session = ServerConnection::new(config).expect("a session");
                 let mut stream = StreamOwned::new(session, socket);
                 let mut request = Vec::new();
@@ -417,7 +418,7 @@ mod native {
                     let _ = stream.write_all(reply);
                     let _ = stream.flush();
                     if let Some(hold) = hold {
-                        let _ = hold.recv_timeout(Duration::from_secs(10));
+                        let _ = hold.recv_timeout(PATIENCE * 2);
                     }
                 }
             });
@@ -436,8 +437,8 @@ mod native {
                 messages: vec![Message::new(Role::User, "an ask")],
                 sampler: SamplerCard::empty(),
                 limits: Limits {
-                    attempt: Duration::from_secs(5),
-                    call: Duration::from_secs(5),
+                    attempt: PATIENCE,
+                    call: PATIENCE,
                     max_output_tokens: 16,
                     retries: 0,
                     context_window: None,
@@ -462,7 +463,7 @@ mod native {
             let ended = transport
                 .stream(
                     &shape(),
-                    Instant::now() + Duration::from_secs(10),
+                    Instant::now() + PATIENCE,
                     &Cancel::new(),
                     &mut |piece| {
                         if let Piece::Text(piece) = piece {
@@ -487,7 +488,7 @@ mod native {
         /// the connection before a byte of the request is sent.
         #[test]
         fn an_untrusted_or_misnamed_certificate_refuses_before_anything_is_sent() {
-            let deadline = || Instant::now() + Duration::from_secs(10);
+            let deadline = || Instant::now() + PATIENCE;
             let (_, config) = certified("localhost");
             let (port, heard) = serving(config, CAPTURED, None);
             let refused = connect(
@@ -538,7 +539,7 @@ mod native {
             );
             let reply = HttpStream::new(endpoint("localhost", port))
                 .with_trust(Trust::only(&root).expect("a root"))
-                .get("/v1/models", Instant::now() + Duration::from_secs(10))
+                .get("/v1/models", Instant::now() + PATIENCE)
                 .expect("a reply over TLS");
             assert_eq!((reply.status, reply.body.as_str()), (200, "{}"));
             let request = heard.recv().expect("heard").expect("a request");
@@ -565,7 +566,7 @@ mod native {
             let ended = transport
                 .stream(
                     &shape(),
-                    Instant::now() + Duration::from_secs(10),
+                    Instant::now() + PATIENCE * 2,
                     &cancel,
                     &mut |piece| {
                         if matches!(piece, Piece::Text(_)) {
@@ -581,7 +582,7 @@ mod native {
             let _ = release.send(());
             assert_eq!(ended, Ended::Cancelled);
             assert!(
-                started.elapsed() < Duration::from_secs(5),
+                started.elapsed() < PATIENCE,
                 "the stop, not the deadline, ended it: {:?}",
                 started.elapsed()
             );

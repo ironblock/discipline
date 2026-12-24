@@ -4432,6 +4432,7 @@ mod tests {
         capped: bool,
     ) -> Vec<log::Line> {
         use crate::client::stream::{Canned, Step};
+        use crate::client::stub::PATIENCE;
         use crate::drive::session::{Session, Settlement, line_of};
         let shape = RequestShape {
             model: "a-model".to_owned(),
@@ -4442,8 +4443,8 @@ mod tests {
             )],
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: std::time::Duration::from_secs(5),
-                call: std::time::Duration::from_secs(5),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 64,
                 retries: 0,
                 context_window: None,
@@ -4472,7 +4473,7 @@ mod tests {
         );
         for ask in ["say hello", "say it again"] {
             session.ask(ask, None).expect("accepted");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + PATIENCE;
             while session.settlement() != Settlement::Awaiting
                 && std::time::Instant::now() < deadline
             {

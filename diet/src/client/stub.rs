@@ -23,6 +23,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// How long a test waits for what has to come: an answer, a line of a log, the
+/// end of a process. Long, because a busy machine can need many seconds for
+/// what takes one alone. Only a test that fails waits this long.
+///
+/// A test that says that something is NOT waited for needs no clock either: it
+/// makes that wait longer than this, and then waits as any other does.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
 /// One thing the stub does for one connection, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -37,7 +45,8 @@ pub enum Act {
     /// Answer `200` with this body, framed with `Transfer-Encoding: chunked`,
     /// split at the given boundaries.
     Chunked(Vec<String>),
-    /// Answer `200` with this body and then HOLD the connection open.
+    /// Answer `200` with this body and then HOLD the connection open, until the
+    /// client hangs up or this long has passed.
     ///
     /// The act that tells a `Content-Length` reader from one that waits for
     /// the close: a client that only knows how to read to end-of-stream sits
@@ -54,7 +63,7 @@ pub enum Act {
     Raw(Vec<u8>),
     /// Answer `200` as an event stream, one chunk per piece, each flushed on
     /// its own; then HOLD the connection open, sending nothing, until the
-    /// client hangs up or [`IDLE_CAP`] passes. How long the client took to
+    /// client hangs up or [`PATIENCE`] runs out. How long the client took to
     /// hang up is recorded, and [`Stub::hangups`] says -- which is how a
     /// cancel is seen from the SERVER's side of the socket, where "the
     /// client stopped" actually has to land.
@@ -154,7 +163,7 @@ fn last_message(body: &str) -> String {
 pub enum Held {
     /// The client hung up this long after the last piece was sent.
     HungUp(Duration),
-    /// The client was still connected when the idle cap ran out.
+    /// The client was still connected when the time ran out.
     NeverHungUp,
 }
 
@@ -166,6 +175,9 @@ pub enum Held {
 /// should look like one. A stub that answers `/props` keeps listening for
 /// them, so an extra call after its acts is answered `503` and recorded as
 /// `<beyond the script: ...>` instead: visible, and never a silent close.
+///
+/// It waits for a connection for as long as it is held, however long a busy
+/// machine takes to make one. Dropped, it stops.
 #[derive(Debug)]
 pub struct Stub {
     address: SocketAddr,
@@ -175,15 +187,6 @@ pub struct Stub {
     unmatched: Arc<Mutex<Vec<String>>>,
     worker: Option<JoinHandle<Vec<String>>>,
 }
-
-/// How long the stub will wait for a connection that never comes.
-///
-/// A script with more acts than the client makes calls is the normal shape of
-/// a bounded-retry test: the point of the test is that the extra call is NOT
-/// made. Without this the serving thread would block on `accept` forever and
-/// the test would hang instead of failing, and a suite that hangs is a suite
-/// nobody runs.
-const IDLE_CAP: Duration = Duration::from_secs(20);
 
 impl Stub {
     /// Start a stub serving `acts`, in order.
@@ -246,8 +249,8 @@ impl Stub {
 
     /// The stream-replay mode (#411): every request that is not a `GET
     /// /props` is answered with `reply`, verbatim, for as long as the stub
-    /// runs -- no script to run out of, and no idle cap -- and `/props` with
-    /// `build_info`. On `port` of loopback; `0` lets the system choose.
+    /// runs -- no script to run out of -- and `/props` with `build_info`. On
+    /// `port` of loopback; `0` lets the system choose.
     ///
     /// # Errors
     ///
@@ -638,7 +641,6 @@ fn serve(
         Replay::Forever | Replay::ToolTurns => Box::new(acts.into_iter().cycle()),
     };
     let mut acts = played.peekable();
-    let idle_cap = (replay == Replay::No).then_some(IDLE_CAP);
     let by_content = replay == Replay::Routed;
     loop {
         // Without a `/props` to answer, the stub serves exactly its acts and
@@ -648,7 +650,7 @@ fn serve(
         if props.is_none() && acts.peek().is_none() && !by_content {
             break;
         }
-        let Some(mut stream) = accept(listener, stop, idle_cap) else {
+        let Some(mut stream) = accept(listener, stop) else {
             break;
         };
         let read = read_request(&mut stream);
@@ -731,14 +733,8 @@ fn serve(
     asked
 }
 
-/// Wait for one connection, giving up when the stub is stopped or the cap is
-/// reached.
-fn accept(
-    listener: &TcpListener,
-    stop: &AtomicBool,
-    idle_cap: Option<Duration>,
-) -> Option<TcpStream> {
-    let waiting_since = Instant::now();
+/// Wait for one connection, giving up when the stub is stopped.
+fn accept(listener: &TcpListener, stop: &AtomicBool) -> Option<TcpStream> {
     loop {
         if stop.load(Ordering::SeqCst) {
             return None;
@@ -749,9 +745,6 @@ fn accept(
                 return Some(stream);
             }
             Err(why) if why.kind() == io::ErrorKind::WouldBlock => {
-                if idle_cap.is_some_and(|cap| waiting_since.elapsed() > cap) {
-                    return None;
-                }
                 thread::sleep(Duration::from_millis(2));
             }
             Err(_) => return None,
@@ -772,7 +765,7 @@ fn act_on(stream: &mut TcpStream, act: &Act) -> Option<Held> {
         Act::Undercount(body, short_by) => write_undercount(stream, body, *short_by),
         Act::AnswerAndHold(body, hold) => {
             write_reply(stream, 200, body, Closing::No);
-            thread::sleep(*hold);
+            hold_open(stream, *hold);
         }
         Act::Hangup => {}
         Act::Raw(bytes) => {
@@ -810,12 +803,17 @@ fn stream_then_hold(stream: &mut TcpStream, pieces: &[String]) -> Held {
         let _ = stream.write_all(format!("{:x}\r\n{piece}\r\n", piece.len()).as_bytes());
         let _ = stream.flush();
     }
+    hold_open(stream, PATIENCE)
+}
+
+/// Wait for the client to hang up, for `most` at the longest.
+fn hold_open(stream: &mut TcpStream, most: Duration) -> Held {
     // A read that returns zero bytes, or fails, is the client closing. The
     // client sends nothing after its request, so nothing else can arrive.
     let held = Instant::now();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let mut buffer = [0_u8; 64];
-    while held.elapsed() < IDLE_CAP {
+    while held.elapsed() < most {
         match stream.read(&mut buffer) {
             Ok(0) => return Held::HungUp(held.elapsed()),
             Ok(_) => {}
@@ -839,7 +837,7 @@ enum Closing {
 
 /// Read one request and return its head and its body.
 fn read_request(stream: &mut TcpStream) -> io::Result<(String, String)> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
     let mut raw = Vec::new();
     let mut buffer = [0_u8; 8192];
     loop {
@@ -951,9 +949,8 @@ mod tests {
         assert_eq!(last_message(&body), "a.txt\nb.txt\nafter");
     }
 
-    /// One chat-completions POST whose last message says `last`: the
-    /// reply's status and body.
-    fn ask(stub: &Stub, last: &str) -> (u16, String) {
+    /// One chat-completions POST whose last message says `last`, sent.
+    fn sent(stub: &Stub, last: &str) -> TcpStream {
         let body = serde_json::json!({
             "messages": [
                 {"role": "system", "content": "head"},
@@ -968,8 +965,13 @@ mod tests {
             body.len()
         );
         stream.write_all(request.as_bytes()).expect("written");
+        stream
+    }
+
+    /// [`sent`], and the reply's status and body.
+    fn ask(stub: &Stub, last: &str) -> (u16, String) {
         let mut reply = String::new();
-        stream.read_to_string(&mut reply).expect("read");
+        sent(stub, last).read_to_string(&mut reply).expect("read");
         let status = reply
             .split(' ')
             .nth(1)
@@ -1184,7 +1186,7 @@ mod tests {
             vec![
                 Route::when(
                     "the trunk",
-                    Act::Trickle(Duration::from_millis(1500), vec!["late".to_owned()]),
+                    Act::AnswerAndHold("held".to_owned(), PATIENCE * 2),
                 ),
                 Route::when("the fork", Act::Answer("at once".to_owned())),
             ],
@@ -1192,27 +1194,20 @@ mod tests {
             0,
         )
         .expect("loopback");
-        let address = slow.address();
-        let held = thread::spawn(move || {
-            let stub = Stub {
-                address,
-                stop: Arc::new(AtomicBool::new(false)),
-                hangups: Arc::new(Mutex::new(Vec::new())),
-                heads: Arc::new(Mutex::new(Vec::new())),
-                unmatched: Arc::new(Mutex::new(Vec::new())),
-                worker: None,
-            };
-            ask(&stub, "the trunk")
-        });
-        thread::sleep(Duration::from_millis(200));
-        let began = Instant::now();
+        let mut trunk = sent(&slow, "the trunk");
         assert_eq!(ask(&slow, "the fork"), (200, "at once".to_owned()));
-        assert!(
-            began.elapsed() < Duration::from_millis(1000),
-            "the fork waited {:?} behind the trunk's held reply",
-            began.elapsed()
-        );
-        assert_eq!(held.join().expect("the trunk").0, 200);
+        // The trunk's connection is still open: the fork did not wait for its
+        // end.
+        trunk.set_nonblocking(true).expect("no block");
+        let mut buffer = [0_u8; 1024];
+        let ended = loop {
+            match trunk.read(&mut buffer) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(why) => break why.kind() != io::ErrorKind::WouldBlock,
+            }
+        };
+        assert!(!ended, "the fork waited behind the trunk's held reply");
         let (status, _) = ask(&stub, "the fork's ask, a second time");
         assert_eq!(status, 500);
         assert_eq!(
