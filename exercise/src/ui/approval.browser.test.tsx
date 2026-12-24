@@ -9,6 +9,7 @@ import type { LogLine } from '../drive/log.ts';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import { ApprovalContext, ApprovalPrompt } from './Approval.tsx';
+import { ClockContext } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
 import { CONFIRM_AFTER_MS } from './typing.ts';
 
@@ -40,6 +41,32 @@ test('a call that came with no id waits on you in its own row, under the id that
   expect(rows).toHaveLength(2);
   expect(rows[0]).toContain('waiting on you');
   expect(rows[1]).toContain('waiting for the call before it');
+});
+
+test('a call that waited runs from the yes on: how long the person took is said while it waits, and never of the call', async () => {
+  const log = cutOff.trimEnd().split('\n').map((line) => JSON.parse(line) as LogLine);
+  const running = fold(log.slice(0, log.findIndex((line) => line.kind === 'tool_call')));
+  const node = running.eras.flatMap((era) => era.nodes).find((node) => node.kind === 'tool')!;
+  const waiting: Prompt = { request: 3, id: 'drive-3-0', name: 'bash', arguments: '{"command":"mkdir -p site"}', cwd: '~/projects/my-app' };
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const at = async (ms: number, prompt: Prompt | undefined) => {
+    await act(async () =>
+      root!.render(
+        <ApprovalContext.Provider value={{ waiting: prompt }}>
+          <ClockContext.Provider value={node.startedAt + ms}>
+            <ToolBlock node={node} />
+          </ClockContext.Provider>
+        </ApprovalContext.Provider>,
+      ),
+    );
+    return document.querySelector('.ex-elapsed');
+  };
+  expect((await at(60_000, waiting))?.textContent).toBe('waiting on you · 1m 00s');
+  const runs = await at(62_000, undefined);
+  expect(runs?.textContent).toBe('running · 2.0 s');
+  expect(runs?.getAttribute('data-level')).toBe('ok');
 });
 
 test('the keyboard reaches each answer, and an answer that was not taken can be given again', async () => {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useMemo, useRef, useState } from 'react';
 
 import { askedOf } from '../drive/question.ts';
 import type { Asked } from '../drive/question.ts';
@@ -9,6 +9,7 @@ import { AROUND, Diff, Written } from './FileWork.tsx';
 import { asSentence, givenOf } from './plain.ts';
 import { Question } from './PlainBox.tsx';
 import { refusalOf } from './sets.ts';
+import { useNow } from './surface.tsx';
 import { editOf, writeOf } from './work.ts';
 
 /**
@@ -30,6 +31,18 @@ export const ApprovalContext = createContext<Approving>({ waiting: undefined });
 export function usePromptOf(node: ToolNode): Prompt | undefined {
   const { waiting } = useContext(ApprovalContext);
   return waiting && node.running && node.after === String(waiting.request) ? waiting : undefined;
+}
+
+/**
+ * Since when NODE runs, or waits for a yes while it ASKS for one. The log says when the yes came only once the call has
+ * ended. Until then it is the last moment at which this page saw the question.
+ */
+export function useSince(node: ToolNode, asks: boolean): number {
+  const now = useNow();
+  const asked = useRef(0);
+  if (!asks) return Math.max(node.startedAt, asked.current);
+  asked.current = now;
+  return node.startedAt;
 }
 
 /**

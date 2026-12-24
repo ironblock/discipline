@@ -65,7 +65,9 @@ export const Approved: Story = {
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 10_000 });
     const [ran, changed, ...rest] = calls(canvasElement);
     await expect(rest).toHaveLength(0);
-    for (const call of [ran, changed]) await expect(call?.querySelector('.ex-approval-chip')?.textContent).toMatch(/^approved for this session · .+ to decide$/);
+    await expect(ran?.querySelector('.ex-approval-chip')?.textContent).toMatch(/^approved for this session · .+ to decide$/);
+    // Nobody was asked about this one.
+    await expect(changed?.querySelector('.ex-approval-chip')?.textContent).toBe('approved for this session');
     await expect(ran?.textContent).toContain('added 212 packages');
     await expect(changed?.querySelector('.ex-tool__path')?.textContent).toBe('vite.config.ts');
   },
@@ -103,7 +105,7 @@ export const Replayed: StoryObj<{ readonly log: readonly LogLine[] }> = {
     const [ran, changed] = calls(canvasElement);
     await expect(ran?.querySelector('.ex-approval-chip')?.textContent).toBe('approved for this session · 4.2 s to decide');
     await expect(ran?.textContent).toContain(`in ${T1_CWD}`);
-    await expect(changed?.querySelector('.ex-approval-chip')?.textContent).toContain('approved for this session');
+    await expect(changed?.querySelector('.ex-approval-chip')?.textContent).toBe('approved for this session');
   },
 };
 

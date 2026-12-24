@@ -289,6 +289,26 @@ test('a question takes no answer before it could be read, so a second click, fas
   await expect.poll(() => answered).toEqual(['first', 'second']);
 });
 
+test('a line tells how long a call ran, and not how long the person thought about it', async () => {
+  const day = new Day({ version: 61, levers: { approval: 'ask' } }).asks('Install it.').step({ calls: [{ name: 'bash', args: { command: 'npm install' } }] });
+  const request = day.log.findLast((line) => line.kind === 'request')!.seq;
+  const npm: Prompt = { request, id: 'call-1', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/projects/tally' };
+  const seconds = () => Number.parseInt(document.querySelector('.ex-line__time')?.textContent ?? '0', 10);
+  await session(day.log, { approving: { waiting: npm } });
+  await settle(3_100);
+  await session(day.log, { approving: { waiting: undefined } });
+  expect(document.querySelector('.ex-did')?.textContent).toContain('Running');
+  expect(seconds()).toBeLessThan(3);
+  const ended = async (more: Record<string, unknown>) => {
+    const line = { kind: 'tool_call', request, turn: 1, id: 'call-1', name: 'bash', arguments: npm.arguments, ...more };
+    await session([...day.log, { seq: day.log.length, t: day.log.at(-1)!.t + 60_000, ...line } as unknown as LogLine]);
+    return document.querySelector('.ex-did')?.textContent;
+  };
+  expect(await ended({ outcome: 'refused', reason: 'declined' })).toMatch(/you said no$/);
+  expect(await ended({ outcome: 'cancelled' })).toMatch(/the turn was stopped$/);
+  expect(await ended({ outcome: 'ran', exit: 0, stdout: '', stderr: '', shown: '', approval: { scope: 'once', decided_at: day.log.at(-1)!.t + 50_000 } })).toMatch(/npm install10 s$/);
+}, 20_000);
+
 test('someone who presses an answer again and again gives it once, as soon as the question could be read', async () => {
   const answered: string[] = [];
   const at: number[] = [];

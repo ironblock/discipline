@@ -105,7 +105,7 @@ describe('a call waiting on the operator, canned (#389)', () => {
     expect(lines.at(-1)).toMatchObject({ kind: 'turn.settled', reason: 'cancelled' });
   });
 
-  it('replays the decision from the log alone: the scope, where it ran, and the time to decide', async () => {
+  it('replays the decision from the log alone: the scope, where it ran, the time to decide, and what the call took after it', async () => {
     const { transport, lines } = await asked();
     await new Promise((resolve) => setTimeout(resolve, 5));
     await transport.dispatch({ kind: 'approve', call: 't/1', scope: 'session' });
@@ -114,6 +114,8 @@ describe('a call waiting on the operator, canned (#389)', () => {
     const [ran, changed] = tools(lines);
     expect(ran).toMatchObject({ outcome: 'ran', cwd: T1_CWD, approval: { scope: 'session' } });
     expect((ran?.approval?.decided_at ?? 0) - (ran?.startedAt ?? 0)).toBeGreaterThan(0);
+    expect(ran?.ms).toBe((ran?.endedAt ?? 0) - (ran?.approval?.decided_at ?? 0));
+    expect(changed?.ms).toBe((changed?.endedAt ?? 0) - (changed?.startedAt ?? 0));
     expect(changed).toMatchObject({ tool: 'edit', outcome: 'ran', approval: { scope: 'session' } });
   });
 });

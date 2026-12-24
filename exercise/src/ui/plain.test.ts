@@ -172,6 +172,16 @@ describe('what a call did, in one line', () => {
     expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
   });
 
+  it('says that a server’s tool did nothing where nobody had said yes to it, in a session that asks', () => {
+    const stopped = (more: Record<string, unknown>) => {
+      const day = new Day({ ...SERVERS, version: 61, levers: { approval: 'ask' } }).asks('Go on.');
+      return deedOf(tools(day.step({ calls: [{ name: 'mcp__notes__add', args: { text: 'milk' }, gave: { outcome: 'cancelled', ...more } }] }).session())[0]!).did;
+    };
+    expect(stopped({})).toBe('Did not use');
+    // After a yes, a part of it may be done.
+    expect(stopped({ approval: { scope: 'once', decided_at: 9_000 } })).toBe('Did not finish');
+  });
+
   it('shows a part of a long output without the notice on it, which tells the model how to read the rest', () => {
     // As a drive wrote it: the recorded example has one.
     const [cut] = placed(AUTHORED['kitchen-sink']).flatMap((line) => (line.kind === 'tool_call' && line.shown?.startsWith('Tool output was too large') ? [line.shown] : []));

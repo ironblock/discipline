@@ -274,6 +274,8 @@ export interface ToolNode extends Provenance {
   readonly cwd?: string;
   /** The decision it ran under: the operator's on its prompt, or the pre-seeded set (log v4's `approval`, #388). */
   readonly approval?: Approval;
+  /** The turn was stopped while this call of a server's tool waited for a yes, or before that (log v61, #1251): it had not begun. */
+  readonly unanswered?: true;
   /** The files its result is, by reference (log v4's `files`, #372): read by digest, never by path. */
   readonly files?: readonly FileRef[];
   /** The model did not get the picture among them: the server refused it, and said this (log v60). Empty where it said nothing that can be read. */
@@ -315,6 +317,7 @@ export interface ToolNode extends Provenance {
   readonly policy?: string;
   /** Its `tool_call` line and the result as the model was shown it (#1021): what the operator forks at, or keeps from. */
   readonly logged?: LoggedText;
+  /** How long it took: from its start, or from the operator's yes where it waited for one. */
   readonly ms?: number;
   /** Session time the call ended; absent while it runs. */
   readonly endedAt?: number;
@@ -1006,6 +1009,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The tools of MCP servers, by the names that the model calls them by, and the servers that have stopped.
   const served = new Map((start.mcp_servers ?? []).flatMap(({ name, tools = [], titles = [] }) => tools.map((tool, i) => [tool as Tool, { server: name, title: titles[i] ?? tool }] as const)));
   const stopped = new Set<string>();
+  const asksFirst = leversOf(start).approvals === 'ask';
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
@@ -1897,11 +1901,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(line
               ? {
                   outcome: cutOff ? 'capped' : line.outcome,
-                  ms: Math.max(0, line.t - startedAt),
+                  ms: Math.max(0, line.t - Math.max(startedAt, line.approval?.decided_at ?? startedAt)),
                   endedAt: line.t,
                   ...(line.argv ? { argv: line.argv } : {}),
                   ...(line.cwd !== undefined ? { cwd: line.cwd } : {}),
                   ...(line.approval ? { approval: line.approval } : {}),
+                  ...(asksFirst && !line.approval && line.outcome === 'cancelled' && served.has(line.name) ? { unanswered: true as const } : {}),
                   ...(line.files && line.files.length > 0 ? { files: line.files } : {}),
                   ...(unseen.has(line.seq) ? { unseen: unseen.get(line.seq)! } : {}),
                   ...(() => {

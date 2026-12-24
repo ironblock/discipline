@@ -103,8 +103,9 @@ export interface Deed {
  * runs. The other tools here do all of their work or none. Nothing says it of a tool that this page does not know, or of a
  * call that the session ended over.
  */
-export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'>): boolean | undefined {
+export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement' | 'unanswered'>): boolean | undefined {
   if (node.outcome !== 'cancelled') return undefined;
+  if (node.unanswered) return false;
   if (node.confinement?.confined || node.confinement?.isolation === 'unrecorded') return true;
   return Object.hasOwn(WORDS, node.tool) ? false : undefined;
 }

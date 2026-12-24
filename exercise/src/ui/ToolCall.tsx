@@ -10,7 +10,7 @@ import { diffLines, linesSaid, newlineOnly, tally, withContext } from './diff.ts
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
-import { usePromptOf } from './Approval.tsx';
+import { usePromptOf, useSince } from './Approval.tsx';
 import { writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { FileResults } from './Files.tsx';
@@ -40,8 +40,8 @@ const PEEK = 3;
  */
 export function ToolBlock({ node, caller, first = false }: { readonly node: Folded<ToolNode>; readonly caller?: Folded<AssistantNode> | undefined; readonly first?: boolean }) {
   const [open, setOpen] = useState(false);
-  const since = elapsed(useNow(), node.startedAt);
   const prompt = usePromptOf(node);
+  const since = elapsed(useNow(), useSince(node, prompt !== undefined));
   // Arguments that do not read as the object a tool takes are shown as the model wrote them.
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : { label: node.tool, prompt: '', text: `${node.tool}(${node.arguments})`, known: false };
   const outcome = node.outcome !== undefined ? callOutcomeOf(node.outcome) : undefined;
@@ -142,7 +142,8 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       value: (
         <span className="ex-approval-chip" data-scope={node.approval.scope} data-level={approval.level}>
           {approval.label}
-          {node.approval.decided_at !== undefined ? ` · ${took(Math.max(0, node.approval.decided_at - node.startedAt))} to decide` : ''}
+          {/* A yes that was there before the call took no time of its own. */}
+          {node.approval.decided_at !== undefined && node.approval.decided_at >= node.startedAt ? ` · ${took(node.approval.decided_at - node.startedAt)} to decide` : ''}
         </span>
       ),
       title: node.approval.why !== undefined ? `the gate held it: ${node.approval.why}` : 'what it ran under',

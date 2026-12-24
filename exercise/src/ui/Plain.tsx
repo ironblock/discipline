@@ -5,7 +5,7 @@ import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
 import { picturesIn } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
-import { usePromptOf } from './Approval.tsx';
+import { usePromptOf, useSince } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
 import { diffLines, linesSaid, newlineOnly, withContext } from './diff.ts';
 import type { Row } from './diff.ts';
@@ -15,7 +15,7 @@ import { count, size } from './format.ts';
 import { EarlierSessions } from './GoesOn.tsx';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, givenOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, givenOf, hadBegun, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -509,12 +509,14 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   const [chosen, choose] = useState<boolean>();
   const now = useNow();
   const asks = usePromptOf(node) !== undefined;
+  const since = useSince(node, asks);
   // What is not begun is not here yet, so that each line comes in at the end and stays where it is.
   if (node.writing || node.waiting) return null;
   const deed = deedOf(node, asks);
   const open = chosen ?? target;
   const lines = linesOf(changesIn([node]));
-  const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
+  // One that never ran took no time: what passed was the person's, over the question.
+  const time = node.running ? Math.max(0, now - since) : node.outcome === 'refused' || hadBegun(node) === false ? 0 : (node.ms ?? 0);
   const wrong = deed.failed ? failureOf(node) : '';
   return (
     <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
