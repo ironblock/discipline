@@ -469,7 +469,7 @@ mod tests {
     use super::{
         Key, Setup, address, block_of, block_to_keep, credential, headers_for, holds, key_for,
         models_answer, models_args, refusal, replace, server_names, servers_answer, servers_args,
-        session_folder, write_private,
+        servers_in, session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -755,6 +755,21 @@ mod tests {
         assert_eq!(server_names(&format!(r#"{{"mcp": {SERVER}}}"#)), ["mcp"]);
         for none in ["", "no JSON", "[1]", "{}", r#"{"mcpServers": {}}"#, SERVER] {
             assert!(server_names(none).is_empty(), "{none}");
+        }
+    }
+
+    /// `diet-drive` reads each of these texts in its own tests, and names the same
+    /// servers (`each_example_names_the_servers_that_are_on` in
+    /// `diet/src/drive/mcp_servers.rs`).
+    #[test]
+    fn a_block_is_read_as_diet_drive_reads_it() {
+        let examples = include_str!("../../../diet/tests/fixtures/mcp-blocks.json");
+        let examples: Vec<serde_json::Value> =
+            serde_json::from_str(examples).expect("the examples");
+        for example in examples {
+            let text = example["text"].as_str().expect("a text");
+            let names = servers_in(text).map(|_| server_names(text));
+            assert_eq!(serde_json::json!(names), example["servers"], "{text}");
         }
     }
 
