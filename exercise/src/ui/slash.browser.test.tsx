@@ -53,7 +53,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill makes room: the model goes on from notes on the older messages', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it', '/refill makes room: the model goes on from notes on the older messages']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);
@@ -213,7 +213,7 @@ test('/undo is refused while a turn runs, with the way out, and where there is n
 
 test('/undo asks at the box what the drive asks first, and after a no the keyboard is in the box', async () => {
   const asks = (command: Command): Ack => (command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 0 } } : { ok: true });
-  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', again: false });
+  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', servers: [], short: false, again: false });
   await userEvent.keyboard('/undo{Enter}');
   const question = page.getByRole('alertdialog', { name: 'undo the last turn' });
   await expect.element(question).toBeVisible();

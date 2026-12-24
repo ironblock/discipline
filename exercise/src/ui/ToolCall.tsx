@@ -6,7 +6,7 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
-import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
+import { diffLines, linesSaid, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
@@ -83,7 +83,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           <span aria-hidden="true">
             <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
           </span>
-          <span className="ex-diff__said">{`${changed.added} lines added, ${changed.removed} lines taken out`}</span>
+          <span className="ex-diff__said">{linesSaid(changed.added, changed.removed)}</span>
           {edit?.replaceAll ? ' · every occurrence' : ''}
         </span>
       ) : null}

@@ -2515,6 +2515,9 @@ fn serving_tools(
     })?;
     let (store, stored) =
         tool_loop::Store::open(&state, &worktree, &policy).map_err(|why| (EXIT_HALT, why))?;
+    if cfg!(target_os = "macos") {
+        isolation::xcode::answers_for(&policy, &state.join("discipline"));
+    }
     let gate = tool_loop::Gate::standard(&worktree).passing(&policy.environment);
     let mut allowed = tool_loop::preseeded(&declared.allowed_commands, &gate)
         .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;

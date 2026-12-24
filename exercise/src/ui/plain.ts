@@ -166,13 +166,26 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
       return { did: done, what, ended: 'what it gave was too large to keep', failed: true };
     default:
   }
-  if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
+  if (file && landing(node) === 'failed') {
+    const why = notEdited(node);
+    return { did: `Could not ${verb}`, what, ...(why !== undefined ? { ended: why } : {}), failed: true };
+  }
   const wrong = servedBadly(node);
   if (wrong !== undefined) return { did: done, what, ended: `it ${wrong}`, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
 }
+
+/** How the tool begins that tells the model why it changed nothing (`diet/src/drive/standard.rs`), and that for a person. */
+const NOT_EDITED: readonly (readonly [begins: RegExp, says: string])[] = [
+  [/^Failed to edit, 0 occurrences found /, 'the text to change is not in the file'],
+  [/^Failed to edit\. Found \d+ occurrences /, 'the text to change is there more than once'],
+  [/^No changes to apply\. /, 'the new text is the same as the old one'],
+];
+
+/** Why an edit was not made, where that is said in a few words. */
+const notEdited = ({ tool, output = '' }: Pick<ToolNode, 'tool' | 'output'>): string | undefined => (tool === 'edit' ? NOT_EDITED.find(([begins]) => begins.test(output))?.[1] : undefined);
 
 /**
  * The words that `diet` puts before an error that a server's tool reports, and how each sentence begins that it gives in the
@@ -192,15 +205,36 @@ export function servedBadly({ served, output = '' }: Pick<ToolNode, 'served' | '
 const FAILURE_SHOWN = 3;
 const FAILURE_LONGEST = 300;
 
+/** Where an error came from, which JavaScript and Java write after the error, the line that Node ends with, and the mark under a place in the code. */
+const TRACED = /^\s+at .+(?:\)|:\d+)$|^Node\.js v\d|^\s*[\^~]+\s*$/;
+
 /**
- * What stands of a failure under its line, from all that the call gave. A command says what went wrong at its end, where the
- * error stream is. A server's tool says it first, and often in one long line.
+ * What stands of a failure under its line, from all that the call gave: nothing where the line says why. A command says what
+ * went wrong at its end, where the error stream is. A server's tool says it first, and often in one long line.
  */
-export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+export function failureOf(node: Pick<ToolNode, 'tool' | 'output' | 'stderr' | 'served'>): string {
+  if (notEdited(node) !== undefined) return '';
   const lines = gaveOf(node).split('\n').filter((line) => line.trim() !== '');
-  if (!node.served) return lines.slice(-FAILURE_SHOWN).join('\n');
+  if (!node.served) {
+    const said = lines.filter((line) => !TRACED.test(line));
+    return (said.length > 0 ? said : lines).slice(-FAILURE_SHOWN).join('\n');
+  }
   const first = [...lines.slice(0, FAILURE_SHOWN).join('\n')];
   return first.length > FAILURE_LONGEST || lines.length > FAILURE_SHOWN ? `${first.slice(0, FAILURE_LONGEST).join('').trimEnd()}…` : first.join('');
+}
+
+/**
+ * How the notice begins and ends that the drive puts before an output of which it shows a part, and what stands where the rest
+ * was (`diet/src/drive/output.rs`).
+ */
+const CUT_BEGINS = 'Tool output was too large and has been truncated.\n';
+const CUT_ENDS = 'Truncated part of the output:\n';
+const CUT_HERE = '\n\n---\n... [CONTENT TRUNCATED] ...\n---\n\n';
+
+/** OUTPUT without that notice, which tells the model how to read the rest, and with a word of the page's own where that was. */
+export function withoutNotice(output: string): string {
+  const end = output.startsWith(CUT_BEGINS) ? output.indexOf(CUT_ENDS) : -1;
+  return end < 0 ? output : output.slice(end + CUT_ENDS.length).replace(CUT_HERE, '\n\n… A part is left out here. …\n\n');
 }
 
 /**
@@ -208,7 +242,7 @@ export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>):
  * tool's own words, and what the model is told where no result came is a sentence.
  */
 export function gaveOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
-  let output = node.output;
+  let output = node.output === undefined ? undefined : withoutNotice(node.output);
   if (node.served && output !== undefined) output = output.startsWith(NO_RESULT) ? asSentence(output.trim().replace(/^\(|\)$/g, '').replaceAll('`', '')) : output.replace(REPORTED, '');
   return [output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
 }
@@ -352,6 +386,10 @@ export interface Undoable {
   readonly text: string;
   readonly files: readonly FileRef[];
   readonly last: string;
+  /** The MCP servers whose tools ran in it, by their names. */
+  readonly servers: readonly string[];
+  /** It ended short, and with no answer that the button could stand beside. */
+  readonly short: boolean;
   /** The person has taken back the turn after it, and has asked nothing since. */
   readonly again: boolean;
 }
@@ -370,12 +408,20 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
     text: said.map(({ text }) => text).join('\n\n'),
     files: said.flatMap(({ files = [] }) => files),
     last: own.at(-1)!.id,
+    servers: [...new Set(own.flatMap((node) => (node.kind === 'tool' && node.served && node.outcome !== 'refused' && node.outcome !== 'capped' ? [node.served.server] : [])))],
+    short: own.at(-1)!.kind === 'settled',
     again: nodes.slice(asked).some((node) => node.kind === 'undone'),
   };
 }
 
 /** What an undo passes over, where a command or a server's tool ran: the page has to say it, since it cannot say which files these were. */
 export const NOT_LOOKED_AT = 'Files that git ignores, such as .env or node_modules, are not looked at. They stay as they are.';
+
+/** What an undo cannot take back where the tools of SERVERS ran, by the servers' names: nobody here knows what these did elsewhere. Nothing where none ran. */
+export function staysElsewhere(servers: readonly string[]): string | undefined {
+  if (servers.length === 0) return undefined;
+  return `What the tools of ${new Intl.ListFormat('en').format(servers)} did outside the project folder, such as making a ticket, stays as it is.`;
+}
 
 /** Why a file stays as it is though the turn that changed it is taken back. */
 const STAYS: Readonly<Record<FileStays, string>> = {
@@ -557,6 +603,9 @@ export function endedOf(node: ShellNode): string | undefined {
   }
 }
 
+/** How the message begins of a request that found no server (`diet/src/client/transport.rs`). */
+const NO_SERVER = 'could not connect: ';
+
 /** Why a request failed, before the words of the server or the drive. */
 const FAILED: Readonly<Record<string, string>> = {
   context_overflow: 'The conversation is longer than the model can take.',
@@ -566,7 +615,11 @@ const FAILED: Readonly<Record<string, string>> = {
   api_cap: 'This session has sent all the requests that it may.',
 };
 
-export const failedBecause = (reason: string): string => FAILED[reason] ?? 'The request failed.';
+/** Why a request FAILED, and what is known of that beside the reason. The client's own words begin small, and the server's stay as they are. */
+export function failedBecause({ reason, message }: NonNullable<AssistantNode['failure']>): readonly [string, string] {
+  if (reason !== 'transport') return [FAILED[reason] ?? 'The request failed.', message];
+  return [message.startsWith(NO_SERVER) ? 'The model server cannot be reached. Check that it is running.' : FAILED[reason]!, asSentence(message)];
+}
 
 /**
  * What left the conversation as a turn ended: the last OUTPUTS of the earlier session, which this page does not show. The
@@ -580,16 +633,17 @@ export function earlierGone(outputs: number): string {
 /**
  * What is said where the server keeps refusing in a session that goes on from an earlier one, and has answered nothing in it
  * (#1223): what it may refuse, the way on, and what else it can be. The model has that many NOTES, and a log may not tell how
- * many. ALONE: it has nothing else of the earlier session any more. Both pages say it in these words.
+ * many. ALONE: it has nothing else of the earlier session any more. Both pages say it in these words, each with the name that
+ * the way on has there.
  */
-export function keepsRefusing({ notes, alone }: NonNullable<SettledNode['refusesEarlier']>): string {
+export function keepsRefusing({ notes, alone }: NonNullable<SettledNode['refusesEarlier']>, way = '/refill'): string {
   const other = 'If the server’s words above speak of a quota or a key, that is the reason';
   if (alone) return `The server still refuses. It may refuse your message itself, or one of the notes. You can edit a note in the working memory behind Details, and then type /refill. ${other}.`;
   const refuses = 'The server keeps refusing. It may refuse your message itself, or something from the earlier session.';
   const readable = 'You can still read the earlier session.';
   if (notes?.length === 0) return `${refuses} If it is the earlier session, start a new one, because the model has no notes to go on from. ${readable} ${other}, and a new session does not help.`;
   const its = notes === undefined ? 'its notes' : notes.length === 1 ? 'its one note' : `its ${notes.length} notes`;
-  return `${refuses} If it is the earlier session, /refill lets the model go on from ${its} alone, without the rest of it. ${readable} ${other}, and /refill does not help.`;
+  return `${refuses} If it is the earlier session, ${way} lets the model go on from ${its} alone, without the rest of it. ${readable} ${other}, and ${way} does not help.`;
 }
 
 /** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
@@ -636,8 +690,11 @@ export interface Next {
 
 const GO_ON: Next = { label: 'Go on', title: 'Sends “Go on.” to the model', command: { kind: 'ask', text: 'Go on.' } };
 
+/** Why the context cannot be rebuilt yet, where the person asks for that. */
+export const NO_NOTES = 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.';
+
 /** The way that leaves the earlier session behind, where the server keeps refusing (#1223). */
-const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
+export const FROM_THE_NOTES: NonNullable<Next['also']> = { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the rest of the earlier session. Then ask again', command: { kind: 'meditation' } };
 
 /** The next step after a turn that ended short, while it is the person's turn. None where nothing is wrong, or nothing helps. */
 export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefined {

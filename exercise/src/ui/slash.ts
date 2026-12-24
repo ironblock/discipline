@@ -7,11 +7,15 @@ import type { Choice, Found } from './completion.ts';
  * same in both.
  */
 
-/** The commands that are built in, and what each does. The page's own menu has no part in them: a new session and the settings are the app's. */
+/**
+ * The commands that are built in, and what each does. The page's own menu has no part in them: a new session and the settings
+ * are the app's. The first one waits for more words, so that a `/` and Enter alone change nothing. A rebuild cannot be taken
+ * back, and comes last.
+ */
 const BUILT_IN = {
-  refill: 'makes room: the model goes on from notes on the older messages',
   pin: 'and a fact, for the model to keep',
   undo: 'takes back your last message, and what the model did after it',
+  refill: 'makes room: the model goes on from notes on the older messages',
 } as const;
 
 export type BuiltIn = keyof typeof BUILT_IN;

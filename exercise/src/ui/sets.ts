@@ -66,6 +66,12 @@ export interface Call {
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 const whole = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 
+/** Where a search looks, unless that is the whole project folder: its PATH as the call gives it. */
+function inside(path: unknown): string {
+  const where = text(path) ?? '.';
+  return where === '.' ? '' : ` in ${where}`;
+}
+
 /** Which lines of a file a `read` asked for: `offset` is the first, 1-based, and `limit` how many. */
 function span(args: Readonly<Record<string, unknown>>): string {
   const from = whole(args['offset']);
@@ -98,11 +104,11 @@ const TOOLS: Readonly<Record<string, (args: Readonly<Record<string, unknown>>) =
     const pattern = text(args['pattern']);
     if (pattern === undefined) return undefined;
     const glob = text(args['glob']);
-    return { label: 'grep', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+    return { label: 'grep', prompt: '', text: `${pattern}${inside(args['path'])}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
   },
   glob: (args) => {
     const pattern = text(args['pattern']);
-    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern}${inside(args['path'])}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
   },
 };
 

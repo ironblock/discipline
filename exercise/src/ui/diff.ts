@@ -47,6 +47,12 @@ export function newlineOnly(before: string, after: string): string | undefined {
   return same ? (after.endsWith('\n') ? 'The only change is a newline added at the end.' : 'The only change is the newline at the end taken out.') : undefined;
 }
 
+/** What `+3 −1` says to someone who hears the page: 3 lines added, 1 line taken out. */
+export function linesSaid(added: number, removed: number): string {
+  const lines = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
+  return `${lines(added)} added, ${lines(removed)} taken out`;
+}
+
 /** Every line of `before` and `after`, each marked as kept, taken out or put in; a removal comes before the insertion that replaces it. */
 export function diffLines(before: string, after: string): DiffLine[] {
   const a = cut(before);

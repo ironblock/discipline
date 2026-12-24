@@ -3,7 +3,7 @@ import type { MouseEvent, ReactNode, RefObject } from 'react';
 
 import type { AsksFirst, Disposition } from '../drive/transport.ts';
 import { count } from './format.ts';
-import { NOT_LOOKED_AT, staysBecause } from './plain.ts';
+import { NOT_LOOKED_AT, staysBecause, staysElsewhere } from './plain.ts';
 import { Segments } from './Segments.tsx';
 import { composes, CONFIRM_AFTER_MS } from './typing.ts';
 
@@ -116,7 +116,7 @@ function Named({ files, more }: { readonly files: readonly { readonly path: stri
         <li key={path}>
           <span>
             <code>{path}</code>
-            {why !== undefined ? ` stays as it is, because ${why}` : null}
+            {why !== undefined ? ` stays as it is, because ${why}.` : null}
           </span>
         </li>
       ))}
@@ -127,11 +127,12 @@ function Named({ files, more }: { readonly files: readonly { readonly path: stri
 
 /**
  * What the drive asks FIRST of a person who takes the last turn back, and what they answer: that the turn goes, with the
- * files that a command may not have changed alone or without them, or that nothing is done. OUT: they said yes, and the
- * drive is at it.
+ * files that a command may not have changed alone or without them, or that nothing is done. The tools of SERVERS ran in the
+ * turn. OUT: they said yes, and the drive is at it.
  */
-export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
+export function UndoQuestion({ first, servers, opened, out, onUndo, onCancel }: {
   readonly first: AsksFirst;
+  readonly servers: readonly string[];
   readonly opened: boolean;
   readonly out: boolean;
   readonly onUndo: (files: 'back' | 'leave') => void;
@@ -148,6 +149,7 @@ export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
     return () => document.removeEventListener('keydown', escape);
   });
   const cancel = { says: 'Cancel', apart: true, disabled: out, onPick: onCancel } as const;
+  const elsewhere = staysElsewhere(servers);
   if ('left' in first) {
     const files = first.left.length + first.more;
     return (
@@ -162,6 +164,7 @@ export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
           {first.allStay === undefined || files === 0 ? null : files === 1 ? ' This file stays as it is:' : ' These files stay as they are:'}
         </p>
         <Named files={first.left.map(({ path, why }) => ({ path, ...(why !== undefined ? { why: staysBecause(why) } : {}) }))} more={first.more} />
+        {elsewhere !== undefined ? <p>{elsewhere}</p> : null}
       </Question>
     );
   }
@@ -177,6 +180,7 @@ export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
       <Named files={first.byCommand.map((path) => ({ path }))} more={first.more} />
       <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
       <p>{NOT_LOOKED_AT}</p>
+      {elsewhere !== undefined ? <p>{elsewhere}</p> : null}
     </Question>
   );
 }
