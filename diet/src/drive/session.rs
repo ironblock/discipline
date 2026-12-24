@@ -9357,9 +9357,9 @@ pub const UNRECORDED_CALL: &str = "Tool execution result was not recorded — li
 
 /// A step's calls, each to its one line, in the order they were made; then
 /// the turn goes on with their results, or settles: `cancelled` if a stop
-/// reached it, `failed` if a call named a tool the session did not declare
-/// (T13) and nothing answered it, `max_steps` if this was the last step (T8,
-/// Q12: the calls that ran
+/// reached it, `failed` if a call came in a session that declares no tool
+/// (T13) or named none, `max_steps` if this was the last step (T8, Q12: the
+/// calls that ran
 /// stay on the trunk). None runs where the output cap `cut_off` the answer that
 /// made them (#1205).
 #[allow(clippy::too_many_lines)]
@@ -9397,9 +9397,10 @@ fn run_calls<S: Streaming + 'static>(
             one_call(shared, cancel, (turn, request, sent), call, last)
         };
         // A call a cancel reached before it ran is still answered, as every
-        // harness answers it (#575).
+        // harness answers it (#575). One without a name goes back to no
+        // server, and so no result of it does.
         let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
-        let shown = if cancelled && shown.is_none() {
+        let shown = if cancelled && shown.is_none() && !call.name.is_empty() {
             Some(UNRECORDED_CALL.to_owned())
         } else {
             shown
@@ -10992,7 +10993,7 @@ fn mcp_ended<S>(shared: &Shared<S>, gone: super::mcp_servers::Gone) {
 }
 
 /// One call, to its line and what the model is shown of it (`None` when
-/// nothing goes back: an undeclared tool, the step limit, a stop).
+/// nothing goes back: a session with no tools, the step limit, a stop).
 #[allow(clippy::too_many_lines)]
 fn one_call<S: Streaming>(
     shared: &Shared<S>,
@@ -11011,6 +11012,16 @@ fn one_call<S: Streaming>(
         .tools
         .iter()
         .any(|tool| tool.name == call.name);
+    // A name that is no tool of the session's: nothing runs, and the model is
+    // told. Where the session has none at all, no request follows to tell it in
+    // (T13). A call with no name at all is none that a server takes back.
+    if !declared && !shared.template.tools.is_empty() && !call.name.is_empty() {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        let told = tool_loop::no_such_tool_text(&call.name, &shared.template.tools);
+        return (refused(log::ToolRefusal::UnknownTool), Some(told));
+    }
     // The phase tool (#788), whenever the session's phases are active.
     if declared
         && call.name == PHASE_TOOL
@@ -11056,19 +11067,6 @@ fn one_call<S: Streaming>(
     // A tool of an MCP server (#1184): the server runs it, outside the
     // sandbox, and no gate decides it.
     let servers = shared.lock().mcp.as_ref().map(|held| Arc::clone(&held.0));
-    // One that only an earlier session had, whose calls the conversation
-    // shows, or a name that is not quite one. The model has its tools' names
-    // before it, so it is told, and can go on.
-    let has_servers = servers.as_ref().is_some_and(|servers| servers.count() > 0);
-    if !declared && (has_servers || super::mcp_servers::is_a_servers(&call.name)) {
-        let told = "(the drive did not run this call: this session has no tool of that name.)\n";
-        return if last {
-            (refused(log::ToolRefusal::MaxSteps), None)
-        } else {
-            let told = Some(told.to_owned());
-            (refused(log::ToolRefusal::UnknownTool), told)
-        };
-    }
     if declared
         && let Some(servers) = servers.filter(|servers| servers.offer(&call.name))
         && let Some(tools) = shared.tools.as_ref()
@@ -24802,7 +24800,7 @@ pub(in crate::drive) mod tests {
     }
 
     /// What a cut call is told names the tools that write a file where the
-    /// session has them, and none that it has not: a call of one ends the turn.
+    /// session has them, and none that it has not: a call of one does nothing.
     #[test]
     fn a_cut_off_call_is_told_of_no_tool_that_is_not_there() {
         let told = |surface: tool_loop::ToolSurface| tool_loop::cut_off_text(&surface.tools());
@@ -26453,33 +26451,66 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A call to an undeclared tool fails the turn after a step that ran:
-    /// the step that ran stays on the trunk, the failing step does not.
+    /// A call of a tool that the session does not have runs nothing. It is
+    /// answered with the names that are nearest to its own, as every harness
+    /// answers it, and the turn goes on: a call beside it runs, and what the
+    /// person said stays. The last step refuses it as it refuses any call. A
+    /// call with no name fails the turn.
     #[test]
-    fn a_turn_failed_by_an_undeclared_tool_keeps_the_step_before_it() {
-        let tree = scratch("failed-unknown-keeps-step");
-        let session = Session::open_looping(
-            Canned::new([
-                vec![bash("call-1", "touch a")],
-                vec![Step::call(0, "call-2", "python", "{}")],
-            ]),
-            looping(),
-            None,
-            tools(
+    fn a_call_of_a_tool_that_is_not_there_is_answered_and_the_turn_goes_on() {
+        let told = "Tool \"bsh\" not found in registry. Tools must use the exact names that are \
+                    registered. Did you mean \"bash\"?";
+        let unknown = log::ToolRefusal::UnknownTool;
+        for (name, last, settled_so, refused_so) in [
+            ("bsh", None, SettleReason::Final, unknown),
+            (
+                "bsh",
+                Some(1),
+                SettleReason::MaxSteps,
+                log::ToolRefusal::MaxSteps,
+            ),
+            ("", None, SettleReason::Failed, unknown),
+        ] {
+            let tree = scratch(&format!("no-such-tool-{name}-{}", last.is_some()));
+            let mut tools = tools(
                 Confinement::Unconfined,
                 &tree,
                 &["touch"],
                 None,
                 Decider::Decline,
-            ),
-        );
-        session.ask("work", None).expect("accepted");
-        let log = wait_until(&session, "the turn to settle", settled);
-        assert_eq!(settled_as(&log), Some(SettleReason::Failed));
-        let trunk = session.trunk();
-        assert_eq!(trunk.len(), 1 + 1 + 2, "{trunk:#?}");
-        assert_eq!(trunk[2], call_message("call-1", "touch a"));
-        tidy(&[&tree]);
+            );
+            tools.max_steps = last;
+            let session = Session::open_looping(
+                Canned::new([
+                    vec![
+                        Step::call(0, "call-1", name, r#"{"command":"touch wrong"}"#),
+                        Step::call(1, "call-2", "bash", r#"{"command":"touch right"}"#),
+                    ],
+                    deltas(&["done"]),
+                ]),
+                looping(),
+                None,
+                tools,
+            );
+            session.ask("work", None).expect("accepted");
+            let log = wait_until(&session, "the turn to settle", settled);
+            assert_eq!(settled_as(&log), Some(settled_so));
+            let [wrong, _] = lines(&log).try_into().expect("two lines");
+            assert_eq!(wrong.reason, Some(refused_so));
+            assert!(!tree.join("wrong").exists(), "nothing of it ran");
+            let sent = session.shared.transport.sent();
+            let goes_on = settled_so == SettleReason::Final;
+            assert_eq!(sent.len(), 1 + usize::from(goes_on));
+            if goes_on {
+                assert_eq!(wrong.shown.as_deref(), Some(told));
+                assert_eq!(sent[1].messages[3], Message::tool_result("call-1", told));
+                assert!(tree.join("right").exists(), "the call beside it ran");
+                assert_eq!(session.trunk()[1].content, "work", "it stays");
+            }
+            reads_whole(&session);
+            every_head_rebuilds(&log);
+            tidy(&[&tree]);
+        }
     }
 
     /// A cancel reaches a call that is running (#551): its process group is
@@ -26702,15 +26733,20 @@ pub(in crate::drive) mod tests {
 
     /// A call the cancel reached before it started -- the second of one
     /// message -- never runs, and is answered with Qwen Code's repair text
-    /// (#575), so every call of the kept step has its result.
+    /// (#575), so every call of the kept step has its result. One without a
+    /// name is not in the conversation, and neither is a result of it.
     #[test]
     fn a_call_a_cancel_reached_before_it_started_is_answered_as_unrecorded() {
         let tree = scratch("cancel-unstarted");
         let session = Session::open_looping(
-            Canned::new([vec![
-                Step::call(0, "call-1", "bash", r#"{"command":"sleep 600"}"#),
-                Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
-            ]]),
+            Canned::new([
+                vec![
+                    Step::call(0, "call-1", "bash", r#"{"command":"sleep 600"}"#),
+                    Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
+                    Step::call(2, "call-3", "", "{}"),
+                ],
+                deltas(&["done"]),
+            ]),
             looping(),
             None,
             tools(
@@ -26739,6 +26775,10 @@ pub(in crate::drive) mod tests {
         );
         assert_eq!(trunk[4].content, UNRECORDED_CALL);
         assert_eq!(trunk[4].tool_call_id.as_deref(), Some("call-2"));
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the next turn", |log| {
+            settled_as(log) == Some(SettleReason::Final)
+        });
         every_head_rebuilds(&log);
         tidy(&[&tree]);
     }
@@ -28601,7 +28641,7 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// T13: a call to a tool the session never declared runs nothing, is not
+    /// T13: in a session that declares no tool, a call runs nothing, is not
     /// answered, and fails the turn naming the call.
     #[test]
     fn an_undeclared_call_runs_nothing_and_fails_the_turn() {
@@ -41677,17 +41717,17 @@ pub(in crate::drive) mod tests {
     /// #1200: once a request that held it was answered, it stays, whatever the
     /// server refuses later. That may be the next message's request, after one
     /// that met a busy server. Or the turn failed in the answer and ends on the
-    /// step before it: the output cap cut the answer off, or it called a tool
-    /// that is not there, under the id that the step's own call came with.
+    /// step before it: the output cap cut the answer off, or it made a call
+    /// without a name, under the id that the step's own call came with.
     #[test]
     fn what_an_answered_request_held_stays_when_a_message_is_refused_by_the_server() {
         let busy = Step::Reject(503, "busy".to_owned());
         let cut_off = Step::FinishReason("length".to_owned());
-        let no_tool = Step::call(0, "call-1", "no_such_tool", "{}");
+        let no_name = Step::call(0, "call-1", "", "{}");
         for (why, first, before) in [
             ("busy", busy, &["go on"][..]),
             ("cut off", cut_off, &[]),
-            ("no such tool", no_tool, &[]),
+            ("no name", no_name, &[]),
         ] {
             let tree = scratch("after-an-answer");
             let session = after_a_step(&tree, (Some(first), "a clean note"), |session| {

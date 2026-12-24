@@ -107,6 +107,8 @@ pub struct Named {
     folder: Option<String>,
     /// The session is started without it ([`without`]).
     left_out: bool,
+    /// Why no session can start it, as its block gives it.
+    unusable: Option<String>,
 }
 
 /// Its name alone: the rest may hold keys.
@@ -136,14 +138,17 @@ impl From<String> for Unread {
 
 /// The servers that `text` names, by their names in order. It is the block that
 /// the page of a server gives, or what stands inside it, as some pages give it:
-/// without `mcpServers`, or without the braces around it. One that it says is
+/// without `mcpServers`, or without the braces around it. A hard space, which a
+/// web page may put in the place of one, is read as a space. One that it says is
 /// off (`disabled`, or `enabled: false`) is left out, and a key that this
-/// program has no use for is passed over, since other clients take more.
+/// program has no use for is passed over, since other clients take more. One
+/// that no session can start is among them, and says why as it is started.
 ///
 /// # Errors
 ///
 /// [`Unread`].
 pub fn named(text: &str) -> Result<Vec<Named>, Unread> {
+    let text = &text.replace('\u{a0}', " ");
     let bare = text.trim_start().starts_with('"');
     let whole = if bare {
         format!("{{{}}}", text.trim_end().trim_end_matches(','))
@@ -152,30 +157,54 @@ pub fn named(text: &str) -> Result<Vec<Named>, Unread> {
     };
     let read: Value =
         serde_json::from_str(&whole).map_err(|why| broken(text, (&whole, bare), &why))?;
-    // VS Code has the servers under a name of its own.
-    let block = ["mcpServers", "servers"].map(|name| read.get(name));
-    let block = block.into_iter().flatten().next();
-    let servers = block.unwrap_or(&read).as_object();
-    let servers =
-        servers.filter(|servers| block.is_some() || servers.values().all(Value::is_object));
-    let Some(servers) = servers else {
-        return Err(Unread::from(
-            "The text is not the block that the page of an MCP server gives, which begins with \
-             {\"mcpServers\": {\"NAME\": {\"command\": …}}}."
-                .to_owned(),
-        ));
+    let Some(servers) = servers_in(&read) else {
+        return Err(Unread::from(NO_BLOCK.to_owned()));
     };
     let off = |server: &Value| server["disabled"] == true || server["enabled"] == false;
     let on = servers.iter().filter(|(_, server)| !off(server));
     let mut servers = on
-        .map(|(name, server)| one(name, server).map_err(|why| format!("The server `{name}` {why}")))
+        .map(|(name, server)| {
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
+                return Err("One of the servers has a name that cannot be shown.".to_owned());
+            }
+            Ok(one(name, server).unwrap_or_else(|why| Named::unusable(name, why)))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     servers.sort_by(|one, other| one.name.cmp(&other.name));
     Ok(servers)
 }
 
-/// Where `text` stops being JSON, and `why`, which was said of the `whole`:
-/// `text` itself, or, when it was `bare`, `text` in braces.
+/// What a text is told that is no block at all.
+const NO_BLOCK: &str = "The text is not the block that the page of an MCP server gives, which \
+                        begins with {\"mcpServers\": {\"NAME\": {\"command\": …}}}.";
+
+/// The servers of a block that was read, by their names. VS Code has them under
+/// `servers`, and may have that under `mcp`, as GitHub's page gives its own.
+/// `OpenCode` has them under `mcp` themselves.
+fn servers_in(read: &Value) -> Option<&serde_json::Map<String, Value>> {
+    // A server may have the name `mcp`, in a block that is given without
+    // `mcpServers`.
+    let a_server = |one: &Value| one.get("command").is_some() || address_of(one);
+    let inner = read.get("mcp").filter(|inner| !a_server(inner));
+    let under = [Some(read), inner].into_iter().flatten();
+    let mut blocks = under
+        .flat_map(|one| ["mcpServers", "servers"].map(|name| one.get(name)))
+        .flatten();
+    if let Some(block) = blocks.next() {
+        return block.as_object();
+    }
+    let servers = inner.unwrap_or(read).as_object();
+    servers.filter(|servers| servers.values().all(Value::is_object))
+}
+
+/// Whether a server of a block is reached over the network, by an address.
+fn address_of(server: &Value) -> bool {
+    let named = ["url", "httpUrl", "serverUrl"];
+    named.iter().any(|name| server.get(name).is_some())
+}
+
+/// Where `text` stops being JSON, and what to do about it. `why` was said of
+/// the `whole`: `text` itself, or, when it was `bare`, `text` in braces.
 fn broken(text: &str, (whole, bare): (&str, bool), why: &serde_json::Error) -> Unread {
     let lines = whole
         .split_inclusive('\n')
@@ -187,72 +216,111 @@ fn broken(text: &str, (whole, bare): (&str, bool), why: &serde_json::Error) -> U
         at.saturating_sub(usize::from(bare)).min(text.len())
     };
     let at = (0..=at).rev().find(|at| text.is_char_boundary(*at));
-    let before = &text[..at.unwrap_or_default()];
+    let (before, after) = text.split_at(at.unwrap_or_default());
+    let comment = after.starts_with("//") || after.starts_with("/*");
+    if !bare && !comment && !text.trim_start().starts_with('{') {
+        return Unread::from(NO_BLOCK.to_owned());
+    }
     let line = before.split('\n').count();
     let column = before
         .rsplit('\n')
         .next()
         .map_or(0, |line| line.chars().count())
         + 1;
+    let place = format!("the marked place (line {line}, column {column})");
     let said = why.to_string();
-    let said = match said.split(" at line ").next().unwrap_or_default() {
-        _ if why.is_eof() => "it ends too early",
-        "trailing comma" => "nothing stands after a comma",
-        "key must be a string" => "a name in straight double quotes is missing",
-        "expected value" | "expected ident" => {
-            "a value is missing, or a text has no straight double quotes"
+    let what_to_do = match said.split(" at line ").next().unwrap_or_default() {
+        _ if why.is_eof() => "Its end is missing. Copy all of it, up to its last brace.".to_owned(),
+        _ if comment => format!("Take out the comment at {place}."),
+        "trailing comma" => format!("Take out the comma before {place}."),
+        "key must be a string" => {
+            format!("Put the name at {place} into straight double quotes.")
         }
-        "trailing characters" => "more stands after its end. One block holds every server",
-        said => said,
+        "expected value" | "expected ident" => {
+            format!("There is no value at {place}. A text needs straight double quotes.")
+        }
+        "expected `,` or `}`" => format!("Put a comma or `}}` before {place}."),
+        "expected `,` or `]`" => format!("Put a comma or `]` before {place}."),
+        "expected `:`" => format!("Put a colon before {place}."),
+        "trailing characters" => {
+            format!("The block ends before {place}. Put all servers into one block.")
+        }
+        "invalid escape" => format!("Write the backslash before {place} twice."),
+        said if said.starts_with("control character") => {
+            format!("Take out the line break before {place}.")
+        }
+        said => format!("It breaks at {place}: {said}."),
     };
     Unread {
-        why: format!("The text is no JSON. It breaks at line {line}, column {column}: {said}."),
+        why: format!("This is not valid JSON. {what_to_do}"),
         at: Some(before.encode_utf16().count()),
     }
 }
 
-/// The server `name` of a block, or what is wrong with it.
+/// The server `name` of a block, or why no session can start it: a sentence
+/// that shows nothing of the block. `OpenCode` gives the program and its
+/// arguments in one list, and calls the environment by its whole name.
 fn one(name: &str, server: &Value) -> Result<Named, String> {
-    if name.trim().is_empty() || name.chars().any(char::is_control) {
-        return Err("has a name that cannot be shown.".to_owned());
-    }
     let kind = server["type"].as_str();
-    let remote = ["url", "httpUrl", "serverUrl"].map(|key| server.get(key));
-    if remote.iter().any(Option::is_some) || kind.is_some_and(|kind| kind != "stdio") {
-        return Err(
-            "is reached over the network. A session starts only servers that speak over standard \
-             input and output. The command `npx mcp-remote URL` puts one behind them."
-                .to_owned(),
-        );
-    }
+    let here = kind.is_none_or(|kind| kind == "stdio" || kind == "local");
     let text = |key: &str| match &server[key] {
         Value::Null => Ok(None),
-        Value::String(text) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        _ => Err(format!("has a `{key}` that is no text.")),
+        Value::String(text) => Ok(Some(text.clone()).filter(|text| !text.trim().is_empty())),
+        _ => Err(format!("Its `{key}` is no text.")),
     };
-    let arguments = match &server["args"] {
-        Value::Null => Some(Vec::new()),
-        given => given.as_array().and_then(|given| {
-            let texts = given.iter().map(|one| one.as_str().map(str::to_owned));
-            texts.collect()
-        }),
+    let texts = |key: &str| match &server[key] {
+        Value::Null => Ok(Vec::new()),
+        given => given
+            .as_array()
+            .and_then(|given| {
+                given
+                    .iter()
+                    .map(|one| Some(one.as_str()?.to_owned()))
+                    .collect()
+            })
+            .ok_or_else(|| format!("Its `{key}` is no list of texts. Each needs double quotes.")),
     };
-    let environment = match &server["env"] {
-        Value::Null => Some(BTreeMap::new()),
-        given => given.as_object().and_then(|given| {
-            let texts = given
-                .iter()
-                .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())));
-            texts.collect()
-        }),
+    let mut command = match &server["command"] {
+        Value::Array(_) => texts("command")?,
+        _ => text("command")?.into_iter().collect(),
     };
+    if command
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+    {
+        let why = if address_of(server) || !here {
+            "It is reached over the network, and a session starts only programs that run here. \
+             Put this in its place, with its address: \
+             {\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"THE ADDRESS\"]}"
+        } else {
+            "It names no `command`, which is the program to start."
+        };
+        return Err(why.to_owned());
+    }
+    let program = command.remove(0);
+    command.extend(texts("args")?);
+    let mut environment = BTreeMap::new();
+    for key in ["environment", "env"]
+        .into_iter()
+        .filter(|key| !server[key].is_null())
+    {
+        let given: Option<Vec<_>> = server[key].as_object().and_then(|given| {
+            let text =
+                |(name, value): (&String, &Value)| Some((name.clone(), value.as_str()?.to_owned()));
+            given.iter().map(text).collect()
+        });
+        environment.extend(given.ok_or_else(|| {
+            format!("Its `{key}` is no object of texts. Each value needs double quotes.")
+        })?);
+    }
     Ok(Named {
         name: name.to_owned(),
-        program: text("command")?.ok_or("names no `command`.")?,
-        arguments: arguments.ok_or("has `args` that are no list of texts.")?,
-        environment: environment.ok_or("has an `env` that is no object of texts.")?,
+        program,
+        arguments: command,
+        environment,
         folder: text("cwd")?,
         left_out: false,
+        unusable: None,
     })
 }
 
@@ -498,18 +566,60 @@ fn is_a_path(value: &str) -> bool {
 }
 
 impl Named {
+    /// The server `name`, which no session can start, and `why`.
+    fn unusable(name: &str, why: String) -> Self {
+        Self {
+            name: name.to_owned(),
+            program: String::new(),
+            arguments: Vec::new(),
+            environment: BTreeMap::new(),
+            folder: None,
+            left_out: false,
+            unusable: Some(why),
+        }
+    }
+
+    /// Where its block still has a placeholder, such as `${TOKEN}` or
+    /// `${input:token}`: `env.NAME`, `args`, `command` or `cwd`. Nothing fills
+    /// one in here, so the server is started with it as it stands.
+    #[must_use]
+    pub fn unfilled(&self) -> Vec<String> {
+        let holds = |text: &String| {
+            let mut after = text.split("${").skip(1);
+            after.any(|after| after.find('}').is_some_and(|end| end > 0))
+        };
+        let environment = self.environment.iter().filter(|(_, value)| holds(value));
+        let elsewhere = [
+            ("args", self.arguments.iter().any(holds)),
+            ("command", holds(&self.program)),
+            ("cwd", self.folder.as_ref().is_some_and(holds)),
+        ];
+        environment
+            .map(|(name, _)| format!("env.{name}"))
+            .chain(
+                elsewhere
+                    .into_iter()
+                    .filter(|(_, it_does)| *it_does)
+                    .map(|(place, _)| place.to_owned()),
+            )
+            .collect()
+    }
+
     /// What starts the server, under `guard`: in the folder `empty`, or in the
     /// one that its block names, which counts from the project folder, with the
     /// drive's own environment and what `env` names.
     ///
     /// # Errors
     ///
-    /// When its program is not on the `PATH`.
+    /// When its program is not on the `PATH`, or its block gives none.
     fn command(
         &self,
         mut guard: Command,
         (project, empty): (&Path, &Path),
     ) -> Result<Command, String> {
+        if let Some(why) = &self.unusable {
+            return Err(why.clone());
+        }
         let program = if self.program.contains('/') {
             PathBuf::from(&self.program)
         } else {
@@ -526,7 +636,14 @@ impl Named {
                 .filter(|folder| folder.is_absolute() && !inside(folder))
                 .map(|folder| folder.join(&self.program))
                 .find(|program| program.is_file())
-                .ok_or("Its program was not found on the PATH.")?
+                .ok_or_else(|| {
+                    // A key may stand behind the first space, where somebody
+                    // gave the whole command in one text.
+                    let mut words = self.program.split_whitespace();
+                    let first = words.next().unwrap_or_default();
+                    let more = if words.next().is_some() { " …" } else { "" };
+                    format!("The program `{first}{more}` was not found on the PATH.")
+                })?
         };
         let folder = self.folder.as_ref().map(|folder| project.join(folder));
         guard
@@ -1406,129 +1523,148 @@ mod tests {
         assert_eq!(named(r#"{"mcpServers": {}}"#), Ok(Vec::new()));
     }
 
-    /// Some pages give what stands inside the block, and VS Code gives it under
-    /// a name of its own.
+    /// Some pages give what stands inside the block. VS Code gives it under a
+    /// name of its own, which may stand under another, and so does `OpenCode`,
+    /// whose servers are written in another way too. A web page may put a hard
+    /// space where one was.
     #[test]
     fn a_block_is_read_as_it_is_meant() {
-        let whole = named(r#"{"mcpServers": {"notes": {"command": "notes"}}}"#).expect("a block");
+        let whole = r#"{"mcpServers": {"notes":
+            {"command": "notes", "args": ["-y"], "env": {"LEVEL": "info"}}}}"#;
+        let whole = named(whole).expect("a block");
+        let notes = r#""notes": {"command": "notes", "args": ["-y"], "env": {"LEVEL": "info"}}"#;
+        let of_opencode = r#""notes": {"type": "local", "command": ["notes", "-y"],
+            "environment": {"LEVEL": "info"}, "enabled": true}"#;
         for text in [
-            r#"{"notes": {"command": "notes"}}"#,
-            r#"{"servers": {"notes": {"command": "notes"}}, "inputs": []}"#,
-            r#""notes": {"command": "notes"}"#,
-            "\n  \"notes\": {\n    \"command\": \"notes\"\n  },\n",
+            format!("{{{notes}}}"),
+            notes.to_owned(),
+            format!("\n  {notes},\n"),
+            format!("{{\"servers\": {{{notes}}}, \"inputs\": []}}"),
+            format!("{{\"mcp\": {{\"inputs\": [], \"servers\": {{{notes}}}}}}}"),
+            format!("{{\"$schema\": \"a\", \"mcp\": {{{of_opencode}}}, \"model\": \"b\"}}"),
+            format!("{{{of_opencode}}}"),
+            format!("{{{}}}", notes.replace(' ', "\u{a0}")),
         ] {
-            assert_eq!(named(text).as_ref(), Ok(&whole), "{text}");
+            assert_eq!(named(&text).as_ref(), Ok(&whole), "{text}");
         }
+        // One may have the name that others put around their servers.
+        let named_so = named(r#"{"mcp": {"command": "notes"}}"#).expect("a block");
+        assert_eq!((named_so[0].name.as_str(), named_so.len()), ("mcp", 1));
     }
 
-    /// A text that is not quite JSON says where it breaks, in words that a
-    /// person who pasted it can use, and for the page to mark the place.
+    /// A text that is not quite JSON says what to do about it, in words that a
+    /// person who pasted it can use, and where, for the page to mark the place.
     #[test]
-    fn a_text_that_is_no_json_says_where_it_breaks() {
-        for (text, (line, column), says, from) in [
+    fn a_text_that_is_not_quite_json_says_what_to_do_about_it() {
+        for (text, says, from) in [
             (
                 "{\n  \"mcpServers\": {\n    \"é\": {\"command\": \"x\",}\n  }\n}",
-                (3, 26),
-                "nothing stands after a comma",
+                "Take out the comma before the marked place (line 3, column 26).",
                 "}\n  }\n}",
             ),
             (
                 "{\"notes\": {\"command\": \"x\"\n  \"args\": []}}",
-                (2, 3),
-                "expected `,` or `}`",
+                "Put a comma or `}` before the marked place (line 2, column 3).",
                 "\"args\": []}}",
             ),
             (
+                "{\"notes\": {\"args\": [\"x\" \"y\"]}}",
+                "Put a comma or `]` before the marked place (line 1, column 25).",
+                "\"y\"]}}",
+            ),
+            (
+                "{\"notes\" {}}",
+                "Put a colon before the marked place (line 1, column 10).",
+                "{}}",
+            ),
+            (
                 "{\u{201c}notes\u{201d}: {}}",
-                (1, 2),
-                "a name in straight double quotes is missing",
+                "Put the name at the marked place (line 1, column 2) into straight double quotes.",
                 "\u{201c}notes\u{201d}: {}}",
             ),
             (
                 "{\"notes\": {\"command\": x}}",
-                (1, 23),
-                "a value is missing, or a text has no straight double quotes",
+                "There is no value at the marked place (line 1, column 23). A text needs straight \
+                 double quotes.",
                 "x}}",
             ),
             (
+                "{\"notes\": {\"command\": \"x\ny\"}}",
+                "Take out the line break before the marked place (line 2, column 1).",
+                "y\"}}",
+            ),
+            (
+                r#"{"notes": {"command": "C:\Notes"}}"#,
+                "Write the backslash before the marked place (line 1, column 27) twice.",
+                "Notes\"}}",
+            ),
+            (
+                "{\n  // The notes.\n  \"notes\": {}}",
+                "Take out the comment at the marked place (line 2, column 3).",
+                "// The notes.\n  \"notes\": {}}",
+            ),
+            (
                 "{\"mcpServers\": {\n  \"notes\": {\"command\": \"x\"}",
-                (2, 28),
-                "it ends too early",
+                "Its end is missing. Copy all of it, up to its last brace.",
                 "",
             ),
             (
                 "{\"notes\": {\"command\": \"x\"}}\n{\"web\": {\"command\": \"y\"}}",
-                (2, 1),
-                "more stands after its end. One block holds every server",
+                "The block ends before the marked place (line 2, column 1). Put all servers into \
+                 one block.",
                 "{\"web\": {\"command\": \"y\"}}",
             ),
             (
-                "npx -y notes-mcp",
-                (1, 2),
-                "a value is missing, or a text has no straight double quotes",
-                "px -y notes-mcp",
+                "{\"notes\": {\"timeout\": 01}}",
+                "It breaks at the marked place (line 1, column 24): invalid number.",
+                "1}}",
             ),
-            // One without braces is counted as the person sees it.
+            // One without braces is counted as the person sees it, and a hard
+            // space as the space that it is read as.
             (
-                "\"notes\": {\"command\": \"x\",}",
-                (1, 26),
-                "nothing stands after a comma",
+                "\"notes\":\u{a0}{\"command\": \"x\",}",
+                "Take out the comma before the marked place (line 1, column 26).",
                 "}",
             ),
             (
                 "\"notes\": {\"command\": \"x\"",
-                (1, 25),
-                "it ends too early",
+                "Its end is missing. Copy all of it, up to its last brace.",
                 "",
             ),
         ] {
             let Unread { why, at } = named(text).expect_err(text);
-            assert_eq!(
-                why,
-                format!("The text is no JSON. It breaks at line {line}, column {column}: {says}.")
-            );
+            assert_eq!(why, format!("This is not valid JSON. {says}"));
             let units: Vec<u16> = text.encode_utf16().skip(at.expect("a place")).collect();
             assert_eq!(String::from_utf16_lossy(&units), from, "{text}");
         }
+        // A command is none of it, and is no block either.
+        assert_eq!(named("npx -y notes-mcp"), Err(NO_BLOCK.to_owned().into()));
     }
 
     /// What is no such block is refused in a sentence, which shows nothing of
-    /// it but the name of a server.
+    /// it.
     #[test]
     fn a_refused_block_shows_nothing_of_itself() {
         let key = "a-key-of-theirs";
         for (text, says) in [
             (
                 format!("{{\"mcpServers\": {{\"notes\": \"{key}"),
-                "The text is no JSON",
+                "This is not valid JSON",
             ),
             (
                 format!("{{\"command\": \"{key}\", \"args\": []}}"),
                 "begins with",
             ),
             (format!("{{\"mcpServers\": [\"{key}\"]}}"), "begins with"),
+            (
+                format!("{{\"mcp\": {{\"servers\": \"{key}\"}}}}"),
+                "begins with",
+            ),
             (format!("[\"{key}\"]"), "begins with"),
-            (one_with("url", &json!(key)), "`npx mcp-remote URL`"),
+            (format!("npx {key}"), "begins with"),
             (
-                one_with("type", &json!("sse")),
-                "is reached over the network",
-            ),
-            (
-                one_with("command", &json!([key])),
-                "has a `command` that is no text",
-            ),
-            (one_with("command", &Value::Null), "names no `command`"),
-            (
-                one_with("args", &json!([key, 1])),
-                "has `args` that are no list of texts",
-            ),
-            (
-                one_with("env", &json!({"KEY": [key]})),
-                "has an `env` that is no object of texts",
-            ),
-            (
-                one_with("cwd", &json!({"at": key})),
-                "has a `cwd` that is no text",
+                format!("{{\"\\n{key}\": {{}}}}"),
+                "a name that cannot be shown",
             ),
         ] {
             let why = named(&text).expect_err(&text).why;
@@ -1539,11 +1675,88 @@ mod tests {
         assert_eq!(format!("{servers:?}"), "[Named(\"notes\")]");
     }
 
-    /// The block of one server, `key` in it set to `value`.
-    fn one_with(key: &str, value: &Value) -> String {
-        let mut server = json!({"command": "a-program", "env": {"KEY": "a-key-of-theirs"}});
-        server[key] = value.clone();
-        json!({"mcpServers": {"notes": server}}).to_string()
+    /// A server that no session can start says why itself, in a sentence that
+    /// shows nothing of its block, and refuses none of the others.
+    #[test]
+    fn a_server_that_cannot_be_started_says_why_and_leaves_the_others() {
+        let key = "a-key-of-theirs";
+        let remote = "It is reached over the network, and a session starts only programs that run \
+                      here. Put this in its place, with its address: {\"command\": \"npx\", \
+                      \"args\": [\"-y\", \"mcp-remote\", \"THE ADDRESS\"]}";
+        let no_command = "It names no `command`, which is the program to start.";
+        for (server, says) in [
+            (json!({"url": key}), remote),
+            (json!({"type": "http", "httpUrl": key}), remote),
+            (
+                json!({"type": "sse", "headers": {"Authorization": key}}),
+                remote,
+            ),
+            (json!({"args": [key]}), no_command),
+            (json!({"type": "local", "command": []}), no_command),
+            (json!({"type": "local", "command": ["", key]}), no_command),
+            (json!({"command": " "}), no_command),
+            (json!({"command": {"at": key}}), "Its `command` is no text."),
+            (
+                json!({"command": ["npx", 1]}),
+                "Its `command` is no list of texts. Each needs double quotes.",
+            ),
+            (
+                json!({"command": "npx", "args": [key, 1]}),
+                "Its `args` is no list of texts. Each needs double quotes.",
+            ),
+            (
+                json!({"command": "npx", "env": {"PORT": 8080, "KEY": key}}),
+                "Its `env` is no object of texts. Each value needs double quotes.",
+            ),
+            (
+                json!({"command": "npx", "env": [key]}),
+                "Its `env` is no object of texts. Each value needs double quotes.",
+            ),
+            (
+                json!({"command": "npx", "cwd": {"at": key}}),
+                "Its `cwd` is no text.",
+            ),
+        ] {
+            let servers = block(&json!({"broken": server, "notes": {"command": "notes"}}));
+            assert_eq!(servers.len(), 2, "{server}");
+            assert_eq!(servers[0].unusable.as_deref(), Some(says), "{server}");
+            assert_eq!(servers[1].unusable, None);
+            let folder = Path::new("/");
+            let started = servers[0].command(Command::new("env"), (folder, folder));
+            assert_eq!(started.expect_err("it says why"), says);
+        }
+    }
+
+    /// Where a placeholder still stands in a block is named, once for a place
+    /// and with nothing of what stands there. A program is named as far as it is
+    /// one, since a key may follow it.
+    #[test]
+    fn what_nobody_filled_in_is_named_by_its_place() {
+        let servers = block(&json!({
+            "docker": {"command": "docker", "args": ["run", "-e", "TOKEN", "--x=${input:x}", "${Y}"],
+                "env": {"TOKEN": "${input:token}", "LEVEL": "info", "HOME_OF": "~/${USER}/x"}},
+            "local": {"command": "${ROOT}/notes", "cwd": "${workspaceFolder}"},
+            "notes": {"command": "notes", "args": ["$HOME", "${}", "{TOKEN}", "$ {X}"]},
+        }));
+        let places: Vec<Vec<String>> = servers.iter().map(Named::unfilled).collect();
+        assert_eq!(places[0], ["env.HOME_OF", "env.TOKEN", "args"]);
+        assert_eq!(places[1], ["command", "cwd"]);
+        assert!(places[2].is_empty(), "{places:?}");
+        let folder = Path::new("/");
+        for (program, says) in [
+            (
+                "no-such-program",
+                "The program `no-such-program` was not found on the PATH.",
+            ),
+            (
+                "no-such-program --key a-key",
+                "The program `no-such-program …` was not found on the PATH.",
+            ),
+        ] {
+            let servers = block(&json!({"notes": {"command": program}}));
+            let started = servers[0].command(Command::new("env"), (folder, folder));
+            assert_eq!(started.expect_err("it is not there"), says);
+        }
     }
 
     /// The names expected here are the ones that Qwen Code's own functions give
@@ -1576,6 +1789,8 @@ mod tests {
             ),
         ] {
             assert_eq!(offered_as(server, tool), name);
+            // A call of it goes back under the same name.
+            assert_eq!(crate::client::arguments::a_name(name), name);
         }
     }
 
@@ -2372,7 +2587,7 @@ mod tests {
         assert_eq!(
             started_on(&[relative, &inside, &link]),
             (
-                Some("Its program was not found on the PATH.".to_owned()),
+                Some("The program `notes-mcp` was not found on the PATH.".to_owned()),
                 None
             )
         );
