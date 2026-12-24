@@ -3656,16 +3656,37 @@ impl State {
     /// Whether the server would not take what the last trunk request of turn
     /// `turn` held ([`log::not_taken`]).
     fn not_taken(&self, turn: u32) -> bool {
+        let failed = self.failure_of(turn);
+        failed.is_some_and(|failed| log::not_taken(&failed))
+    }
+
+    /// Whether that request was too long.
+    fn too_long(&self, turn: u32) -> bool {
+        matches!(
+            self.failure_of(turn),
+            Some(log::Event::RequestFailed {
+                reason: log::FailReason::ContextOverflow,
+                ..
+            })
+        )
+    }
+
+    /// How the last trunk request of turn `turn` failed, when it did, as its line
+    /// says.
+    fn failure_of(&self, turn: u32) -> Option<log::Event> {
         let trunk = |logged: &&Logged| matches!(&logged.event, Event::Requested { turn: of, lane: Lane::Trunk, .. } if *of == turn);
-        let Some(last) = self.log.iter().rev().find(trunk) else {
-            return false;
-        };
-        self.log.iter().rev().any(|logged| match &logged.event {
-            Event::Rejected { request, .. } | Event::Failed { request, .. } => {
-                *request == last.seq && log::not_taken(&line_of(logged).event)
-            }
-            _ => false,
-        })
+        let last = self.log.iter().rev().find(trunk)?;
+        self.log
+            .iter()
+            .rev()
+            .find_map(|logged| match &logged.event {
+                Event::Rejected { request, .. } | Event::Failed { request, .. }
+                    if *request == last.seq =>
+                {
+                    Some(line_of(logged).event)
+                }
+                _ => None,
+            })
     }
 
     /// Log the end of each command of the operator's that still runs, as the
@@ -3952,8 +3973,9 @@ impl State {
     /// Whether the server refuses something further back in what this session had
     /// from the one before (#1223): it has answered nothing here, and it refused
     /// what a second message or a later one sent, with nothing at the end left
-    /// that could leave ([`Self::withhold`]). A refill that the operator asks for
-    /// then carries working memory alone, once.
+    /// that could leave ([`Self::withhold`]). A request that was only too long
+    /// counts once a refill was made here, since that may be all it takes. A
+    /// refill that the operator asks for then carries working memory alone, once.
     fn refuses_the_earlier(&self) -> bool {
         // One that was stopped in its first turn left nothing but the notes,
         // unless it had begun with a refill that came along.
@@ -3970,10 +3992,13 @@ impl State {
             _ => false,
         };
         let (mut refused, mut left, mut further_back) = (0, None, false);
+        let mut refilled = false;
         for logged in self.log.iter().filter(|_| goes_on) {
             match &logged.event {
                 Event::EarlierLeftOut { turn, .. } => left = Some(*turn),
-                Event::TurnSettled { turn, .. } if self.not_taken(*turn) => {
+                Event::TurnSettled { turn, .. }
+                    if self.not_taken(*turn) && (refilled || !self.too_long(*turn)) =>
+                {
                     refused += 1;
                     further_back |= refused > 1 && left != Some(*turn);
                 }
@@ -3981,6 +4006,7 @@ impl State {
                     earlier_left_out: Some(true),
                     ..
                 } => return false,
+                Event::Meditated { .. } => refilled = true,
                 _ if self.answer_to(logged).is_some() => return false,
                 _ => {}
             }

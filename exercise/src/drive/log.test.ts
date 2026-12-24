@@ -517,15 +517,15 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
 
   it('says that the server may refuse something further back in the earlier session, as long as that can be so (v58, #1223)', () => {
     const settled = (log: readonly LogLine[]) => fold(log).eras.flatMap((era) => era.nodes.flatMap((n) => (n.kind === 'settled' ? [n.refusesEarlier && (n.refusesEarlier.notes?.length ?? 'some')] : [])));
-    /** LOG, and turns TURNS of it that its server ends with STATUS. */
-    const refusing = (log: readonly LogLine[], turns: readonly number[], status = 403): readonly LogLine[] =>
+    /** LOG, and turns TURNS of it that its server ends with STATUS, for REASON. */
+    const refusing = (log: readonly LogLine[], turns: readonly number[], status = 403, reason = 'server'): readonly LogLine[] =>
       turns.reduce<readonly LogLine[]>((so, turn) => {
         const [seq, t] = [so.length, so.at(-1)!.t];
         const lines = [
           { kind: 'ask', turn, text: 'Once more.' },
           { kind: 'settlement', from: 'awaiting', to: 'turn' },
           { kind: 'request', lane: 'trunk', turn },
-          { kind: 'request.failed', request: seq + 2, reason: 'server', status, message: 'No.', partial: '' },
+          { kind: 'request.failed', request: seq + 2, reason, status, message: 'No.', partial: '' },
           { kind: 'turn.settled', turn, reason: 'failed' },
           { kind: 'settlement', from: 'turn', to: 'awaiting' },
         ];
@@ -541,6 +541,13 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(settled(refusing(before, [4]))).toEqual([undefined, undefined, 2]);
     expect(settled(refusing(before, [4], 503))).toEqual([undefined, 2, undefined]);
     expect(settled(refusing(before.slice(0, 9), [3], 503))).toEqual([undefined, undefined]);
+    // One that was too long may go once the context is rebuilt. Where it does not, it counts.
+    const long = (log: readonly LogLine[], turns: readonly number[]) => refusing(log, turns, 400, 'context_overflow');
+    const once = before.slice(0, 9);
+    expect(settled(long(once, [3, 4]))).toEqual([undefined, undefined, undefined]);
+    expect(settled(refusing(long(once, [3]), [4]))).toEqual([undefined, undefined, 2]);
+    const made = { ...log[15]!, seq: 9, at_turn: 2, earlier_left_out: undefined } as unknown as LogLine;
+    expect(settled(long([...once, made], [3]))).toEqual([undefined, 2]);
     // A note that was taken out is none that the model would go on from.
     const retired = { seq: 15, t: 75, kind: 'patch', op: 'retire', lane: 'operator', entry: { id: 'user-pin-9', text: 'The port is 5182.', authority: 'operator' } };
     expect(settled([...before, retired as unknown as LogLine])).toEqual([undefined, 1]);
@@ -559,6 +566,11 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect([fold(before), rebuilt].map((session) => session.goesOnFrom?.notesAlone)).toEqual([undefined, true]);
     expect(settled(log)).toEqual([undefined, undefined]);
     expect(settled(refusing(log, [5, 6]))).toEqual([undefined, undefined, undefined, undefined]);
+    // Once it is made, nothing is said until the server refuses after it too: then it may be a note.
+    expect(settled(log.slice(0, 16))).toEqual([undefined, undefined]);
+    const alone = fold(refusing(log.slice(0, 16), [4])).eras.at(-1)!.nodes.find((n) => n.kind === 'settled');
+    expect(alone).toMatchObject({ turn: 4, refusesEarlier: { notes: [expect.any(String), expect.any(String)], alone: true } });
+    expect(last).not.toHaveProperty('refusesEarlier.alone');
     // Nobody asks for a rebuild in a session that is over.
     expect(fold(before, { over: true }).eras[0]!.nodes.flatMap((n) => (n.kind === 'settled' ? [n.refusesEarlier] : []))).toEqual([undefined, undefined]);
     expect(settled([...before, { seq: 15, t: 75, kind: 'settlement', from: 'awaiting', to: 'ended' }])).toEqual([undefined, undefined]);

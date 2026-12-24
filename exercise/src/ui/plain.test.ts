@@ -317,11 +317,14 @@ describe('what a person must know, as a sentence', () => {
   });
 
   it('is there where the server keeps refusing what came from an earlier session', () => {
-    for (const notes of [0, 1, 5, undefined]) isSentence(keepsRefusing(notes));
-    expect(keepsRefusing(5)).toContain('/refill lets the model go on from its 5 notes alone');
+    const five = ['a', 'b', 'c', 'd', 'e'];
+    for (const refuses of [{ notes: [] }, { notes: ['a'] }, { notes: five }, {}, { notes: five, alone: true }] as const) isSentence(keepsRefusing(refuses));
+    expect(keepsRefusing({ notes: five })).toContain('It may refuse your message itself, or something from the earlier session. If it is the earlier session, /refill lets the model go on from its 5 notes alone');
     // The log of a carried session does not tell them.
-    expect(keepsRefusing(undefined)).toContain('/refill lets the model go on from its notes alone');
-    expect(keepsRefusing(0)).toContain('a new session is the way on');
+    expect(keepsRefusing({})).toContain('/refill lets the model go on from its notes alone');
+    expect(keepsRefusing({ notes: [] })).toContain('start a new one');
+    // The model has its notes alone by now.
+    expect(keepsRefusing({ notes: five, alone: true })).toContain('It may refuse your message itself, or one of the notes. You can edit a note');
   });
 
   it('is there for each way that a command of the person’s own ends, and for whether the model knows of it', () => {
@@ -394,16 +397,23 @@ describe('the next step after a turn that ended short', () => {
     expect(next(new Day().asks('Go on.').step({ says: 'It was', ends: { finish_reason: 'length' } }).ends())).toMatchObject(goesOn);
   });
 
-  it('is to go on from the notes alone, where the server keeps refusing what came from an earlier session, until that is done', () => {
+  it('has the way without the earlier session last, where the server keeps refusing in one that goes on from it, until that is done', () => {
     const lines = fromNotes.trimEnd().split('\n').map((line) => JSON.parse(line) as LogLine);
     const at = (upto: number, notes = true) => nextOf(fold(lines.slice(0, upto).filter((line) => notes || line.kind !== 'patch')));
-    expect(at(9)).toMatchObject({ label: 'Ask again' });
-    expect(at(15)).toMatchObject({ label: 'Go on from the notes', command: { kind: 'meditation' } });
-    expect(at(15, false)).toMatchObject({ label: 'Ask again' });
+    const ask = { label: 'Ask again', ask: { text: 'And now?' } };
+    const also = { label: 'Go on from the notes', command: { kind: 'meditation' } };
+    expect(at(15)).toMatchObject({ ...ask, also });
     const { resumed_from: from, ...begun } = lines[0] as LogLine & { readonly resumed_from: object };
-    expect(nextOf(fold([{ ...begun, carried_from: from } as unknown as LogLine, ...lines.slice(1, 15).filter((line) => line.kind !== 'patch')]))).toMatchObject({ label: 'Go on from the notes' });
-    expect(at(16)).toMatchObject({ label: 'Ask again', ask: { text: 'And now?' } });
+    expect(nextOf(fold([{ ...begun, carried_from: from } as unknown as LogLine, ...lines.slice(1, 15).filter((line) => line.kind !== 'patch')]))).toMatchObject({ ...ask, also });
+    // After one refusal, with no notes, and once it is done, there is no such way.
+    for (const next of [at(9), at(15, false), at(16)]) {
+      expect(next).toMatchObject({ label: 'Ask again' });
+      expect(next).not.toHaveProperty('also');
+    }
     expect(at(lines.length)).toBeUndefined();
+    // A message after it met a busy server, or was too long: the way is there still, and it is what a rebuild does.
+    const later = (failure: object) => lines.slice(9, 15).map((line, i) => ({ ...line, seq: 15 + i, ...('turn' in line ? { turn: 4 } : {}), ...(line.kind === 'request.failed' ? { request: 17, ...failure } : {}) }) as LogLine);
+    for (const failure of [{ status: 503 }, { status: 400, reason: 'context_overflow' }]) expect(nextOf(fold([...lines.slice(0, 15), ...later(failure)]))).toMatchObject({ ...ask, also });
   });
 
   it('is to make room, where the conversation is too long, until that is done', () => {

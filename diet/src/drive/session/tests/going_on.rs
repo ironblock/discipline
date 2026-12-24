@@ -3779,6 +3779,49 @@ fn a_rebuild_carries_the_notes_alone_only_where_nothing_else_leads_on() {
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
+/// A conversation may only be too long for the new server. A rebuild may be all
+/// that it takes, so the first one that the operator asks for carries what it
+/// always does. Where the server refuses after that too, the next one carries
+/// the notes alone.
+#[test]
+fn a_conversation_that_is_only_too_long_is_first_rebuilt_as_ever() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let too_long = || vec![Step::Reject(400, TYPED.to_owned())];
+    let tree = scratch("too-long-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("too-long-{name}")));
+    let first = at_work(&tree, &dirs[0], vec![deltas(&["Yes."])], None);
+    asked(&first, "look");
+    // The message after the rebuild goes twice, because the drive rebuilds for
+    // it by itself.
+    let mut acts: Vec<_> = (0..5).map(|_| too_long()).collect();
+    acts.push(deltas(&["Yes."]));
+    let next = at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])));
+    asked(&next, "not this");
+    asked(&next, "nor this");
+    next.pin("the port is 5182").expect("pinned");
+    let sent = rebuilt_and_asked(&next, "and now?");
+    assert_eq!(holding(&sent, "look"), 1, "{:#?}", sent.messages);
+    asked(&next, "and here?");
+    let sent = rebuilt_and_asked(&next, "go on");
+    assert_eq!(holding(&sent, "look"), 0, "{:#?}", sent.messages);
+    let asked_for = next.events_from(0).into_iter().filter_map(|logged| {
+        let Event::Meditated {
+            reason: crate::meditation::Reason::Operator,
+            earlier_left_out,
+            ..
+        } = logged.event
+        else {
+            return None;
+        };
+        Some(earlier_left_out.is_some())
+    });
+    assert_eq!(asked_for.collect::<Vec<_>>(), [false, true]);
+    reads_whole(&next);
+    projects(&next.events_from(0), &dirs[1]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
 /// A turn that was cut short in the earlier session and went on here is left out
 /// then as well, though its message has a line in this log.
 #[test]

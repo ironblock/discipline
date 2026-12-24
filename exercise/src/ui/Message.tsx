@@ -417,7 +417,7 @@ export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
       <span className="ex-turnend__rule" aria-hidden="true" />
     </div>
   );
-  const says = node.earlierOutputs !== undefined ? earlierGone(node.earlierOutputs) : node.refusesEarlier && keepsRefusing(node.refusesEarlier.notes?.length);
+  const says = node.earlierOutputs !== undefined ? earlierGone(node.earlierOutputs) : node.refusesEarlier && keepsRefusing(node.refusesEarlier);
   if (says === undefined) return end;
   return (
     <>

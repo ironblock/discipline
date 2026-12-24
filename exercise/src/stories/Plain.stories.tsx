@@ -772,15 +772,40 @@ export const KeepsRefusing: Story = {
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
     await expect(page.getByText(/^The server keeps refusing\./).textContent).toBe(
-      'The server keeps refusing. It may refuse something from the earlier session. /refill lets the model go on from its 2 notes alone, without that session. You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and /refill does not help.',
+      'The server keeps refusing. It may refuse your message itself, or something from the earlier session. If it is the earlier session, /refill lets the model go on from its 2 notes alone, without the rest of it. You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and /refill does not help.',
     );
     const notes = page.getByRole('button', { name: 'The 2 notes that the model would go on from' });
     await userEvent.click(notes);
     await expect([...canvasElement.querySelectorAll('.ex-under > pre')].map((note) => note.textContent)).toEqual(['The port is 5182.', 'found = the parser drops a trailing comma\nsee = none\nthen = none']);
     await plainly(canvasElement);
+    // The way that leaves the earlier session behind comes last.
+    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first', 'Go on from the notes']);
     sent.length = 0;
     await userEvent.click(page.getByRole('button', { name: 'Go on from the notes' }));
     await expect(sent).toEqual([{ kind: 'meditation' }]);
+  },
+};
+
+/** After that, a refusal may be for a note: the page says how to change one. */
+export const RefusesTheNotesToo: Story = {
+  name: 'the server refuses still, though the model has its notes alone',
+  args: {
+    session: () => {
+      const lines = linesOf(fromNotes);
+      const again = lines.slice(9, 15).map((line, i) => ({ ...line, seq: 16 + i, t: 80 + i, ...('turn' in line ? { turn: 4 } : {}), ...(line.kind === 'request.failed' ? { request: 18 } : {}) }) as LogLine);
+      return fold([...lines.slice(0, 16), ...again]);
+    },
+    onReadEarlier: async () => undefined,
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(page.getByText(/^The server still refuses\./).textContent).toBe(
+      'The server still refuses. It may refuse your message itself, or one of the notes. You can edit a note in the working memory behind Details, and then type /refill. If the server’s words above speak of a quota or a key, that is the reason.',
+    );
+    await userEvent.click(page.getByRole('button', { name: 'The 2 notes that the model has' }));
+    await expect(canvasElement.querySelectorAll('.ex-under > pre')).toHaveLength(2);
+    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first']);
+    await plainly(canvasElement);
   },
 };
 
@@ -790,7 +815,7 @@ export const KeepsRefusingWithoutNotes: Story = {
   args: { session: () => fold(linesOf(fromNotes).slice(0, 15).filter((line) => line.kind !== 'patch')), onReadEarlier: async () => undefined },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
-    await expect(page.getByText(/^The server keeps refusing\./).textContent).toContain('The model has no notes to go on from without it, so a new session is the way on.');
+    await expect(page.getByText(/^The server keeps refusing\./).textContent).toContain('If it is the earlier session, start a new one, because the model has no notes to go on from.');
     await expect(page.queryByRole('button', { name: 'Go on from the notes' })).toBeNull();
     await expect(page.getByRole('button', { name: 'Ask again' })).toBeVisible();
     await plainly(canvasElement);

@@ -281,23 +281,25 @@ function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readon
       {refusesEarlier === undefined ? null : (
         <>
           <p className="ex-mark" role="note">
-            {keepsRefusing(refusesEarlier.notes?.length)}
+            {keepsRefusing(refusesEarlier)}
           </p>
-          {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} /> : null}
+          {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} alone={refusesEarlier.alone} /> : null}
         </>
       )}
     </div>
   );
 }
 
-/** The NOTES that the model would go on from, in one line that opens. */
-function Notes({ notes }: { readonly notes: readonly string[] }) {
+/** The NOTES that the model would go on from, or that it has ALONE by now, in one line that opens. */
+function Notes({ notes, alone }: { readonly notes: readonly string[]; readonly alone: true | undefined }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Arrow />
-        <span>{notes.length === 1 ? 'The note' : `The ${notes.length} notes`} that the model would go on from</span>
+        <span>
+          {notes.length === 1 ? 'The note' : `The ${notes.length} notes`} that the model {alone ? 'has' : 'would go on from'}
+        </span>
       </button>
       {open ? (
         <div className="ex-under">
@@ -608,24 +610,29 @@ export const TurnChanged = memo(
   },
 );
 
-/** After a turn that ended short: what a person is likely to do next, as a button. */
+/** After a turn that ended short: what a person is likely to do next, as buttons. */
 export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: (node: UserNode) => void }) {
-  const { ask } = next;
+  const { ask, also } = next;
   const [why, setWhy] = useState<string>();
-  const takes = async () => {
+  const takes = async (command: Command) => {
     setWhy(undefined);
-    const ack = await act(next.command);
+    const ack = await act(command);
     if (ack.ok) return;
     setWhy(ack.refused === 'nothing-to-meditate' ? 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.' : asSentence(refusalOf(ack.refused).label));
   };
   return (
     <p className="ex-next">
-      <button type="button" className="ex-push" title={next.title} {...press(() => void takes())}>
+      <button type="button" className="ex-push" title={next.title} {...press(() => void takes(next.command))}>
         {next.label}
       </button>
       {ask ? (
         <button type="button" className="ex-push" title="Puts your message back in the box" {...press(() => onPutBack(ask))}>
           Change it first
+        </button>
+      ) : null}
+      {also ? (
+        <button type="button" className="ex-push" title={also.title} {...press(() => void takes(also.command))}>
+          {also.label}
         </button>
       ) : null}
       {why !== undefined ? <span role="alert">{why}</span> : null}

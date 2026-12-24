@@ -285,13 +285,14 @@
 //! key, the line, and an `ask.returned` in a carried session are refused in an
 //! older log. A server may also refuse what stands further back. Once it has
 //! refused a second message and answered none, a refill that the operator asks
-//! for carries working memory alone (#1223). Its `meditation` line says
-//! `earlier_left_out`, and no later refill lists what was said before it. A file
-//! that comes back is named even where the earlier recording has no copy of it,
-//! so that the surface can say so. For a reader of earlier logs: a carried
-//! session's next refill kept the one before it as a turn, a tangent's close
-//! brought back the result as it was before its wrap, and an `ask.returned` line
-//! left out a file that had no copy.
+//! for carries working memory alone (#1223). A message that was only too long
+//! counts there after a refill. The `meditation` line says `earlier_left_out`,
+//! and no later refill lists what was said before it. A file that comes back is
+//! named even where the earlier recording has no copy of it, so that the surface
+//! can say so. For a reader of earlier logs: a carried session's next refill
+//! kept the one before it as a turn, a tangent's close brought back the result
+//! as it was before its wrap, and an `ask.returned` line left out a file that
+//! had no copy.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the

@@ -321,10 +321,10 @@ export interface SettledNode extends Provenance {
   /**
    * The server keeps refusing, and it may be something that came from the earlier session (#1223): the notes that a rebuild
    * which the person asks for now would leave the model, and nothing else of that session. On the last such turn alone,
-   * until the server answers, that rebuild is made or the session is over. The log of a carried session does not tell the
-   * notes that came along, so `notes` is not there.
+   * until the server answers or the session is over. The log of a carried session does not tell the notes that came along,
+   * so `notes` is not there. `alone`: that rebuild is made, and the server refuses still, so it may be a note.
    */
-  readonly refusesEarlier?: { readonly notes?: readonly string[] };
+  readonly refusesEarlier?: { readonly notes?: readonly string[]; readonly alone?: true };
   readonly endedAt: number;
 }
 
@@ -969,11 +969,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // How many outputs of the earlier session the turn that ends takes out of the conversation.
   let earlierOutputs = 0;
   // The server may refuse for good what stands further back in what came from an earlier session (#1223). It may be so as
-  // long as it has answered nothing here, and the model has more of that session than its notes. The last turn that says
-  // so is the second that it refused or a later one, and nothing left with it. `diet` tells it the same way
-  // (`refuses_the_earlier`).
+  // long as it has answered nothing here. The last turn that says so is the second that it refused or a later one, and
+  // nothing left with it. A request that was only too long counts once the context was rebuilt here, since that may be all
+  // it takes. `diet` tells it the same way (`refuses_the_earlier`), until the model was left its notes alone.
   let mayRefuseEarlier = (start.resumed_from?.turns ?? 0) > 0 || start.resumed_from?.refilled === true || start.carried_from !== undefined;
   let refusedTurns = 0;
+  let rebuiltHere = false;
   let earlierLeft = false;
   let refusesEarlierAt: number | undefined;
   // The last turn before the model was left its notes alone: nothing of a turn up to it is in the conversation any more.
@@ -1003,6 +1004,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const nothing = () => ({ said: [] as number[], calls: [] as LineOf<'tool_call'>[], shells: [] as number[] });
   let since = nothing();
   let notTaken = false;
+  let tooLong = false;
   // The messages and the calls that `diet` then leaves out of the conversation, though their turn stays in it.
   const leftOut = new Set<number>();
   const toldWith = new Map<number, number[]>();
@@ -1226,7 +1228,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'request.failed': {
         const g = generations.get(e.request);
         if (g) g.failed = e;
-        if (g?.request.lane === 'trunk') notTaken = (e.reason === 'context_overflow' && e.inferred !== true) || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
+        if (g?.request.lane === 'trunk') {
+          tooLong = e.reason === 'context_overflow';
+          notTaken = (tooLong && e.inferred !== true) || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
+        }
         break;
       }
       case 'tool_call': {
@@ -1256,8 +1261,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           // Before log v56 a turn kept the rest of it.
           if (start.version >= 56) for (const seq of [...since.said, ...since.calls.map((call) => call.seq)]) leftOut.add(seq);
           since = nothing();
-          refusedTurns += 1;
-          if (mayRefuseEarlier && refusedTurns > 1 && !earlierLeft) refusesEarlierAt = e.seq;
+          if (rebuiltHere || !tooLong) {
+            refusedTurns += 1;
+            if (mayRefuseEarlier && refusedTurns > 1 && !earlierLeft) refusesEarlierAt = e.seq;
+          }
         }
         notTaken = false;
         earlierLeft = false;
@@ -1510,8 +1517,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       case 'meditation': {
         held = undefined;
+        rebuiltHere = true;
         if (e.earlier_left_out) {
-          refusesNoMore();
+          refusesEarlierAt = undefined;
           notesAloneAfter = e.at_turn;
         }
         if (e.phase) {
@@ -1837,7 +1845,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             reason: slot.line.reason,
             ...(slot.line.reason === 'failed' && cappedTurns.has(slot.line.turn) ? { capped: true as const } : {}),
             ...(slot.earlierOutputs !== undefined ? { earlierOutputs: slot.earlierOutputs } : {}),
-            ...(slot.line.seq === refusesEarlierAt && !over ? { refusesEarlier: start.carried_from ? {} : { notes: [...entries.values()].filter((entry) => entry.state === 'live').map((entry) => entry.text) } } : {}),
+            ...(slot.line.seq === refusesEarlierAt && !over ? { refusesEarlier: { ...(start.carried_from ? {} : { notes: [...entries.values()].filter((entry) => entry.state === 'live').map((entry) => entry.text) }), ...(notesAloneAfter > 0 ? { alone: true as const } : {}) } } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
