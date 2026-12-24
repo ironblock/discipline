@@ -164,6 +164,7 @@ What the deny list does:
 | `ask` | `text`, `scoping`?, `refused`?, `attach`?, `task`?, `wait`?, `idle`? | posted; with `refused`, it must be refused with that tag; each `attach` path, a PNG in the worktree, is uploaded through `POST /files` and attached by its digest; `task` names the task it asks on its `ask` line; `wait` and `idle` are below |
 | `steer` | `text` | says it while a turn runs |
 | `stop` | | stops the running turn |
+| `undo` | `files`? | takes the last turn back, and the files that it changed (#1180); where the drive asks first, `files` is the answer: `back`, or `leave` for the files to stay as they are |
 | `shell` | `command` | runs a command of the operator's own in the project folder, as `!` does in the ask box (#1197), and goes on at once; a `wait` until `shell.ended` waits for its end |
 | `pin` | `text`, `as`? | pins the text as a fact of the operator's; the entry is bound to `as` |
 | `grade` | `task`, `check`, `wrong`, `attempts`?, `last`?, `right`?, `before`?, `timeout_s`? | grades the turn the `ask` right before it settled; see "Grading a task" below |
@@ -195,6 +196,7 @@ What the deny list does:
 - `at` and `from` name a logged line by what it is, read back from `GET /line/<seq>`, never by its seq: `{"call": <id>}` is the last result of the call with that id, and `{"answer": <text>}` the last answer, the trunk's or a fork's, whose text holds it.
 - `after_requests` (optional) on a wrap is how many requests the running turn has sent when the wrap is made. The runner waits until the turn has sent that many, or is over.
 - `prefix` (optional) on a wrap is the digest of the next request's head in the log that the step comes from (below).
+- An `undo` with no `files` fails its step when the drive asks first. With `files` it goes through whether the drive asks or not, and an `expect` on the `refused` line shows that it asked.
 - A gesture serve refuses fails its step, naming serve's refusal. So does a question that serve takes while a turn runs and refuses when its turn comes.
 - `place` (optional, an object) on any step is for a reader. The runner never reads it. An operator script writes it (below).
 
@@ -273,7 +275,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
 diet-drive script --log RUN/session.log --regimen R.toml --out DIR [--name NAME] [--canned SCENARIO] [--recording DIR]
 ```
 
-This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), the commands of their own, and the end.
+This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), the commands of their own, the turns that they took back, and the end.
 
 Beside it the command writes:
 - the head, `head.md`;
@@ -290,6 +292,7 @@ Beside it the command writes:
   The header's `fixed_asks` is `[0]`.
 - **Background jobs are waited for.** A job that ended between turns, before the next move, becomes a `wait` for its `background.ended`. So does the end of a command of the operator's own, for its `shell.ended`.
 - **A wrap keeps its place** (#1035). One that was made while a turn ran names how many requests the turn had sent (`after_requests`). Its turn's ask is not waited for, and a `wait` for idle follows. A wrap that was applied names the head digest of the request that first carried it (`prefix`), from its `wrapped` line.
+- **A turn that was taken back is asked again, and taken back again** (#1180). The `undo` has `files` where the drive had asked first. Every later move is read by the lines that hold.
 - **The run's line says what became of each wrap** (`wraps`) when a script is played: its `step`, its `call`, and whether it was `applied`. `same_prefix` says whether the request that first carried it has the head that `prefix` names.
   - A model that goes another way may never make the call. Or its result may have left the conversation, or may not hold the span. The drive refuses such a wrap and logs that. The run's line says `"applied": false` with the reason (`because`), and the run goes on: the wrap answered what a model did, as every ask but the `fixed_asks` does.
   - In a scenario that names no `fixed_asks`, such a wrap fails its step.
@@ -318,6 +321,7 @@ Beside it the command writes:
   - a change of model (`model.changed`);
   - a change of effort (`effort.changed`), when the operator made it;
   - a command of the operator's own that they stopped;
+  - an undo that the drive asked about, and that the operator did not go through with;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;
   - a fork queued mid-turn that fired at the turn's next request (N4);

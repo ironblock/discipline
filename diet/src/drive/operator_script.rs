@@ -21,7 +21,8 @@
 //! call by call, a tangent closed with more than one ruling, a meditation
 //! declared with a phase move, a refused command that is not an ask, a keep
 //! from an ask, a message sent while a turn ran, a command of the operator's
-//! own that they stopped, a gesture whose line the runner would not find
+//! own that they stopped, an undo that the drive asked about and that they did
+//! not go through with, a gesture whose line the runner would not find
 //! again, a chip answered out of order, a fork queued mid-turn that fired
 //! before the turn's next request (N4), and any other gesture serve admits
 //! while a turn runs -- a keep, a flag, an edit, a retire, a chip's answer, a
@@ -33,6 +34,10 @@
 //! how many requests the turn had sent, its turn's ask is not waited for, and
 //! the turn's end is. Each wrap that was applied names the head digest of the
 //! request that first carried it, which the replay's is compared with.
+//!
+//! A turn that the operator took back (#1180) is asked again and taken back
+//! again. The step has what they said of its files where the drive asked first,
+//! and every later move is read by the lines that hold.
 //!
 //! A ruling on the model's phase proposal derives naming no call (audit
 //! 14): the runner rules the proposal pending then, as MCP's `rule_phase`
@@ -475,12 +480,17 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     let mut shadows: Vec<u64> = Vec::new();
     let mut refusals: Vec<u64> = Vec::new();
+    // The lines that no undo took back (#1180), and whether the drive has asked
+    // first about the one that comes.
+    let mut holding: Vec<&Map<String, Value>> = Vec::new();
+    let mut asked_first = false;
 
     for (at, line) in lines.iter().enumerate() {
         let before = &lines[..at];
         let kind = text(line, "kind").unwrap_or_default();
         let seq = line.get("seq").and_then(Value::as_u64).unwrap_or_default();
         let turn = line.get("turn").and_then(Value::as_u64);
+        holding.push(line);
         if in_turn && mid_turn_gesture(line, &wrapping) {
             return Err(refused(
                 line,
@@ -659,8 +669,53 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                     }));
                 }
             }
+            // The drive asked first, and the undo that came next has the
+            // operator's answer.
+            "refused"
+                if text(line, "command") == Some("undo")
+                    && text(line, "because") == Some("asks-first") =>
+            {
+                if !undo_comes(&lines[at + 1..]) {
+                    return Err(refused(
+                        line,
+                        "an undo that the operator did not go through with has no step",
+                    ));
+                }
+                asked_first = true;
+            }
             "turn.undone" => {
-                return Err(refused(line, "a turn that was taken back has no step"));
+                let mut step = json!({"step": "undo", "place": {"turn": turn, "between": true}});
+                if std::mem::take(&mut asked_first) {
+                    // Files that stay because they said so are their answer.
+                    let mut left = line
+                        .get("left")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten();
+                    let leaves = left.any(|file| file["why"] == "as-asked");
+                    step["files"] = json!(if leaves { "leave" } else { "back" });
+                }
+                steps.push(step);
+                // What the turn did is as if it had never been (#1180).
+                let from = line.get("from").and_then(Value::as_u64).unwrap_or_default();
+                let stays = line.get("stays").and_then(Value::as_array);
+                let holds = |seq: Option<u64>| {
+                    seq.is_some_and(|seq| {
+                        seq < from || stays.is_some_and(|stays| stays.contains(&json!(seq)))
+                    })
+                };
+                holding.retain(|line| holds(line.get("seq").and_then(Value::as_u64)));
+                shadows.retain(|chip| holds(Some(*chip)));
+                refusals.retain(|chip| holds(Some(*chip)));
+                live = Live::default();
+                for line in &holding {
+                    match text(line, "kind") {
+                        Some("patch") => live.patched(line),
+                        Some("tangent.close") => live.closed(line),
+                        _ => {}
+                    }
+                }
+                grading = None;
             }
             "refused" => {
                 if text(line, "command") != Some("ask") {
@@ -1010,13 +1065,16 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
             }
             // A background job that ended between turns, before the next
             // move: the operator's next move came after it, so the script
-            // waits for it (its id is the run's own; its status is not).
-            "background.ended" if awaiting => steps.push(json!({
-                "step": "wait",
-                "until": "background.ended",
-                "where": {"status": text(line, "status").unwrap_or_default()},
-                "place": {"between": true},
-            })),
+            // waits for it (its id is the run's own; its status is not). One
+            // that an undo stopped is stopped by the replay's.
+            "background.ended" if awaiting && !stopped_by_an_undo(&lines[at..]) => {
+                steps.push(json!({
+                    "step": "wait",
+                    "until": "background.ended",
+                    "where": {"status": text(line, "status").unwrap_or_default()},
+                    "place": {"between": true},
+                }));
+            }
             _ => {}
         }
     }
@@ -1028,6 +1086,25 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
         approvals: approvals.map(|(scope, _)| scope),
         files,
     })
+}
+
+/// Whether an undo comes in `rest` before anything else that the operator does.
+fn undo_comes(rest: &[Map<String, Value>]) -> bool {
+    let next = |line: &&Map<String, Value>| {
+        matches!(
+            text(line, "kind"),
+            Some("turn.undone" | "refused" | "ask" | "settlement")
+        )
+    };
+    rest.iter()
+        .find(next)
+        .is_some_and(|line| text(line, "kind") == Some("turn.undone"))
+}
+
+/// Whether the job of `rest`'s first line, a `background.ended`, was running
+/// when an undo came, which stopped it.
+fn stopped_by_an_undo(rest: &[Map<String, Value>]) -> bool {
+    text(&rest[0], "status") == Some("cancelled") && undo_comes(&rest[1..])
 }
 
 /// Whether `rest`, from a `shell.ended` line on, is the session's end: only
@@ -1161,6 +1238,7 @@ pub fn operator_lines(log: &str) -> Result<Vec<Value>, Refusal> {
                 out.push(wrap);
             }
             "shell" => out.push(pick(&["command"])),
+            "turn.undone" => out.push(pick(&["turn", "back", "left"])),
             "suggestion" | "correction"
                 if matches!(text(line, "outcome"), Some("accepted" | "rejected")) =>
             {
@@ -1312,8 +1390,16 @@ mod tests {
             (changed.seq, changed.kind.as_deref()),
             (Some(1), Some("effort.changed"))
         );
-        let undone = refusal(&[json!({"kind": "turn.undone", "turn": 1, "from": 1})]);
-        assert_eq!(undone.kind.as_deref(), Some("turn.undone"));
+        // The drive's question, and no undo after it.
+        let asked = refusal(&[
+            json!({"kind": "refused", "command": "undo", "because": "asks-first"}),
+            json!({"kind": "ask", "turn": 2, "text": "Go on."}),
+        ]);
+        assert_eq!(
+            (asked.seq, asked.kind.as_deref()),
+            (Some(1), Some("refused"))
+        );
+        assert!(asked.to_string().contains("did not go through"), "{asked}");
         let stop = refusal(&[json!({"kind": "stop.asked", "turn": 1})]);
         assert_eq!(
             (stop.seq, stop.kind.as_deref()),
@@ -1461,6 +1547,69 @@ mod tests {
             (Some(3), Some("shell.ended"))
         );
         assert!(stopped.to_string().contains("no step"), "{stopped}");
+    }
+
+    /// #1180: a turn that the operator took back is asked again, and taken back
+    /// again. The step has what they said of the files, where the drive asked
+    /// first. What comes after it goes by working memory as it was before that
+    /// turn, and a job that the undo stopped is not waited for.
+    #[test]
+    fn a_turn_that_was_taken_back_is_asked_and_taken_back_again() {
+        let settles = |to: &str| json!({"kind": "settlement", "to": to});
+        let entry = |id: &str, text: &str| json!({"id": id, "text": text});
+        let ask = |turn: u64, text: &str| json!({"kind": "ask", "turn": turn, "text": text});
+        let asks_first = json!({"kind": "refused", "command": "undo", "because": "asks-first"});
+        let steps = derived(
+            &log(
+                "h",
+                &[
+                    ask(1, "one"),
+                    settles("turn"),
+                    json!({"kind": "patch", "lane": "interview", "op": "add", "entry": entry("e1", "a fact")}),
+                    settles("awaiting"),
+                    ask(2, "two"),
+                    settles("turn"),
+                    json!({
+                        "kind": "patch", "lane": "interview", "op": "supersede", "supersedes": "e1",
+                        "entry": entry("e2", "another"),
+                    }),
+                    settles("awaiting"),
+                    asks_first.clone(),
+                    json!({"kind": "background.ended", "status": "cancelled"}),
+                    json!({"kind": "turn.undone", "turn": 2, "from": 5, "back": ["notes.md"]}),
+                    json!({"kind": "flag", "turn": 1, "entry": "e1", "note": "true"}),
+                    ask(2, "two, in other words"),
+                    settles("turn"),
+                    settles("awaiting"),
+                    asks_first,
+                    json!({
+                        "kind": "turn.undone", "turn": 2, "from": 13,
+                        "left": [{"path": "notes.md", "why": "as-asked"}],
+                    }),
+                    json!({"kind": "turn.undone", "turn": 1, "from": 1}),
+                ],
+            ),
+            None,
+        )
+        .expect("derived")
+        .steps;
+        let place = |turn: u64| json!({"turn": turn, "between": true});
+        let kinds: Vec<&str> = steps
+            .iter()
+            .filter_map(|step| step["step"].as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["ask", "ask", "undo", "flag", "ask", "undo", "undo"],
+            "{steps:?}"
+        );
+        assert_eq!(
+            steps[2],
+            json!({"step": "undo", "files": "back", "place": place(2)})
+        );
+        assert_eq!(steps[3]["pick"], "a fact");
+        assert_eq!(steps[5]["files"], "leave");
+        assert_eq!(steps[6], json!({"step": "undo", "place": place(1)}));
     }
 
     /// #1035: a wrap made while a turn ran keeps its place in the turn: it

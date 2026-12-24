@@ -1636,6 +1636,67 @@ fn a_wrap_with_nothing_to_wrap_does_not_apply_and_the_script_goes_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1180: `undo` takes the last turn back. Where a command changed a file the
+/// drive asks first, and the step's `files` are the operator's answer: the file
+/// is as it was, or it stays. With no `files`, that question fails the step. A
+/// turn that changed nothing goes back with no question. A script read from
+/// the log asks each turn again, and takes it back again.
+#[test]
+fn an_undo_takes_a_turn_back_and_answers_what_the_drive_asks_first() {
+    let dir = scratch("undo-step");
+    let scenario = |name: &str, files: &str, becomes: &str, holds: &str| {
+        let undo = format!(r#"{{"step":"undo"{files}}}"#);
+        let undone = format!(
+            r#"{{"expect":"turn.undone","where":{{"turn":"1",{becomes}}},"after":"asked"}}"#
+        );
+        let shown =
+            serde_json::json!({"expect": "shell.ended", "where": {"shown": holds}}).to_string();
+        let lines = [
+            r#"{"reply":{"when":"Add a line","text":"I add it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo more >> notes.md; cat notes.md\"}"}]}}"#,
+            r#"{"reply":{"when":"more","text":"It has two lines."}}"#,
+            r#"{"reply":{"when":"What does it hold?","text":"A note."}}"#,
+            r#"{"step":"ask","text":"Add a line."}"#,
+            &undo,
+            r#"{"step":"shell","command":"cat notes.md"}"#,
+            r#"{"step":"wait","until":"shell.ended"}"#,
+            r#"{"step":"ask","text":"What does it hold?"}"#,
+            r#"{"step":"undo"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"files.changed","where":{"turn":"1","changes~":"by_command"}}"#,
+            r#"{"expect":"refused","name":"asked","where":{"command":"undo","because":"asks-first"}}"#,
+            &undone,
+            &shown,
+            r#"{"expect":"turn.undone","at_least":2}"#,
+        ];
+        beside_a_note(&dir, name, &lines)
+    };
+    let left = scenario(
+        "left",
+        r#","files":"leave""#,
+        r#""left~":"as-asked""#,
+        "a note\nmore\n",
+    );
+    let (code, said) = run(&left, &dir.join("left"));
+    assert_eq!(code, Some(0), "{said}");
+    let unanswered = scenario("unanswered", "", r#""back~":"notes.md""#, "a note\n");
+    let (code, said) = run(&unanswered, &dir.join("unanswered"));
+    assert_eq!(code, Some(1), "{said}");
+    let failure = said["failure"].to_string();
+    assert!(
+        failure.contains("step 2") && failure.contains("asks-first"),
+        "{said}"
+    );
+    let back = scenario(
+        "back",
+        r#","files":"back""#,
+        r#""back~":"notes.md""#,
+        "a note\n",
+    );
+    let (lines, _) = round_trip(&dir, &back, "gestures");
+    let undone = lines.iter().filter(|line| line["kind"] == "turn.undone");
+    assert_eq!(undone.count(), 2, "{lines:?}");
+}
+
 /// #908: a log holding a move the format cannot express -- here a stop --
 /// is refused, exit 1, the refusal naming its line; no script is written.
 #[test]

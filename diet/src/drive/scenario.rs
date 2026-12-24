@@ -222,6 +222,13 @@ pub enum Step {
     },
     /// The operator stops the running turn.
     Stop,
+    /// The operator takes the last turn back, and the files that it changed
+    /// (#1180).
+    Undo {
+        /// What they say of the files when the drive asks first: `back`, or
+        /// `leave`. With none, its question fails the step.
+        files: Option<String>,
+    },
     /// The operator runs a command of their own in the project folder, as `!`
     /// does in the ask box (#1197). The runner goes on while it runs.
     Shell {
@@ -506,6 +513,7 @@ impl Step {
             | Self::ProposePhase { .. }
             | Self::MovePhase { .. } => true,
             Self::Steer { .. }
+            | Self::Undo { .. }
             | Self::Shell { .. }
             | Self::Pin { .. }
             | Self::OpenTangent { .. }
@@ -1484,6 +1492,13 @@ fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>, Option<String>), Sc
             text: fields.text("text")?,
         },
         "stop" => Step::Stop,
+        "undo" => Step::Undo {
+            files: match fields.maybe_text("files")?.as_deref() {
+                None => None,
+                Some(word @ ("back" | "leave")) => Some(word.to_owned()),
+                Some(_) => return Err(fields.wrong("`files` back or leave")),
+            },
+        },
         "shell" => Step::Shell {
             command: fields.text("command")?,
         },
@@ -2569,6 +2584,24 @@ impl Driver {
         self.command(&serde_json::json!({"kind": "cancel", "turn": turn["number"]}))
     }
 
+    /// Take the last turn back (#1180). The drive may ask first what is to
+    /// become of its files, and `files` is the operator's answer.
+    fn undone(&self, files: Option<&str>) -> Result<(), Failure> {
+        let turn = self.get("/state")?["turn"]["number"].clone();
+        let undo = serde_json::json!({"kind": "undo", "turn": turn});
+        let (status, reply) = self.post("/commands", &undo)?;
+        let refused = serde_json::from_str::<serde_json::Value>(&reply).unwrap_or_default();
+        match files {
+            _ if status == 200 => Ok(()),
+            Some(files) if refused["refused"] == "asks-first" => {
+                let mut answer = undo;
+                answer["files"] = serde_json::json!(files);
+                self.command(&answer)
+            }
+            _ => Err(Failure(format!("{undo} was answered {status} {reply}"))),
+        }
+    }
+
     /// The seq of the first `kind` line no `answered` line names by `key`:
     /// the first shadow offered and unanswered, or refused change.
     fn unanswered(&self, kind: &str, (answered, key): (&str, &str)) -> Result<u64, Failure> {
@@ -2707,6 +2740,10 @@ pub fn drive_from(
                 driver
                     .settle(approvals, scenario.patience(at))
                     .map_err(failed)?;
+            }
+            Step::Undo { files } => {
+                mark = driver.last_seq().map_err(failed)?;
+                driver.undone(files.as_deref()).map_err(failed)?;
             }
             Step::Shell { command } => {
                 mark = driver.last_seq().map_err(failed)?;
@@ -5326,6 +5363,7 @@ mod tests {
             (r#"{"step":"wrap","call":"c","span":"s"}"#, 2),
             (r#"{"step":"wrap","call":"c","from":{"call":"c"}}"#, 2),
             (r#"{"step":"shell"}"#, 2),
+            (r#"{"step":"undo","files":"some"}"#, 2),
             (r#"{"step":"suggestion","answer":"maybe"}"#, 2),
             (r#"{"step":"correction"}"#, 2),
             (r#"{"step":"retire"}"#, 2),
@@ -5466,6 +5504,8 @@ mod tests {
             r#"{"step":"wrap","call":"call-1","from":{"answer":"It holds a note."},"span":"It holds a note."}"#,
             r#"{"step":"wrap","call":"call-2","after_requests":2,"prefix":"d1"}"#,
             r#"{"step":"shell","command":"npm test"}"#,
+            r#"{"step":"undo"}"#,
+            r#"{"step":"undo","files":"leave"}"#,
             r#"{"step":"suggestion","answer":"accept"}"#,
             r#"{"step":"correction","answer":"reject"}"#,
             r#"{"step":"retire","pick":"a note"}"#,
@@ -5507,6 +5547,10 @@ mod tests {
                 Step::Shell {
                     command: "npm test".to_owned(),
                 },
+                Step::Undo { files: None },
+                Step::Undo {
+                    files: Some("leave".to_owned()),
+                },
                 Step::Suggestion { accept: true },
                 Step::Correction { accept: false },
                 Step::Retire {
@@ -5518,7 +5562,9 @@ mod tests {
         let settles: Vec<bool> = read.steps.iter().map(Step::settles).collect();
         assert_eq!(
             settles,
-            [true, true, false, false, false, false, true, false, false]
+            [
+                true, true, false, false, false, false, false, false, true, false, false
+            ]
         );
     }
 
