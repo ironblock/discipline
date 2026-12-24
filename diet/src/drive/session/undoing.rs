@@ -41,9 +41,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::super::call_changes::Keys;
+use super::super::call_changes::{Keys, Stat};
 use super::super::resume::{self, Before};
-use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn};
+use super::super::shown::ShownRoots;
+use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn, Wrote};
 use super::super::{attach, background, shell, standard, tool_loop};
 use super::{CommandKind, Event, Logged, Refusal, Rejected, Session, Shared, State, line_of};
 use crate::client::shape::{Message, RequestShape};
@@ -200,7 +201,7 @@ pub(super) struct Files {
     /// What ran since the latest turn began that can change a file.
     ran: Vec<Ran>,
     /// The files that the latest turn's `edit`s and `write`s wrote.
-    wrote: BTreeSet<String>,
+    wrote: Wrote,
     /// What each turn that ran a call did, by its `ask` line.
     turns: Vec<(u64, Result<Turn, NoState>)>,
 }
@@ -227,15 +228,15 @@ enum Who {
 
 /// A state of the files to take.
 enum Look {
-    /// As a turn begins.
-    Before,
-    /// As a turn has ended, with when its calls ran, which files they named
-    /// that they wrote, and whether they ran before the first state was taken.
+    /// As the turn of this `ask` line begins.
+    Before(u64),
+    /// As a turn has ended, with when its calls ran, what they named that they
+    /// wrote, and whether they ran before the first state was taken.
     After {
         ask: u64,
         turn: u32,
         calls: Vec<Span>,
-        wrote: BTreeSet<String>,
+        wrote: Wrote,
         late: bool,
     },
 }
@@ -257,7 +258,7 @@ impl Files {
                 for ran in &mut self.ran {
                     ran.before = true;
                 }
-                self.ask_for(Look::Before);
+                self.ask_for(Look::Before(seq));
             }
             Event::TurnSettled { turn, .. } => self.settled(*turn),
             Event::ShellStarted { .. } => self.starts(Who::Operator(seq)),
@@ -374,14 +375,13 @@ pub(super) fn runs<'a, S>(
     let looks = (state.files.as_ref())
         .filter(|files| !files.begins && !files.late)
         .map(|files| {
-            let named = one.map(|one| BTreeSet::from([one.to_owned()]));
-            let named = named.unwrap_or_else(|| files.wrote.clone());
-            (Arc::clone(&files.copies), files.spans(false), named)
+            let copies = Arc::clone(&files.copies);
+            (copies, files.spans(false), files.wrote.clone())
         });
     drop(state);
-    if let Some((copies, calls, named)) = looks {
+    if let Some((copies, calls, wrote)) = looks {
         let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
-        copies.note(&calls, &named, one.is_none());
+        copies.note(&calls, &wrote, one);
     }
     if let Some(files) = &mut shared.lock().files {
         files.starts(Who::Call);
@@ -396,11 +396,13 @@ pub(super) fn held(worktree: &Path, named: &str) -> String {
     keys.named(&keys.key(named))
 }
 
-/// An `edit` or a `write` of the turn has written the file at `path` ([`held`]).
-/// Git may not list it, and then this is all that is known of it.
-pub(super) fn wrote<S>(shared: &Shared<S>, path: String) {
-    if let Some(files) = &mut shared.lock().files {
-        files.wrote.insert(path);
+/// An `edit` or a `write` of the turn has just written the file at `path` ([`held`])
+/// of `worktree`. Git may not list it, and then this is all that is known of it. And
+/// where it is not so any more later, something else has changed it too.
+pub(super) fn wrote<S>(shared: &Shared<S>, worktree: &Path, path: String) {
+    let left = std::fs::symlink_metadata(worktree.join(&path));
+    if let (Some(files), Ok(left)) = (&mut shared.lock().files, left) {
+        files.wrote.insert(path, Stat::of(&left));
     }
 }
 
@@ -417,9 +419,11 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
     };
     while let Ok(look) = asked.recv() {
         let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut begins = None;
         let done = match look {
-            Look::Before => {
+            Look::Before(ask) => {
                 let _ = copies.begin();
+                begins = Some(ask);
                 None
             }
             Look::After {
@@ -442,7 +446,6 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
             return;
         };
         let mut state = shared.lock();
-        let begins = done.is_none();
         let line = done.and_then(|(ask, turn, lines, did)| {
             let line = did.as_ref().ok().map(|did| state.changed(turn, did, lines));
             if let Some(files) = &mut state.files {
@@ -452,7 +455,8 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
         });
         if let Some(files) = &mut state.files {
             files.due -= 1;
-            files.begins &= !begins;
+            // What an earlier turn waited for says nothing of the one that waits now.
+            files.begins &= begins != Some(files.ask);
         }
         if let Some(line) = line.filter(|_| state.settlement != super::Settlement::Ended) {
             state.push(line);
@@ -511,15 +515,9 @@ pub enum InTheWay {
     /// ([`Refusal::AsksFirst`]). How many more there are.
     ByCommand(Vec<String>, Option<u64>),
     /// No file of the turn's can go back, so the operator is asked whether they want
-    /// the conversation back alone ([`Refusal::AsksFirst`]).
-    NoFile {
-        /// Why, in a sentence, where that is one reason for all of them.
-        why: Option<String>,
-        /// The ones that are known, each with its own reason where there is none for
-        /// all; and how many more.
-        left: Vec<(String, Option<log::FileStays>)>,
-        more: Option<u64>,
-    },
+    /// the conversation back alone ([`Refusal::AsksFirst`]). What the line of the undo
+    /// would say of the files.
+    NoFile(Box<log::UndoneFiles>),
 }
 
 /// What the operator wants of the files that changed while a command of the turn
@@ -530,6 +528,47 @@ pub enum Wants {
     Back,
     /// They stay as they are.
     Leave,
+}
+
+/// What a line says where `why` every file of a turn stays, `named` as far as they are
+/// known.
+fn all_stay<'a>(
+    why: String,
+    named: impl ExactSizeIterator<Item = &'a String>,
+    shown: &ShownRoots,
+) -> log::UndoneFiles {
+    log::UndoneFiles {
+        left_more: more(named.len()),
+        left: (named.take(NAMED))
+            .map(|path| log::LeftFile {
+                path: shown.text(path),
+                why: None,
+            })
+            .collect(),
+        all_stay: Some(why),
+        ..log::UndoneFiles::default()
+    }
+}
+
+/// The same where `why` none of the files goes back that `turn` changed: nothing where
+/// it changed none.
+fn none_goes(turn: &Turn, why: &NoState, shown: &ShownRoots) -> Option<log::UndoneFiles> {
+    let named: Vec<&String> = the_turns(turn).map(|change| &change.path).collect();
+    (!named.is_empty()).then(|| all_stay(why.to_string(), named.into_iter(), shown))
+}
+
+/// What a line says of the files that stay, each with its own reason.
+fn left(files: Vec<(String, Stays)>, shown: &ShownRoots) -> log::UndoneFiles {
+    log::UndoneFiles {
+        left_more: more(files.len()),
+        left: (files.into_iter().take(NAMED))
+            .map(|(path, stays)| log::LeftFile {
+                path: shown.text(&path),
+                why: Some(why(stays)),
+            })
+            .collect(),
+        ..log::UndoneFiles::default()
+    }
 }
 
 /// The lines that hold on when a turn is taken back, of `since`: its `ask`, and
@@ -680,45 +719,31 @@ impl State {
     /// `edit`s and `write`s can have written them.
     fn asks_first(&self, from: u64) -> Option<InTheWay> {
         let wrote = self.could_change(from)?;
-        let shown = |path: &String| self.shown_roots.text(path);
-        let no_file = |why: String, named: Vec<&String>| InTheWay::NoFile {
-            why: Some(why),
-            more: more(named.len()),
-            left: (named.into_iter().take(NAMED))
-                .map(|path| (shown(path), None))
-                .collect(),
-        };
+        let shown = &self.shown_roots;
         // The ones that the calls name are known also where there is no copy.
-        let all_stay = |why: String| Some(no_file(why, wrote.iter().collect()));
+        let no_file = |files| Some(InTheWay::NoFile(Box::new(files)));
+        let no_copy = |why: String| no_file(all_stay(why, wrote.iter(), shown));
         let Some(files) = &self.files else {
-            return all_stay(NO_COPIES.to_owned());
+            return no_copy(NO_COPIES.to_owned());
         };
         let turn = match &files.turns.iter().find(|(ask, _)| *ask == from)?.1 {
             Ok(turn) => turn,
-            Err(why) => return all_stay(why.to_string()),
+            Err(why) => return no_copy(why.to_string()),
         };
         let copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
         let ahead = match copies.ahead(turn) {
             Ok(ahead) => ahead,
-            Err(why) => {
-                let named: Vec<&String> = the_turns(turn).map(|change| &change.path).collect();
-                return (!named.is_empty()).then(|| no_file(why.to_string(), named));
-            }
+            Err(why) => return none_goes(turn, &why, shown).and_then(no_file),
         };
         if !ahead.by_command.is_empty() {
-            let named = ahead.by_command.iter().take(NAMED).map(shown);
+            let named = ahead.by_command.iter().take(NAMED);
             return Some(InTheWay::ByCommand(
-                named.collect(),
+                named.map(|path| shown.text(path)).collect(),
                 more(ahead.by_command.len()),
             ));
         }
-        (!ahead.goes && !ahead.left.is_empty()).then(|| InTheWay::NoFile {
-            why: None,
-            more: more(ahead.left.len()),
-            left: (ahead.left.iter().take(NAMED))
-                .map(|(path, stays)| (shown(path), Some(why(*stays))))
-                .collect(),
-        })
+        let none = !ahead.goes && !ahead.left.is_empty();
+        none.then(|| left(ahead.left, shown)).and_then(no_file)
     }
 
     /// The files that the `edit`s and `write`s since line `from` wrote, as the log says
@@ -748,28 +773,30 @@ impl State {
     /// Puts the files back that the turn of the `ask` line `from` changed, but for
     /// the ones that the operator wants to `leave`.
     fn files_back(&mut self, from: u64, leave: bool) -> log::UndoneFiles {
-        let changed = self.could_change(from).is_some();
-        let all_stay = |why: String| log::UndoneFiles {
-            all_stay: changed.then_some(why),
-            ..log::UndoneFiles::default()
+        let wrote = self.could_change(from);
+        let shown = &self.shown_roots;
+        let no_copy = |why: String| {
+            let wrote = wrote.as_ref();
+            wrote.map_or_else(log::UndoneFiles::default, |wrote| {
+                all_stay(why, wrote.iter(), shown)
+            })
         };
         let Some(files) = &mut self.files else {
-            return all_stay(NO_COPIES.to_owned());
+            return no_copy(NO_COPIES.to_owned());
         };
         let Some(at) = files.turns.iter().position(|(ask, _)| *ask == from) else {
             return log::UndoneFiles::default();
         };
         let did = match files.turns.split_off(at).swap_remove(0).1 {
             Ok(did) => did,
-            Err(why) => return all_stay(why.to_string()),
+            Err(why) => return no_copy(why.to_string()),
         };
         let into = files.beside.join(format!("undone-{}-{from}", files.opened));
         let mut copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
         let back = match copies.undo(&did, leave, &into) {
             Ok(back) => back,
-            Err(why) => return all_stay(why.to_string()),
+            Err(why) => return none_goes(&did, &why, shown).unwrap_or_default(),
         };
-        let shown = &self.shown_roots;
         log::UndoneFiles {
             back_more: more(back.back.len()),
             kept_in: (back.kept).then(|| {
@@ -777,18 +804,8 @@ impl State {
                 tool_loop::cwd_label(&into, home.as_deref())
             }),
             back: back.back.into_iter().take(NAMED).collect(),
-            left_more: more(back.left.len()),
-            left: back
-                .left
-                .into_iter()
-                .take(NAMED)
-                .map(|(path, stays)| log::LeftFile {
-                    path: shown.text(&path),
-                    why: why(stays),
-                })
-                .collect(),
             commit: did.commit,
-            all_stay: None,
+            ..left(back.left, shown)
         }
     }
 
@@ -936,7 +953,7 @@ impl<S: Streaming + 'static> Session<S> {
                 waits: WAITS,
                 ask: 0,
                 ran: Vec::new(),
-                wrote: BTreeSet::new(),
+                wrote: Wrote::new(),
                 turns: Vec::new(),
             });
         }

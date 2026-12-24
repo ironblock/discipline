@@ -295,7 +295,16 @@ describe('what an undo takes back', () => {
     expect([asked, { ...asked, leftMore: 98 }, { ...none, left: left('as-asked') }, { ...none, left: left('ignored') }].map(leftAsAsked)).toEqual(['2 files stay as they are, as you asked.', '100 files stay as they are, as you asked.', '0.ts stays as it is, as you asked.', undefined]);
     expect(leftAsItIs({ ...asked, leftMore: 98 })).toHaveLength(1);
     expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The turn’s commits stay, and the last one is abcdef0.']);
-    expect(leftAsItIs({ ...none, allStay: 'There is no git here to keep copies of the files.' })).toEqual(['The files stay as the turn left them. There is no git here to keep copies of the files.']);
+    // Where one reason holds for all, they are named all the same, as far as they are known.
+    const [allStay, all] = ['There is no git here.', (n: number) => Array.from({ length: n }, (_, i) => ({ path: `${i}.ts` })) as never];
+    const said = ([0, 1, 3, 4] as const).map((n) => leftAsItIs({ left: all(n), leftMore: 0, allStay })).concat([leftAsItIs({ left: all(1), leftMore: 1_000, allStay })]);
+    expect(said).toEqual([
+      ['The files stay as the turn left them. There is no git here.'],
+      ['0.ts stays as the turn left it. There is no git here.'],
+      ['0.ts, 1.ts and 2.ts stay as the turn left them. There is no git here.'],
+      ['0.ts, 1.ts, 2.ts and 1 more stay as the turn left them. There is no git here.'],
+      ['0.ts and 1,000 more stay as the turn left them. There is no git here.'],
+    ]);
     // A word that a later diet has is not hidden.
     expect(leftAsItIs({ ...none, left: left('of-a-new-kind') })).toEqual(['0.ts stays as it is, because of-a-new-kind.']);
   });

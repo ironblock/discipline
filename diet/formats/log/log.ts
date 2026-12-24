@@ -507,7 +507,7 @@ export interface ChangedFile {
 
 export interface LeftFile {
   path: string;
-  why: FileStays;
+  why?: FileStays;
 }
 
 export interface ToolCallPiece {

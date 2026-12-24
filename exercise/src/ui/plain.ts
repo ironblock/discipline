@@ -4,7 +4,7 @@
  * a test.
  */
 
-import type { FileRef, LineOf } from '../drive/log.ts';
+import type { FileRef, FileStays } from '../drive/log.ts';
 import { BACKGROUND_OUTPUT_MOST } from '../drive/log.ts';
 import type { Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode } from '../session/fold.ts';
@@ -326,7 +326,7 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
 export const NOT_LOOKED_AT = 'Files that git ignores, such as .env or node_modules, are not looked at. They stay as they are.';
 
 /** Why a file stays as it is though the turn that changed it is taken back. */
-const STAYS: Readonly<Record<NonNullable<LineOf<'turn.undone'>['left']>[number]['why'], string>> = {
+const STAYS: Readonly<Record<FileStays, string>> = {
   'changed-since': 'it was changed after the turn',
   'not-the-turns': 'nothing shows that the model changed it',
   'changed-meanwhile': 'you or another program changed it too while the turn ran',
@@ -339,7 +339,7 @@ const STAYS: Readonly<Record<NonNullable<LineOf<'turn.undone'>['left']>[number][
   'as-asked': 'you asked for that',
 };
 
-export const staysBecause = (why: keyof typeof STAYS): string => STAYS[why] ?? why;
+export const staysBecause = (why: FileStays): string => STAYS[why] ?? why;
 
 /** How many files that stay have a sentence of their own under a turn that was taken back. */
 export const STAYS_SHOWN = 3;
@@ -357,13 +357,22 @@ export function leftAsAsked(node: Pick<UndoneNode, 'left' | 'leftMore'>): string
   return `${files === 1 ? `${node.left.find(({ why }) => why === 'as-asked')!.path} stays as it is` : `${count(files)} files stay as they are`}, as you asked.`;
 }
 
+/** That all files of a turn stay, the first of them by their PATHS, where these are known, and how many MORE there are. */
+function allAsTheyAre(paths: readonly string[], more: number): string {
+  const others = Math.max(0, paths.length - STAYS_SHOWN) + more;
+  const names = [...paths.slice(0, STAYS_SHOWN), ...(others > 0 ? [`${count(others)} more`] : [])];
+  if (names.length === 0) return 'The files stay as the turn left them.';
+  if (names.length === 1) return `${names[0]} stays as the turn left it.`;
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stay as the turn left them.`;
+}
+
 /** What a person must know of the files of a turn that they took back: which stay as they are, and why. Nothing where each is as it was before, or as they asked. */
 export function leftAsItIs({ left: all, leftMore, commit, allStay }: Pick<UndoneNode, 'left' | 'leftMore' | 'commit' | 'allStay'>): readonly string[] {
-  if (allStay !== undefined) return [`The files stay as the turn left them. ${allStay}`];
+  if (allStay !== undefined) return [`${allAsTheyAre(all.map(({ path }) => path), leftMore)} ${allStay}`];
   const left = all.filter(({ why }) => why !== 'as-asked');
   const more = Math.max(0, left.length - STAYS_SHOWN) + (left.length < all.length ? 0 : leftMore);
   return [
-    ...left.slice(0, STAYS_SHOWN).map(({ path, why }) => `${path} stays as it is, because ${staysBecause(why)}.`),
+    ...left.slice(0, STAYS_SHOWN).map(({ path, why }) => `${path} stays as it is${why === undefined ? '' : `, because ${staysBecause(why)}`}.`),
     ...(more > 0 ? [`${count(more)} more ${more === 1 ? 'file stays as it is' : 'files stay as they are'}.`] : []),
     ...(commit !== undefined ? [`The turn’s commits stay, and the last one is ${commit.slice(0, 7)}.`] : []),
   ];

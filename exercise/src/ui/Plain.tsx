@@ -242,7 +242,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
           </p>
           <Paths says="As before the turn:" paths={node.back} more={node.backMore} />
           {node.keptIn !== undefined && !many ? <Paths says={KEPT_IN} paths={[node.keptIn]} more={0} /> : null}
-          {node.left.length > STAYS_SHOWN || asked !== undefined ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => `${path}, because ${staysBecause(why)}`)} more={node.leftMore} /> : null}
+          {node.left.length > STAYS_SHOWN || asked !== undefined ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => (why === undefined ? path : `${path}, because ${staysBecause(why)}`))} more={node.leftMore} /> : null}
           {node.ran ? <p className="ex-mark">{NOT_LOOKED_AT}</p> : null}
         </div>
       ) : null}

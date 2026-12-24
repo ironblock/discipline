@@ -244,6 +244,11 @@ impl Stat {
         (self.dev, self.ino)
     }
 
+    /// What changes when somebody writes it, and not when they only open it.
+    pub(super) fn bytes(&self) -> ((u64, u64), u64, Duration) {
+        (self.inode(), self.len, self.stamps()[0])
+    }
+
     /// When its bytes last changed, and when anything of it did: since 1970.
     pub(super) fn stamps(&self) -> [Duration; 2] {
         [self.mtime, self.ctime].map(|(seconds, nanoseconds)| {

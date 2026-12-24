@@ -274,28 +274,31 @@
 //! names each file, whether it is new or gone, and the lines that came in and went
 //! out, whoever wrote them. `more` counts the files that it does not name, and
 //! `lines_sha256` names a text beside the log that gives the changed lines. A file
-//! is `by_command` that changed while a command ran, and that no `edit` and no
-//! `write` wrote: the operator may have saved it then, and an undo takes that back
-//! too. A file that git does not list, or that stands outside the project folder,
-//! is named when an `edit` or a `write` wrote it, and nothing more is said of it. A
-//! turn with no such line says nothing about its files. A `files.awaited` line says
-//! that a call waits for the first copy of the project's files, and a second one,
-//! with `wait_ms`, that it waits no more. A `turn.undone` line takes
-//! the last turn back, between turns: its `turn`, with the `ask` line `from` that
-//! it began on. No line from that one on holds any more, and the next turn has its
-//! number. Two kinds of lines are left out of that: the ones after this one, and
-//! the ones that it says `stays`, which are the operator's own and what a turn
-//! before it began ([`may_stay`]). And one kind of line before it leaves too: the
-//! `steer` of a message that was held until this turn took it ([`took`]).
-//! [`holding`] gives the lines that hold, and every rule that spans lines is
-//! about those, here and wherever an undo came.
+//! is `by_command` that changed while a command ran, also where an `edit` or a
+//! `write` wrote it too: the operator may have saved it then, and an undo takes
+//! that back as well. A file that git does not list, or that stands outside the
+//! project folder, is named when an `edit` or a `write` wrote it, and nothing
+//! more is said of it. A turn with no such line says nothing about its files. A
+//! `files.awaited` line says that a call waits for the first copy of the
+//! project's files, and a second one, with `wait_ms`, that it waits no more. A
+//! `turn.undone` line takes the last turn back, between turns: its `turn`, with
+//! the `ask` line `from` that it began on. No line from that one on holds any
+//! more, and the next turn has its number. Two kinds of lines are left out of
+//! that: the ones after this one, and the ones that it says `stays`, which are
+//! the operator's own and what a turn before it began ([`may_stay`]). And one
+//! kind of line before it leaves too: the `steer` of a message that was held
+//! until this turn took it ([`took`]). [`holding`] gives the lines that hold,
+//! and every rule that spans lines is about those, here and wherever an undo
+//! came.
 //! The line names each file that went `back`, each that is `left` as it is and
 //! why, the `commit` that stays, and the folder that they are `kept_in` as the
-//! turn had left them; or it says why `all_stay` as they are. `stopped` names the
-//! commands that the turn had left running, and that the undo ended. The command
-//! `undo` arrives, with the refusals `nothing-to-undo`, `not-rebuilt` and
-//! `asks-first`. Each is refused in a log that declares an earlier version. For a
-//! reader of earlier logs, the migration is nothing: no turn was ever taken back.
+//! turn had left them; or it says why `all_stay` as they are, and `left` names
+//! the ones that are known, with no reason of their own. `stopped` names the
+//! commands that the turn had left running, and that the undo ended. The
+//! command `undo` arrives, with the refusals `nothing-to-undo`, `not-rebuilt`
+//! and `asks-first`. Each is refused in a log that declares an earlier version.
+//! For a reader of earlier logs, the migration is nothing: no turn was ever
+//! taken back.
 //!
 //! v58 (#1209) names what stood beside the conversation that a session is
 //! carried with. The `carried_from` of its start has `beside_sha256`, as
@@ -1818,8 +1821,9 @@ pub struct ChangedFile {
     /// that is no text.
     pub added: Option<u64>,
     pub removed: Option<u64>,
-    /// Whether it changed while a command ran, and no `edit` and no `write` wrote
-    /// it: then the operator may have too, and an undo takes that back as well.
+    /// Whether it changed while a command ran, also where an `edit` or a `write`
+    /// wrote it too: then the operator may have saved it, and an undo takes that back
+    /// as well.
     pub by_command: Option<bool>,
 }
 
@@ -1828,7 +1832,8 @@ pub struct ChangedFile {
 pub struct LeftFile {
     /// Its path, from the project folder.
     pub path: String,
-    pub why: FileStays,
+    /// Why, unless [`UndoneFiles::all_stay`] says it of all of them.
+    pub why: Option<FileStays>,
 }
 
 /// What an undo did to the project's files (v59, #1180).
@@ -1846,7 +1851,8 @@ pub struct UndoneFiles {
     /// The folder that holds each file which the undo changed or took away, as
     /// the turn had left it, by its path.
     pub kept_in: Option<String>,
-    /// Why every file stays as it is, in a sentence.
+    /// Why every file stays as it is, in a sentence. `left` has the ones that are
+    /// known.
     pub all_stay: Option<String>,
 }
 
@@ -8495,7 +8501,7 @@ pub const CHANGED_FILE: &[Field] = &[
 /// The keys of each file that a `turn.undone` line leaves (v59, #1180).
 pub const LEFT_FILE: &[Field] = &[
     must_undo("path", Holds::Text),
-    must_undo("why", Holds::Tag(Tags::FileStays)),
+    may_undo("why", Holds::Tag(Tags::FileStays)),
 ];
 
 /// A key that arrived in [`SHELL`] and is required wherever its kind is
@@ -12109,10 +12115,9 @@ fn undone_files_value(files: &UndoneFiles) -> Vec<(&'static str, Value)> {
     }
     if !files.left.is_empty() {
         let left = files.left.iter().map(|file| {
-            Value::Object(BTreeMap::from([
-                ("path".to_owned(), text(&file.path)),
-                ("why".to_owned(), text(file.why.tag())),
-            ]))
+            let why = file.why.map(|why| ("why".to_owned(), text(why.tag())));
+            let path = ("path".to_owned(), text(&file.path));
+            Value::Object([path].into_iter().chain(why).collect())
         });
         out.push(("left", Value::Array(left.collect())));
     }
@@ -12407,7 +12412,7 @@ impl Fields<'_> {
                 .map(|file| {
                     Ok(LeftFile {
                         path: file.string("path")?,
-                        why: file.tag("why", FileStays::from_tag)?,
+                        why: file.optional_tag("why", FileStays::from_tag)?,
                     })
                 })
                 .collect::<Result<_, String>>()?
@@ -14678,7 +14683,7 @@ mod tests {
                     back_more: Some(11),
                     left: vec![LeftFile {
                         path: "src/page.ts".to_owned(),
-                        why: FileStays::ChangedSince,
+                        why: Some(FileStays::ChangedSince),
                     }],
                     left_more: Some(1),
                     commit: Some("b".repeat(40)),

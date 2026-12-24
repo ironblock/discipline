@@ -294,6 +294,11 @@
       "all_stay": "There is no git here to keep copies of the files.",
       "from": 21,
       "kind": "turn.undone",
+      "left": [
+        {
+          "path": "src/page.ts"
+        }
+      ],
       "seq": 28,
       "t": 140,
       "turn": 2

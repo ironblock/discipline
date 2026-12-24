@@ -26,7 +26,7 @@
 {"kind":"turn.settled","reason":"final","seq":25,"t":125,"turn":2}
 {"from":"turn","kind":"settlement","seq":26,"t":130,"to":"awaiting"}
 {"changes":[{"added":1,"path":"src/page.ts","removed":1}],"kind":"files.changed","seq":27,"t":135,"turn":2}
-{"all_stay":"There is no git here to keep copies of the files.","from":21,"kind":"turn.undone","seq":28,"t":140,"turn":2}
+{"all_stay":"There is no git here to keep copies of the files.","from":21,"kind":"turn.undone","left":[{"path":"src/page.ts"}],"seq":28,"t":140,"turn":2}
 {"back":["README.md"],"from":1,"kept_in":"~/drives/undone-1790000000000-1","kind":"turn.undone","left":[{"path":"app.js","why":"as-asked"}],"seq":29,"stays":[16,18,19],"stopped":["npm run dev"],"t":145,"turn":1}
 {"kind":"ask","seq":30,"t":150,"text":"Start the test server.","turn":1}
 {"from":"awaiting","kind":"settlement","seq":31,"t":155,"to":"turn"}

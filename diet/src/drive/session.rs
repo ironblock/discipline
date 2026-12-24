@@ -10533,7 +10533,7 @@ fn standard_call<S>(
     };
     let named = file.map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
     if let (Some((_, true)), Some(held)) = (&named, held) {
-        undoing::wrote(shared, held);
+        undoing::wrote(shared, &tools.worktree, held);
     }
     let shown = match shown {
         Some(shown) if writes => Some(hooks_after(shared, tools, sent, named.as_ref(), shown)),

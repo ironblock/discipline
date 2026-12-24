@@ -926,7 +926,7 @@ describe('a turn that was taken back (#1180)', () => {
       commit: 'b'.repeat(40),
       keptIn: '~/drives/undone-1790000000000-8',
     });
-    expect(undone[2]).toMatchObject({ back: [], left: [], allStay: 'There is no git here to keep copies of the files.' });
+    expect(undone[2]).toMatchObject({ back: [], left: [{ path: 'src/page.ts' }], leftMore: 0, allStay: 'There is no git here to keep copies of the files.' });
     expect(nodes(log.length).map((node) => node.kind)).toEqual(['undone', 'undone', 'shell', 'undone', 'user', 'assistant']);
     const session = fold(log);
     // The files of a turn that holds no more are no files of the session's.

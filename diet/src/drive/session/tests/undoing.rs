@@ -225,7 +225,7 @@ impl Person {
             None => session,
         };
         session.keep_recording_in(dir.to_path_buf());
-        session.keep_copies();
+        keeps_copies(&session);
         session
     }
 
@@ -379,6 +379,14 @@ fn there(at: &Path) {
 fn waits_for(at: &Path) -> String {
     let at = at.display();
     format!("for n in $(seq 12000); do [ -e '{at}' ] && break; sleep 0.01; done")
+}
+
+/// `session` keeps copies of the files. Its calls wait for them, however slow the disk
+/// is that the test runs on.
+fn keeps_copies<S: Streaming + 'static>(session: &Session<S>) {
+    session.keep_copies();
+    let mut state = session.shared.lock();
+    state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(600);
 }
 
 /// The last turn of `session`, by the lines that hold.
@@ -953,7 +961,7 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
     shelled(&session, "git init -q && git add -A");
     shelled(&session, &git("commit -qm one"));
     let first = head();
-    session.keep_copies();
+    keeps_copies(&session);
     let enough = dir.join("enough");
     let server = session.shell("sleep 600").expect("it runs");
     let early = format!("{}; echo mine > early.txt", waits_for(&enough));
@@ -974,7 +982,7 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
     assert_eq!(files.back, ["notes.md"]);
     let theirs = ["early.txt", "mine.txt"].map(|path| log::LeftFile {
         path: path.to_owned(),
-        why: log::FileStays::NotTheTurns,
+        why: Some(log::FileStays::NotTheTurns),
     });
     assert_eq!(files.left, theirs);
     session.stop_shell(server).expect("it still runs");
@@ -1021,6 +1029,59 @@ fn a_call_waits_for_the_copies_and_can_be_stopped() {
     tidy(&[&tree, &dir]);
 }
 
+/// A turn that was stopped while it waited for the copies tells nothing of the next
+/// one. That one waits until the files are looked at as they are before itself.
+#[test]
+fn a_turn_does_not_go_by_what_an_earlier_one_had_waited_for() {
+    let (tree, dir) = (scratch("undo-own-tree"), scratch("undo-own"));
+    furnished(&tree);
+    let (_, session) = told(&tree, &dir);
+    let mut state = session.shared.lock();
+    let files = state.files.as_mut().expect("copies");
+    files.waits.0 = Duration::from_millis(50);
+    let copies = Arc::clone(&files.copies);
+    drop(state);
+    let kept = copies.lock().expect("no panic");
+    let waits = |of: &'static str, over: bool| {
+        move |logged: &Logged| match &logged.event {
+            Event::FilesAwaited { call, wait_ms, .. } => call == of && wait_ms.is_some() == over,
+            _ => false,
+        }
+    };
+    let first = waits("call-1-1", false);
+    session.ask(&Told::to(1, "makes"), None).expect("accepted");
+    wait_until(&session, "the first call", |log| log.iter().any(&first));
+    session.cancel(1, None).expect("stopped");
+    wait_until(&session, "the turn's end", |log| {
+        let ends = |logged: &Logged| matches!(logged.event, Event::TurnSettled { .. });
+        log.iter().any(ends)
+    });
+    let second = waits("call-2-1", false);
+    session.ask(&Told::to(2, "makes"), None).expect("accepted");
+    wait_until(&session, "the second call", |log| log.iter().any(&second));
+    // The files are looked at as they were before the first turn, and no further.
+    let state = session.shared.lock();
+    drop(kept);
+    let kept = loop {
+        std::thread::sleep(Duration::from_millis(5));
+        let kept = copies.lock().expect("no panic");
+        if stores(&dir) == 1 {
+            break kept;
+        }
+    };
+    drop(state);
+    std::thread::sleep(Duration::from_millis(300));
+    let goes_on = waits("call-2-1", true);
+    assert!(!session.events_from(0).iter().any(&goes_on));
+    drop(kept);
+    rested(&session);
+    assert!(session.events_from(0).iter().any(&goes_on));
+    session.undo(2, Some(Wants::Back)).expect("undone");
+    assert_eq!(undone(&session).back, ["made-2.txt"]);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
 /// A call that waits long for the first copy of the files says so. After a while it
 /// runs all the same, and so does the next one. The files of that turn stay at an
 /// undo, which says why. The ones of the next turn go back.
@@ -1059,18 +1120,17 @@ fn a_call_that_waits_too_long_for_the_copies_runs_without_them() {
     let ran: Vec<u64> = log.iter().filter(ran).map(|logged| logged.seq).collect();
     assert!(ran.len() == 2 && ran[0] > seq, "{ran:?}");
     let why = "The turn went on before the first copy of the project's files was made.";
-    let no_file = InTheWay::NoFile {
-        why: Some(why.to_owned()),
-        left: Vec::new(),
-        more: None,
+    let all_stay = log::UndoneFiles {
+        all_stay: Some(why.to_owned()),
+        ..log::UndoneFiles::default()
     };
-    let question = (Refusal::AsksFirst, Some(no_file));
-    assert_eq!(refused_undo(&session, 1), question);
+    let question = Some(InTheWay::NoFile(Box::new(all_stay.clone())));
+    assert_eq!(refused_undo(&session, 1), (Refusal::AsksFirst, question));
     session.undo(1, Some(Wants::Back)).expect("undone");
-    assert_eq!(undone(&session).all_stay.as_deref(), Some(why));
+    assert_eq!(undone(&session), all_stay);
     assert!(files_in(&tree).contains_key("made-1.txt"));
     let mut state = session.shared.lock();
-    state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(60);
+    state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(600);
     drop(state);
     asks(&session, 2, "makes");
     session.undo(1, Some(Wants::Back)).expect("undone");
@@ -1118,7 +1178,7 @@ fn what_the_operator_changed_between_two_calls_stays() {
         None,
         Some(interview),
     );
-    session.keep_copies();
+    keeps_copies(&session);
     session.ask("change them", None).expect("accepted");
     for (wait, files) in waits
         .iter()
@@ -1158,7 +1218,7 @@ fn what_the_operator_changed_between_two_calls_stays() {
     let files = undone(&session);
     let left = ["notes.md", "old.md", "plan.md"].map(|path| log::LeftFile {
         path: path.to_owned(),
-        why: log::FileStays::ChangedMeanwhile,
+        why: Some(log::FileStays::ChangedMeanwhile),
     });
     assert_eq!(files.left, left);
     assert_eq!(files.back, ["log-1.txt", "made.md"]);
@@ -1357,6 +1417,9 @@ fn a_program_goes_with_the_turn_that_started_it() {
     tools.background = true;
     let server = serde_json::json!({"command": "sleep 601", "is_background": true}).to_string();
     let late = format!("{}; echo over", waits_for(Path::new("go")));
+    // It writes once the call that started it is over.
+    let over = dir.join("over");
+    let second = format!("{}; echo $$ > pid; sleep 600", waits_for(&over));
     let wrote = Gate::new();
     let session = Session::open_with(
         Canned::new([
@@ -1366,7 +1429,7 @@ fn a_program_goes_with_the_turn_that_started_it() {
             ]
             .concat(),
             deltas(&["It runs."]),
-            starts("call-2", "sleep 0.2; echo $$ > pid; sleep 600"),
+            starts("call-2", &second),
             [vec![Step::Hold(wrote.clone())], deltas(&["That one too."])].concat(),
             deltas(&["It is over."]),
             deltas(&["found = it is over\nsee = none\nthen = none\n"]),
@@ -1378,13 +1441,16 @@ fn a_program_goes_with_the_turn_that_started_it() {
         None,
         Some(interview),
     );
-    session.keep_copies();
+    keeps_copies(&session);
     let asks = |text: &str| {
         session.ask(text, None).expect("accepted");
         rested(&session);
     };
     asks("start it");
     session.ask("and the other", None).expect("accepted");
+    assert!(wrote.wait_for_a_waiter(), "a step");
+    std::thread::sleep(Duration::from_millis(100));
+    std::fs::write(&over, "").expect("written");
     there(&tree.join("pid"));
     wrote.open();
     rested(&session);
@@ -1419,13 +1485,12 @@ fn a_program_goes_with_the_turn_that_started_it() {
         _ => None,
     };
     let stopped: Vec<Vec<String>> = log.iter().filter_map(stopped).collect();
-    let run = "sleep 0.2; echo $$ > pid; sleep 600".to_owned();
-    assert_eq!(stopped, [Vec::new(), vec![run]]);
+    assert_eq!(stopped, [Vec::new(), vec![second]]);
     let at = |event: fn(&Event) -> bool| log.iter().rposition(|logged| event(&logged.event));
     let stopped = at(|event| matches!(event, Event::BackgroundEnded { .. })).expect("its end");
     assert!(stopped < at(|event| matches!(event, Event::TurnUndone { .. })).expect("the undo"));
     assert_eq!(ends(&log), 2);
-    let why = log::FileStays::NotTheTurns;
+    let why = Some(log::FileStays::NotTheTurns);
     let path = "pid".to_owned();
     assert_eq!(undone(&session).left, [log::LeftFile { path, why }]);
     let state = session.shared.lock();
@@ -1440,11 +1505,7 @@ fn a_program_goes_with_the_turn_that_started_it() {
     asks("go on");
     let sent = session.shared.transport.sent();
     assert_eq!(told(&sent[6]), 1, "{:#?}", sent[6].messages.last());
-    assert_eq!(
-        sent[6].messages.len(),
-        7,
-        "the first turn, and this message"
-    );
+    assert_eq!(sent[6].messages.len(), 7, "one turn, and this");
     reads_whole(&session);
     session.end_commands();
     tidy(&[&tree, &dir]);
@@ -1506,7 +1567,7 @@ fn a_turn_says_which_files_it_changed() {
         None,
         Some(interview),
     );
-    session.keep_copies();
+    keeps_copies(&session);
     for text in ["hello", "another line", "and many", "how many lines?"] {
         session.ask(text, None).expect("accepted");
         rested(&session);
@@ -1612,7 +1673,7 @@ fn a_file_that_git_ignores_is_named_where_a_call_wrote_it() {
         None,
         Some(interview),
     );
-    session.keep_copies();
+    keeps_copies(&session);
     session.ask("another port", None).expect("accepted");
     rested(&session);
     let named = session
@@ -1632,21 +1693,18 @@ fn a_file_that_git_ignores_is_named_where_a_call_wrote_it() {
     });
     assert_eq!(named.expect("its files"), bare);
     // None of them can go back, so it asks whether the conversation is to go alone.
-    let left = files.clone();
-    let left = left.map(|path| (path, Some(log::FileStays::Ignored)));
-    let no_file = InTheWay::NoFile {
-        why: None,
-        left: left.to_vec(),
-        more: None,
-    };
-    let question = (Refusal::AsksFirst, Some(no_file));
-    assert_eq!(refused_undo(&session, 1), question);
-    session.undo(1, Some(Wants::Leave)).expect("undone");
     let left = files.map(|path| log::LeftFile {
         path,
-        why: log::FileStays::Ignored,
+        why: Some(log::FileStays::Ignored),
     });
-    assert_eq!(undone(&session).left, left);
+    let all_stay = log::UndoneFiles {
+        left: left.to_vec(),
+        ..log::UndoneFiles::default()
+    };
+    let question = Some(InTheWay::NoFile(Box::new(all_stay.clone())));
+    assert_eq!(refused_undo(&session, 1), (Refusal::AsksFirst, question));
+    session.undo(1, Some(Wants::Leave)).expect("undone");
+    assert_eq!(undone(&session), all_stay);
     reads_whole(&session);
     session.end_commands();
     tidy(&[&tree, &dir]);
@@ -1694,17 +1752,20 @@ fn an_undo_without_copies_leaves_the_files_and_says_so() {
     let none = log::UndoneFiles::default();
     assert_eq!(undone(&session), none, "its edit failed");
     let why = "This session keeps no copies of the project's files.";
-    let named = [Vec::new(), vec![("plan.md".to_owned(), None)]];
-    for (turn, left) in [2, 1].into_iter().zip(named) {
-        let no_file = InTheWay::NoFile {
-            why: Some(why.to_owned()),
+    let plan = log::LeftFile {
+        path: "plan.md".to_owned(),
+        why: None,
+    };
+    for (turn, left) in [2, 1].into_iter().zip([Vec::new(), vec![plan]]) {
+        let all_stay = log::UndoneFiles {
             left,
-            more: None,
+            all_stay: Some(why.to_owned()),
+            ..log::UndoneFiles::default()
         };
-        let question = (Refusal::AsksFirst, Some(no_file));
-        assert_eq!(refused_undo(&session, turn), question);
+        let question = Some(InTheWay::NoFile(Box::new(all_stay.clone())));
+        assert_eq!(refused_undo(&session, turn), (Refusal::AsksFirst, question));
         session.undo(turn, Some(Wants::Leave)).expect("undone");
-        assert_eq!(undone(&session).all_stay.as_deref(), Some(why));
+        assert_eq!(undone(&session), all_stay);
     }
     assert!(files_in(&tree).contains_key("plan.md"));
     assert_eq!(session.trunk().len(), 1);
@@ -1714,8 +1775,8 @@ fn an_undo_without_copies_leaves_the_files_and_says_so() {
 }
 
 /// An undo asks first where a file would go back that the operator may have saved
-/// while a command ran, however soon it comes after the turn. Nothing has changed by
-/// that, and nothing is stopped. Then all of it goes back, or the named files stay and
+/// while a command ran, also where a `write` of the turn had written it, and however
+/// soon it comes after the turn. Nothing has changed by that, and nothing is stopped. Then all of it goes back, or the named files stay and
 /// the others go back.
 #[test]
 fn an_undo_asks_first_where_a_command_changed_files() {
@@ -1726,12 +1787,16 @@ fn an_undo_asks_first_where_a_command_changed_files() {
             Step::call(at, &format!("call-{n}-{at}"), tool, &call.to_string())
         };
         let plan = serde_json::json!({"path": "plan.md", "content": "a plan\n"});
-        let runs = serde_json::json!({"command": "echo two >> notes.md; echo a > made.txt"});
+        let list = serde_json::json!({"path": "list.md", "content": "a list\n"});
+        // Whoever saves a file while a command runs does it as the command would.
+        let runs = "echo two >> notes.md; echo a > made.txt; echo more >> plan.md";
+        let runs = serde_json::json!({ "command": runs });
         let stays = serde_json::json!({"command": "sleep 600", "is_background": true});
         vec![
             call(0, "write", &plan),
-            call(1, "bash", &runs),
-            call(2, "bash", &stays),
+            call(1, "write", &list),
+            call(2, "bash", &runs),
+            call(3, "bash", &stays),
         ]
     };
     let (shape, mut tools, interview) = fitted((&tree, &dir));
@@ -1746,7 +1811,7 @@ fn an_undo_asks_first_where_a_command_changed_files() {
         None,
         Some(interview),
     );
-    session.keep_copies();
+    keeps_copies(&session);
     let state = session.shared.lock();
     let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
     drop(state);
@@ -1759,10 +1824,14 @@ fn an_undo_asks_first_where_a_command_changed_files() {
     let answers = [
         (
             Wants::Leave,
-            &["plan.md"][..],
-            &["made.txt", "notes.md"][..],
+            &["list.md"][..],
+            &["made.txt", "notes.md", "plan.md"][..],
         ),
-        (Wants::Back, &["made.txt", "notes.md", "plan.md"], &[]),
+        (
+            Wants::Back,
+            &["list.md", "made.txt", "notes.md", "plan.md"],
+            &[],
+        ),
     ];
     for (wait, (wants, back, left)) in waits.iter().zip(answers) {
         furnished(&tree);
@@ -1784,7 +1853,8 @@ fn an_undo_asks_first_where_a_command_changed_files() {
             drop(kept);
             undo.join().expect("no panic")
         });
-        let named = ["made.txt", "notes.md"].map(str::to_owned).to_vec();
+        let named = ["made.txt", "notes.md", "plan.md"];
+        let named = named.map(str::to_owned).to_vec();
         let asks = InTheWay::ByCommand(named, None);
         assert_eq!(asked, (Refusal::AsksFirst, Some(asks)));
         assert_eq!((files_in(&tree), last_turn(&session)), (after, Some(1)));
@@ -1796,7 +1866,7 @@ fn an_undo_asks_first_where_a_command_changed_files() {
         let left: Vec<log::LeftFile> = (left.iter())
             .map(|path| log::LeftFile {
                 path: (*path).to_owned(),
-                why: log::FileStays::AsAsked,
+                why: Some(log::FileStays::AsAsked),
             })
             .collect();
         assert_eq!(files.left, left);

@@ -2566,16 +2566,16 @@ fn stands_in_the_way(way: InTheWay) -> BTreeMap<String, Value> {
             let files = files.into_iter().map(Value::String).collect();
             (vec![("by_command", Value::Array(files))], more)
         }
-        InTheWay::NoFile { why, left, more } => {
-            let left = left.into_iter().map(|(path, why)| {
-                let why = why.map(|why| ("why", why.tag().to_owned()));
-                let said = [("path", path)].into_iter().chain(why);
+        InTheWay::NoFile(files) => {
+            let left = files.left.into_iter().map(|file| {
+                let why = file.why.map(|why| ("why", why.tag().to_owned()));
+                let said = [("path", file.path)].into_iter().chain(why);
                 let said = said.map(|(key, text)| (key.to_owned(), Value::String(text)));
                 Value::Object(said.collect())
             });
             let left = ("left", Value::Array(left.collect()));
-            let why = why.map(|why| ("all_stay", Value::String(why)));
-            (why.into_iter().chain([left]).collect(), more)
+            let why = files.all_stay.map(|why| ("all_stay", Value::String(why)));
+            (why.into_iter().chain([left]).collect(), files.left_more)
         }
     };
     out.extend(more.map(|more| ("more", integer(more))));
@@ -4188,6 +4188,7 @@ mod tests {
     /// have saved, or that no file can go back and why, for all of them or for each.
     #[test]
     fn what_stands_in_the_way_of_an_undo_is_said_beside_its_tag() {
+        use crate::formats::log;
         let said = |way| {
             let mut body = String::new();
             json::render(&Value::Object(stands_in_the_way(way)), &mut body);
@@ -4198,10 +4199,13 @@ mod tests {
             said(InTheWay::ByCommand(files(), Some(3))),
             serde_json::json!({"by_command": ["a", "b"], "more": 3})
         );
-        let no_file = |why: Option<&str>, own| InTheWay::NoFile {
-            why: why.map(str::to_owned),
-            left: files().into_iter().map(|path| (path, own)).collect(),
-            more: None,
+        let left = |path, why| log::LeftFile { path, why };
+        let no_file = |all_stay: Option<&str>, own| {
+            InTheWay::NoFile(Box::new(log::UndoneFiles {
+                all_stay: all_stay.map(str::to_owned),
+                left: files().into_iter().map(|path| left(path, own)).collect(),
+                ..log::UndoneFiles::default()
+            }))
         };
         assert_eq!(
             said(no_file(Some("It is late."), None)),
@@ -4209,7 +4213,7 @@ mod tests {
         );
         let ignored = |path| serde_json::json!({"path": path, "why": "ignored"});
         assert_eq!(
-            said(no_file(None, Some(crate::formats::log::FileStays::Ignored))),
+            said(no_file(None, Some(log::FileStays::Ignored))),
             serde_json::json!({"left": [ignored("a"), ignored("b")]})
         );
         assert_eq!(
