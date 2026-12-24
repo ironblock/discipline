@@ -25447,6 +25447,11 @@ pub(in crate::drive) mod tests {
         recording: Option<&Path>,
         replies: Vec<Vec<Step>>,
     ) -> Session<Canned> {
+        // Without a recording, the folder of the jobs' files is named after the
+        // process and the millisecond in which the session was opened. So no two
+        // of these are opened in the same one: the end of one would take the
+        // folder of the other away.
+        static APART: Mutex<()> = Mutex::new(());
         let mut tools = tools(
             Confinement::Unconfined,
             tree,
@@ -25459,6 +25464,8 @@ pub(in crate::drive) mod tests {
         tools.recording = recording.map(Path::to_path_buf);
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
+        let _apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::sleep(Duration::from_millis(2));
         Session::open_looping(Canned::new(replies), shape, None, tools)
     }
 
