@@ -4388,9 +4388,10 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
         lines.iter().any(|line| line["method"] == "the end")
     });
     // One that starts, and then one that does not, ignores the wish that it ends.
+    // Both write a file into the folder that they start in.
     let started = desk.kept.at("started");
     for arguments in [&[][..], &["old"]] {
-        let stays = mcp_stand_in(arguments, &json!({"CHILD": started}));
+        let stays = mcp_stand_in(arguments, &json!({"CHILD": started, "HEARD": "heard"}));
         let (_, line) = tried("/dev/stdin", &json!({"notes": stays}).to_string());
         assert_eq!(line["ok"], true, "{line}");
         gone(&pids(&started));

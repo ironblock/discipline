@@ -67,6 +67,10 @@ use super::mcp_link::{LONGEST, Link, Unanswered};
 /// answers with the one it takes.
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// How the name of the folder begins that servers start in, unless their blocks
+/// name another. It goes with the process ([`crate::isolation::remove_own`]).
+pub const DIR_NAMED: &str = "diet-servers-";
+
 /// How long a server has to start and to list its tools.
 const TO_START: Duration = Duration::from_secs(30);
 
@@ -779,8 +783,6 @@ pub struct Servers {
     all: Vec<Server>,
     /// How long a call may take.
     to_answer: Duration,
-    /// The empty folder that they start in.
-    empty: PathBuf,
 }
 
 /// A server that stopped while its session ran.
@@ -865,7 +867,6 @@ impl Servers {
         Self {
             all: servers,
             to_answer,
-            empty: folders.1.to_owned(),
         }
     }
 
@@ -1076,11 +1077,9 @@ impl Servers {
 
     /// Wait until the servers that were let go of have ended. A session or a
     /// try that starts the same ones next may need what they hold, such as a
-    /// port. The folder that they started in goes with them, unless one of them
-    /// has written into it.
+    /// port.
     pub fn until_ended(&self) {
         self.links().for_each(Link::until_ended);
-        let _ = std::fs::remove_dir(&self.empty);
     }
 
     /// How many of them have not ended.

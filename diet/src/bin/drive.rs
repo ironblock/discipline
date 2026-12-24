@@ -3381,7 +3381,7 @@ fn started_mcp_servers(
         guard.arg(MCP_GUARD);
         guard
     };
-    let empty = isolation::policy::own_tmpdir("diet-mcp-")
+    let empty = isolation::policy::own_tmpdir(diet::drive::mcp_servers::DIR_NAMED)
         .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
     let folders = (project.unwrap_or(&empty), empty.as_path());
     Ok(diet::drive::mcp_servers::Servers::start(
