@@ -4600,6 +4600,56 @@ fn a_drive_server_that_goes_on_says_when_the_tools_of_its_mcp_servers_have_chang
     }
 }
 
+/// The conversation that a session goes on with was measured beside the tools of
+/// the earlier one's MCP servers. This one makes room for its own in their place,
+/// also after a session between the two that was asked nothing. Here that is what
+/// its first request leaves for an answer.
+#[test]
+fn a_drive_server_that_goes_on_leaves_room_for_the_tools_that_it_has_itself() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let block = mcp_block(&desk, &json!({"notes": mcp_stand_in(&[], &json!({}))}));
+    let with = ["--mcp", block.as_str()];
+    let (first, _) = kept_in(&desk, "first");
+    let session = Served::start(&desk, &endpoint, &["--log", &first]);
+    session.ask("make the files", &first);
+    assert_eq!(session.end(), Some(0));
+
+    let goes_on = |name: &str, from: &str, more: &[&str]| {
+        let (log, _) = kept_in(&desk, name);
+        let flags = ["--resume", from, "--log", &log];
+        let session = Served::start(&desk, &endpoint, &[&flags, more].concat());
+        (log, session)
+    };
+    let answered = |(log, session): (String, Served)| {
+        let lines = session.ask("and then?", &log);
+        assert_eq!(session.end(), Some(0));
+        let request = lines.iter().find(|line| line["kind"] == "request");
+        let room = request.expect("a request")["max_tokens"].as_u64();
+        (log, room.expect("its cap"))
+    };
+    let (quiet, session) = goes_on("quiet", &first, &with);
+    let tools = logged(&quiet)[0]["mcp_servers"][0]["tools_tokens"].as_u64();
+    let tools = tools.expect("what they add");
+    assert_eq!(session.end(), Some(0));
+    let (_, without) = answered(goes_on("without", &first, &[]));
+    let (some, beside_them) = answered(goes_on("some", &quiet, &with));
+    assert_eq!(beside_them + tools, without);
+
+    let (_, the_same) = answered(goes_on("the-same", &some, &with));
+    let (_, gone) = answered(goes_on("gone", &some, &[]));
+    // Its first message says that the tools are others.
+    let note = (the_same + tools).abs_diff(gone);
+    assert!(
+        tools > 200 && note < 100,
+        "{the_same} + {tools}, and {gone}"
+    );
+}
+
 /// A call of a tool that is not there, under a name that a strict server
 /// refuses, or a longer one than it takes. The call stays in the conversation,
 /// and its name goes out as every server takes it, the same in each request.

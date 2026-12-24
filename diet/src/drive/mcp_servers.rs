@@ -712,6 +712,16 @@ struct Server {
     keys: Keys,
 }
 
+/// About how many tokens the tools of `servers`, those of a session whose log is
+/// read, added to each of its requests.
+#[must_use]
+pub fn tokens_of(servers: &[log::McpServer]) -> u64 {
+    let offered = servers
+        .iter()
+        .filter_map(|server| server.offers.as_ref().ok());
+    offered.map(|tools| tools.tokens).sum()
+}
+
 /// The servers of a session.
 #[derive(Debug, Default)]
 pub struct Servers {

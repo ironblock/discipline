@@ -119,6 +119,16 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         || (Vec::new(), Vec::new(), None, 0),
         |ride| (ride.messages, ride.files, ride.prompt, ride.steps),
     );
+    // The tools of the recording's own MCP servers were in it (#1184), and
+    // the session that resumes the turn has others, or none.
+    let their_tools = match lines.first().map(|line| &line.event) {
+        Some(Event::SessionStart {
+            mcp_servers: Some(servers),
+            ..
+        }) => super::mcp_servers::tokens_of(servers),
+        _ => 0,
+    };
+    let riding_prompt = riding_prompt.map(|prompt| prompt.saturating_sub(their_tools));
     // Where the carried log's commands ran (#1151's re-review): its last
     // `tool_call` up to the meditation, as that line names it.
     let recorded_cwd = lines

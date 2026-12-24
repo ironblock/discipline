@@ -4358,7 +4358,8 @@ pub struct Carry {
     /// bytes, read back from the first session's recording.
     pub riding_files: Vec<(log::RecordedFile, Vec<u8>)>,
     /// The measured prompt of the request the recording sent after the
-    /// refill (#1151's re-review), when it measured one.
+    /// refill (#1151's re-review), when it measured one, less what the tools
+    /// of its MCP servers were in it (#1184).
     pub riding_prompt: Option<u64>,
     /// The steps the recorded turn had taken at the refill, compacted and
     /// kept alike (#1151's re-review): what a resumed turn's budget counts.
@@ -5078,9 +5079,10 @@ impl<S: Streaming + 'static> Session<S> {
         shape.messages.extend(riding.iter().cloned());
         // The request the recording sent after the refill, sent as it was:
         // sized from what the recording measured of it, and with no second
-        // refill before it (#1151's re-review).
+        // refill before it (#1151's re-review). This session's MCP servers add
+        // their tools to that.
         if let Some(measured) = state.riding_prompt.take() {
-            state.measured_prompt = Some((measured, estimate_of(&shape)));
+            state.measured_prompt = Some((measured + state.mcp_tokens, estimate_of(&shape)));
         }
         state.resuming = Some(turn);
         let first = trunk_opening(&self.shared.template, &mut state, turn, &mut shape);
@@ -48099,6 +48101,23 @@ pub(in crate::drive) mod tests {
             .count()
     }
 
+    /// An MCP server with no tools, whose log says that they add `tokens` to each
+    /// request (#1184).
+    fn a_server_of(tokens: u64) -> log::McpServer {
+        log::McpServer {
+            name: "notes".to_owned(),
+            program: None,
+            program_version: None,
+            offers: Ok(log::McpTools {
+                names: Vec::new(),
+                titles: Vec::new(),
+                sha256: crate::digest::sha256_hex(b""),
+                tokens,
+            }),
+            said: None,
+        }
+    }
+
     /// #1151: a carry from a refill that cut a turn -- the long turn's first
     /// window refill, not its last -- read by its seq from the recorded log,
     /// resumes the turn it cut: the carried session's first request is the
@@ -48185,6 +48204,46 @@ pub(in crate::drive) mod tests {
         );
         reads_whole(&carried);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a recording measured of the request after its refill had the tools
+    /// of its own MCP servers in it (#1184). A carry leaves them out, since the
+    /// session that resumes the turn has others, or none.
+    #[test]
+    fn a_carrys_measured_prompt_has_no_tools_of_the_recordings_own_servers() {
+        let dir = scratch("carry-their-tools");
+        let original = windowed(
+            one_long_turn(24),
+            100_000,
+            crate::meditation::policy::Served::default(),
+        );
+        original.keep_recording_in(dir.clone());
+        original.ask("build it", None).expect("accepted");
+        let mut log = wait_until(&original, "the long turn", settled);
+        let seq = log[mid_turn_refills(&log)[0]].seq;
+        for logged in &mut log {
+            if let Event::Called { timings, .. } = &mut logged.event {
+                *timings = Some(Timings {
+                    prompt_n: Some(10_000),
+                    cache_n: Some(20_000),
+                    ..Timings::default()
+                });
+            }
+        }
+        let prompt = |log: &[Logged]| {
+            let text: String = log.iter().map(|logged| render(logged) + "\n").collect();
+            std::fs::write(dir.join("session.log"), text).expect("the log");
+            let carry = crate::drive::carry::read_at(&dir.join("session.log"), &[], Some(seq));
+            carry.expect("it carries").riding_prompt
+        };
+        assert_eq!(prompt(&log), Some(30_000));
+        let none = crate::digest::sha256_hex(b"");
+        std::fs::write(dir.join("files").join(none), "").expect("its definitions");
+        if let Event::Started { mcp_servers, .. } = &mut log[0].event {
+            mcp_servers.push(a_server_of(5_000));
+        }
+        assert_eq!(prompt(&log), Some(25_000));
+        tidy(&[&dir]);
     }
 
     /// A carry from a refill that kept steps collapsed sends the request the
@@ -49073,7 +49132,8 @@ pub(in crate::drive) mod tests {
 
     /// #1151's third review: the resumed request is sized from the prompt
     /// the recording measured of it: its output cap is clamped by that prompt
-    /// in the window, not by an estimate padded for what it misses.
+    /// in the window, not by an estimate padded for what it misses. The tools
+    /// of this session's MCP servers come on top (#1184).
     #[test]
     fn a_resumed_request_is_sized_from_the_prompt_the_recording_measured() {
         let mut shape = template();
@@ -49082,10 +49142,11 @@ pub(in crate::drive) mod tests {
         let mut riding = vec![Message::new(Role::User, "build it")];
         riding.extend(ridden_step("call-0"));
         let mut carry = carrying(vec![Message::new(Role::System, HEAD)], riding);
-        carry.riding_prompt = Some(90_000);
+        carry.riding_prompt = Some(80_000);
         let session = Session::open(Canned::new(vec![deltas(&["done"])]), shape)
             .with_carry(carry)
             .expect("it carries");
+        session.shared.lock().mcp_tokens = 10_000;
         session.resume().expect("the cut turn resumes");
         let log = wait_until(&session, "the resumed turn", settled);
         let sized = log

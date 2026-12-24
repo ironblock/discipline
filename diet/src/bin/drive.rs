@@ -1889,7 +1889,7 @@ fn served_session(
         run,
         rehearse_as,
         head_nonce,
-        begins,
+        mut begins,
         phase_tool_description,
         answer_tools,
         servers,
@@ -1971,10 +1971,10 @@ fn served_session(
         .fold(session, |session, (tool, sha256)| {
             session.with_answer_tool(tool, &sha256)
         });
-    let before = begins
-        .1
-        .as_ref()
-        .map(|(other, _)| other.mcp_servers.clone());
+    let before = begins.1.as_mut().map(|(other, _)| {
+        other.sized_beside(servers.tokens());
+        other.mcp_servers.clone()
+    });
     let session = match begins {
         (Some(carry), _) => session
             .with_carry(carry)
