@@ -19,14 +19,12 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 `hosted.jsonl` (#555) rehearses a hosted API on `canned-scenario-hosted`, the scenario substrate whose `server_kind` is `api`: its replies are served as Anthropic's Messages API streams them, at `/v1/messages`. Turn 1 thinks, signs the thinking, calls `bash` and writes the cache; its second request reads it. Turn 2 is answered `529` with a `retry-after` of 1 s: the session logs `request.retried`, waits, sends the retry and is answered. Turn 3 is answered `429` asking for 120 s, more than the regimen's `api_retry_after_max_seconds`, so it is not retried: `request.failed`, and the turn settles `failed`. A canned hosted run sends a rehearsal key, written beside the run's credential, and withholds `ANTHROPIC_API_KEY` from serve, so no rehearsal can carry an operator's key.
 
 `kitchen-sink.jsonl` (#798) is one of everything: one session in which each thing that the harness does today happens, most of them once. A person has the model write `hours.py`, a small script that adds up the hours in `hours.csv` for each person. Each thing has an `expect`, and the log is the page's `kitchen-sink` example. The regimen begins with what the desktop app runs with ([`own-server.toml`](../drive/own-server.toml)), and adds what that regimen leaves off.
-- **The log's format has 61 kinds of line, and 52 of them are in it.** These nine are not:
+- **The log's format has 61 kinds of line, and 54 of them are in it.** These seven are not:
   - `model.changed` and `effort.changed`: a session changes its model, or how much the model thinks, only on a server that nobody registered, and every canned substrate is registered.
   - `ask.returned` and `earlier.left_out`: only a session that goes on from an earlier one writes them.
-  - `mcp.ended`: only a session that was started with MCP servers writes it, and a scenario starts none.
   - `meditation.skipped`: only a session that never rebuilds its context writes it.
   - `fork.skipped`: it needs more than three questions that wait while the model works, or the older record tools, which name a field.
   - `files.awaited`: it takes a project whose first copy takes over a second.
-  - `turn.undone`: a scenario has no step that takes a turn back.
 - **These are not in it either:**
   - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.
   - A question before a command, and a limit on the steps of a turn. The app has neither.
@@ -40,6 +38,8 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 - **A few replies are held back** (`delay_ms`), so that something else happens before they come. The question beside the model in turn 10 takes 6 s, so that the model has to wait for it. The model's first reply takes 5 s in turn 21, in which the person speaks and asks, and up to 20 s in turn 23, which the person stops.
 - **Turn 7's message is asked about as it arrives** (`refutation_operator_cooldown_steps = 117`). The count begins at 99, so no other message is.
 - **The report in the background takes 4 s,** longer than its turn, and the step after it waits for its end. So the next message always brings the same notice. Where the line of the stopped job's end stands can move, because it comes from another thread (#896).
+- **Turn 10 is asked twice.** The model first writes three thousand rows into the person's own `hours.csv`, with a command. The person takes the turn back. The drive asks first, because a file changed while a command ran, and the person says that the files go back too. Then they ask again in other words. The next turn has the number of the one that was taken back.
+- **The last turn calls a tool of an MCP server,** which is the scenario's own (`kitchen-sink.rates.py`). The first call reports an error, and the second one works. The server ends during the third, and the session goes on without it.
 - **`sketch.png` is no picture.** It is twelve bytes that begin like one. The model says that it does not open, and so does the page.
 
 A run on the canned substrate shows its model the same bytes on any machine. Its recording and worktree are shown as `/scenario/recording` and `/scenario/worktree` wherever their paths would appear: in tool results, background notices, a capped output's "saved to" and the meditation's "saved at". The whole of a capped output is rewritten before it is kept, so the copies under `files/` and their digests are path-free too. Background job ids are taken from their count, and the model is shown pid 0. Commands still run in the real directories, and a job is stopped by its real pid. The log's metadata (`tool_call.cwd`) stays real, and `session.start` declares `shown_roots` and `scenario_fixed`. Only a canned substrate takes `--shown-root`, so a re-fire on an endpoint is shown where it really ran. One limit: a spilled output, one too large to hold, is copied as it streams, so its kept whole keeps real paths.
@@ -66,6 +66,7 @@ The format has no grammar of its own, so it has no directory under `diet/formats
 | `fixed_asks` | optional | the asks, by their place among the asks from 0, that are fixed: an operator script (below) lists `[0]`. Every later ask was typed in answer to what the model did, so a scripted run of it is not that answer. A person who knows a later ask was written in advance adds its index. |
 | `ports` | optional | names of loopback ports reserved for each run (below) |
 | `services` | optional | what each run starts beside serve, outside the sandbox (below) |
+| `mcp_servers` | optional | `{NAME: {"command": …, "args": […], "env": {…}}}`: the MCP servers that the session starts, whose tools the model can call (#1184). Each is written as the page of a server gives it. It starts in the scenario's directory, so that its program can be a file there, unless its `cwd` names another. |
 | `sandbox_unix_sockets` | optional | services' values, each `service.NAME.KEY`, passed to serve as `--sandbox-unix-socket`: sockets the model's commands may connect to |
 | `sandbox_secrets` | optional | services' values, each `service.NAME.KEY` of one path or several, colon-separated: paths the model's commands may not read or execute (secrets v2, #971), passed to serve as `--sandbox-secret` once the services gave them (#971), such as a task's answer key. The run's line counts them, `sandbox_secrets_from_services`, and never names one. The sandbox probe runs before the services start, so it can't prove them: a scenario proves its own (`ast-grep/probe_key.py`). |
 | `sandbox_tools` | optional | the commands the model's sandbox must run (#976), each a command's name. The sandbox probe runs each inside the sandbox: its path found, readable and executable, and its `--version` answering. A tool that doesn't run voids the run `sandbox`, and the probe's line names each tool's version. |
@@ -164,6 +165,7 @@ What the deny list does:
 | `ask` | `text`, `scoping`?, `refused`?, `attach`?, `task`?, `wait`?, `idle`? | posted; with `refused`, it must be refused with that tag; each `attach` path, a PNG in the worktree, is uploaded through `POST /files` and attached by its digest; `task` names the task it asks on its `ask` line; `wait` and `idle` are below |
 | `steer` | `text` | says it while a turn runs |
 | `stop` | | stops the running turn |
+| `undo` | `files`? | takes the last turn back, and the files that it changed (#1180); where the drive asks first, `files` is the answer: `back`, or `leave` for the files to stay as they are |
 | `shell` | `command` | runs a command of the operator's own in the project folder, as `!` does in the ask box (#1197), and goes on at once; a `wait` until `shell.ended` waits for its end |
 | `pin` | `text`, `as`? | pins the text as a fact of the operator's; the entry is bound to `as` |
 | `grade` | `task`, `check`, `wrong`, `attempts`?, `last`?, `right`?, `before`?, `timeout_s`? | grades the turn the `ask` right before it settled; see "Grading a task" below |
@@ -195,6 +197,7 @@ What the deny list does:
 - `at` and `from` name a logged line by what it is, read back from `GET /line/<seq>`, never by its seq: `{"call": <id>}` is the last result of the call with that id, and `{"answer": <text>}` the last answer, the trunk's or a fork's, whose text holds it.
 - `after_requests` (optional) on a wrap is how many requests the running turn has sent when the wrap is made. The runner waits until the turn has sent that many, or is over.
 - `prefix` (optional) on a wrap is the digest of the next request's head in the log that the step comes from (below).
+- An `undo` with no `files` fails its step when the drive asks first. With `files` it goes through whether the drive asks or not, and an `expect` on the `refused` line shows that it asked.
 - A gesture serve refuses fails its step, naming serve's refusal. So does a question that serve takes while a turn runs and refuses when its turn comes.
 - `place` (optional, an object) on any step is for a reader. The runner never reads it. An operator script writes it (below).
 
@@ -273,7 +276,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
 diet-drive script --log RUN/session.log --regimen R.toml --out DIR [--name NAME] [--canned SCENARIO] [--recording DIR]
 ```
 
-This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), the commands of their own, and the end.
+This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), the commands of their own, the turns that they took back, and the end.
 
 Beside it the command writes:
 - the head, `head.md`;
@@ -290,6 +293,7 @@ Beside it the command writes:
   The header's `fixed_asks` is `[0]`.
 - **Background jobs are waited for.** A job that ended between turns, before the next move, becomes a `wait` for its `background.ended`. So does the end of a command of the operator's own, for its `shell.ended`.
 - **A wrap keeps its place** (#1035). One that was made while a turn ran names how many requests the turn had sent (`after_requests`). Its turn's ask is not waited for, and a `wait` for idle follows. A wrap that was applied names the head digest of the request that first carried it (`prefix`), from its `wrapped` line.
+- **A turn that was taken back is asked again, and taken back again** (#1180). The `undo` has `files` where the drive had asked first. Every later move is read by the lines that hold.
 - **The run's line says what became of each wrap** (`wraps`) when a script is played: its `step`, its `call`, and whether it was `applied`. `same_prefix` says whether the request that first carried it has the head that `prefix` names.
   - A model that goes another way may never make the call. Or its result may have left the conversation, or may not hold the span. The drive refuses such a wrap and logs that. The run's line says `"applied": false` with the reason (`because`), and the run goes on: the wrap answered what a model did, as every ask but the `fixed_asks` does.
   - In a scenario that names no `fixed_asks`, such a wrap fails its step.
@@ -303,9 +307,9 @@ Beside it the command writes:
   - A lapsed chip has no step.
 - **A ruling names no call.** A ruling on the model's proposal derives as `rule-phase` with no `call`: the replay rules its own pending proposal, since a served model never reproduces the run's call ids, and the operator lines compare the ruling without the id. A keep, fork or wrap at a call still finds its line by the call's id, which only a substrate that reproduces the run (the canned one) gives back.
 - **A refused ask is written with no text.** Its log line keeps none, and its refusal turns on the session's state.
-- **For a replay on the canned substrate**, `--canned SCENARIO` copies that scenario's `reply` lines and its `seed` (under `seed/`).
+- **For a replay on the canned substrate**, `--canned SCENARIO` copies that scenario's `reply` lines, its `seed` (under `seed/`) and its `mcp_servers`, each with the directory that it started in.
   - The round trip is tested this way, on the gestures scenario and on what the kitchen sink's operator does between turns. Each log becomes a script, which replays with that scenario's replies, and its operator lines are the original's apart from `seq` and `t` (`diet/tests/drive_scenario_cli.rs`).
-  - A live re-fire takes no replies.
+  - A live re-fire takes no replies. It has no MCP servers either, since the log does not say how they were started. A person adds them to the header.
 - **A move with no step here is refused, naming its line, and never dropped:**
   - a stop, and a message sent while a turn ran (`steer`): a scenario has both, but each step written here runs between turns;
   - a call the operator moved to the background;
@@ -318,6 +322,7 @@ Beside it the command writes:
   - a change of model (`model.changed`);
   - a change of effort (`effort.changed`), when the operator made it;
   - a command of the operator's own that they stopped;
+  - an undo that the drive asked about, and that the operator did not go through with;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;
   - a fork queued mid-turn that fired at the turn's next request (N4);

@@ -86,6 +86,14 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95, 94)).join('\n')).toMatch(/shell/);
   });
 
+  it('reads the line that a turn which was taken back began on as that line’s place', () => {
+    const undone = (from: number) => [{ seq: 90, t: 90, kind: 'turn.undone', turn: 1, from }] as unknown as LogLine[];
+    const asked = (log: readonly LogLine[]) => log.find((line) => line.kind === 'ask')!.seq;
+    expect(asked(TRUNK_ASK)).not.toBe(asked(INTERLEAVED));
+    expect(laneDiff([...TRUNK_ASK, ...undone(asked(TRUNK_ASK))], [...INTERLEAVED, ...undone(asked(INTERLEAVED))])).toEqual([]);
+    expect(laneDiff([...TRUNK_ASK, ...undone(asked(TRUNK_ASK))], [...INTERLEAVED, ...undone(asked(INTERLEAVED) + 1)]).join('\n')).toMatch(/session.*turn\.undone/);
+  });
+
   it('gives a background job its own lane: when it ends against the session is a race, not a lever', () => {
     const ended = { kind: 'background.ended', job: 'bg_1', status: 'exited' };
     const settled = { kind: 'turn.settled', turn: 1, reason: 'final' };
@@ -93,6 +101,15 @@ describe('the kitchen sink, compared lane by lane', () => {
     const after = [...TRUNK_ASK, { seq: 8, t: 8, ...settled }, { seq: 9, t: 9, ...ended }] as LogLine[];
     expect(laneDiff(before, after)).toEqual([]);
     expect(Object.keys(byLane(before))).toContain('background:bg_1');
+  });
+
+  it('gives the files that a turn changed a lane of their own: they are compared beside the questions after it', () => {
+    const changed = { kind: 'files.changed', turn: 1, changes: [{ path: 'a.md', added: 1 }] };
+    const settled = { kind: 'settlement', from: 'turn', to: 'capture' };
+    const before = [...TRUNK_ASK, { seq: 8, t: 8, ...changed }, { seq: 9, t: 9, ...settled }] as unknown as LogLine[];
+    const after = [...TRUNK_ASK, { seq: 8, t: 8, ...settled }, { seq: 9, t: 9, ...changed }] as unknown as LogLine[];
+    expect(laneDiff(before, after)).toEqual([]);
+    expect(Object.keys(byLane(before))).toContain('files');
   });
 
   it('fails on a reference to the wrong line, naming the lane', () => {
@@ -171,6 +188,14 @@ describe('the scrub', () => {
     const [after] = scrub([line] as unknown as LogLine[], {}, [[/at (noon)/g, (match) => `past ${match[1]!}`]]) as unknown as (typeof line)[];
     expect(after!.stdout).toBe('pid=1 socket=browser-id_1.sock\npast noon\n');
     expect(after!.stderr).toBe('(node:2) pid: 1 id_1');
+  });
+
+  it('writes the folder that an undo keeps files in without when its session opened', () => {
+    // On a Mac `/tmp` is really `/private/tmp`, and the drive names the real one.
+    const folder = ['tmp', 'diet-scenario-work-4242-1798000000000', 'undone-1798000000001-679'];
+    const undone = [[''], ['', 'private']].map((at) => ({ seq: 1, t: 1, kind: 'turn.undone', kept_in: [...at, ...folder].join('/') }));
+    const after = scrub(undone as unknown as LogLine[]) as unknown as typeof undone;
+    expect(after.map((line) => line.kept_in)).toEqual(['/work/scenario-work/undone-0-679', '/work/scenario-work/undone-0-679']);
   });
 
   it('finds what the caller names, such as this machine’s user and host', () => {

@@ -543,14 +543,15 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
-/// (`cwd`), and the real roots `shown_roots` declares -- as a sorted list of
-/// lines, and its kept outputs by name and bytes.
+/// (`cwd`), where an undo really kept what the turn had written (`kept_in`),
+/// and the real roots `shown_roots` declares -- as a sorted list of lines, and
+/// its kept outputs by name and bytes.
 /// Everything else -- every message, result, notice, size and digest the
 /// model's requests were made of -- stays.
 fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8>>) {
     // The fields that name another line by its `seq`, as the exercise's
     // lane check reads them (`exercise/src/drive/scenario-log.ts`).
-    const REFERENCES: [&str; 8] = [
+    const REFERENCES: [&str; 9] = [
         "request",
         "to_request",
         "fork",
@@ -559,6 +560,7 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         "after",
         "last_seq",
         "opened_by",
+        "from",
     ];
     let log = std::fs::read_to_string(out.join("session.log")).expect("the log");
     let events: Vec<serde_json::Value> = log
@@ -580,6 +582,7 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
                 "opened",
                 "queued_at",
                 "cwd",
+                "kept_in",
                 "latency_ms",
                 "wait_ms",
             ] {
@@ -1405,6 +1408,10 @@ fn between_turns(dir: &Path, name: &str) -> PathBuf {
         let file = from.join(header[key].as_str().expect("a file"));
         header[key] = serde_json::json!(file);
     }
+    // A server starts beside its scenario, where its program is.
+    for server in header["mcp_servers"].as_object_mut().into_iter().flatten() {
+        server.1["cwd"] = serde_json::json!(from);
+    }
     for source in header["seed"].as_object().into_iter().flatten() {
         let source = source.1.as_str().expect("a file");
         std::fs::copy(from.join(source), dir.join(source)).expect("a seeded file");
@@ -1634,6 +1641,96 @@ fn a_wrap_with_nothing_to_wrap_does_not_apply_and_the_script_goes_on() {
         "{said}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1180: `undo` takes the last turn back. Where a command changed a file the
+/// drive asks first, and the step's `files` are the operator's answer: the file
+/// is as it was, or it stays. With no `files`, that question fails the step. A
+/// turn that changed nothing goes back with no question. A script read from
+/// the log asks each turn again, and takes it back again.
+#[test]
+fn an_undo_takes_a_turn_back_and_answers_what_the_drive_asks_first() {
+    let dir = scratch("undo-step");
+    let scenario = |name: &str, files: &str, becomes: &str, holds: &str| {
+        let undo = format!(r#"{{"step":"undo"{files}}}"#);
+        let undone = format!(
+            r#"{{"expect":"turn.undone","where":{{"turn":"1",{becomes}}},"after":"asked"}}"#
+        );
+        let shown =
+            serde_json::json!({"expect": "shell.ended", "where": {"shown": holds}}).to_string();
+        let lines = [
+            r#"{"reply":{"when":"Add a line","text":"I add it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo more >> notes.md; cat notes.md\"}"}]}}"#,
+            r#"{"reply":{"when":"more","text":"It has two lines."}}"#,
+            r#"{"reply":{"when":"What does it hold?","text":"A note."}}"#,
+            r#"{"step":"ask","text":"Add a line."}"#,
+            &undo,
+            r#"{"step":"shell","command":"cat notes.md"}"#,
+            r#"{"step":"wait","until":"shell.ended"}"#,
+            r#"{"step":"ask","text":"What does it hold?"}"#,
+            r#"{"step":"undo"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"files.changed","where":{"turn":"1","changes~":"by_command"}}"#,
+            r#"{"expect":"refused","name":"asked","where":{"command":"undo","because":"asks-first"}}"#,
+            &undone,
+            &shown,
+            r#"{"expect":"turn.undone","at_least":2}"#,
+        ];
+        beside_a_note(&dir, name, &lines)
+    };
+    let left = scenario(
+        "left",
+        r#","files":"leave""#,
+        r#""left~":"as-asked""#,
+        "a note\nmore\n",
+    );
+    let (code, said) = run(&left, &dir.join("left"));
+    assert_eq!(code, Some(0), "{said}");
+    let unanswered = scenario("unanswered", "", r#""back~":"notes.md""#, "a note\n");
+    let (code, said) = run(&unanswered, &dir.join("unanswered"));
+    assert_eq!(code, Some(1), "{said}");
+    let failure = said["failure"].to_string();
+    assert!(
+        failure.contains("step 2") && failure.contains("asks-first"),
+        "{said}"
+    );
+    let back = scenario(
+        "back",
+        r#","files":"back""#,
+        r#""back~":"notes.md""#,
+        "a note\n",
+    );
+    let (lines, _) = round_trip(&dir, &back, "gestures");
+    let undone = lines.iter().filter(|line| line["kind"] == "turn.undone");
+    assert_eq!(undone.count(), 2, "{lines:?}");
+}
+
+/// #1184: a scenario names the MCP servers that its session starts, each of
+/// them a program beside it. The model calls their tools. A script read from
+/// the log takes the same servers with the replies that call them, wherever it
+/// is written.
+#[test]
+fn a_scenarios_own_mcp_server_starts_beside_it_and_a_script_takes_it_along() {
+    let dir = scratch("mcp-servers");
+    let program = root().join("diet/tests/fixtures/mcp-server.py");
+    std::fs::copy(program, dir.join("notes.py")).expect("the server");
+    let named = beside_a_note(
+        &dir,
+        "servers",
+        &[
+            r#"{"reply":{"when":"Which notes are there?","text":"I ask.","calls":[{"id":"call-1","name":"mcp__notes__fail","arguments":"{}"}]}}"#,
+            r#"{"reply":{"when":"There is no such note.","text":"I try another.","calls":[{"id":"call-2","name":"mcp__notes__echo","arguments":"{\"text\": \"two eggs\"}"}]}}"#,
+            r#"{"reply":{"when":"two eggs","text":"Two eggs."}}"#,
+            r#"{"step":"ask","text":"Which notes are there?"}"#,
+            r#"{"step":"end"}"#,
+            r#"{"expect":"session.start","where":{"mcp_servers~":"mcp__notes__echo"}}"#,
+            r#"{"expect":"tool_call","name":"failed","where":{"name":"mcp__notes__fail","shown~":"reported an error: There is no such note."}}"#,
+            r#"{"expect":"tool_call","where":{"name":"mcp__notes__echo","shown":"two eggs"},"after":"failed"}"#,
+        ],
+    );
+    let written = std::fs::read_to_string(&named).expect("the scenario");
+    let servers = r#"{"mcp_servers":{"notes":{"command":"python3","args":["-I","notes.py"]}},"#;
+    std::fs::write(&named, written.replacen('{', servers, 1)).expect("the scenario");
+    round_trip(&dir, &named, "gestures");
 }
 
 /// #908: a log holding a move the format cannot express -- here a stop --

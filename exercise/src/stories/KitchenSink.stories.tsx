@@ -3,7 +3,7 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 
 import { PHASES } from '../App.tsx';
 import { AUTHORED } from '../drive/examples.ts';
-import { CHUNKED_AUDITS, WHOLE_AUDITS } from '../drive/moments.ts';
+import { all, CHUNKED_AUDITS, the, WHOLE_AUDITS } from '../drive/moments.ts';
 import { placed, recordedAt } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
@@ -22,6 +22,9 @@ const forks = log.filter((line) => line.kind === 'fork');
 /** The fork cut at a long tool output (#782), the moment its request is sent: it runs in the spare slot. */
 const cut = forks.find((line) => (line as { why?: string }).why === 'evidence');
 const cutSent = log.find((line) => line.kind === 'request' && (line as { fork?: number }).fork === cut?.seq);
+/** The turn that the person took back (#1180), and what they asked in its place, which has the same number. */
+const undone = the('turn.undone');
+const [askedFirst, askedInstead] = all('ask', { turn: undone.turn });
 
 /**
  * The kitchen sink: one of everything in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned
@@ -94,6 +97,20 @@ export const Condensed: Story = {
   },
 };
 
+/** The person took a turn back (#1180): one line says so, and the model's step is gone from the page with its command. */
+export const TakenBack: Story = {
+  name: '4 · a turn that the person took back, and asked in other words',
+  args: { t: (askedInstead?.t ?? 0) + 1 },
+  play: async ({ canvasElement }) => {
+    const back = canvasElement.querySelector('.ex-undone');
+    await expect(back?.querySelector('.ex-line')?.textContent).toBe(`You took back${askedFirst!.text}1 file is as before`);
+    await expect(canvasElement.textContent).not.toContain('I add them to hours.csv.');
+    const said = [...canvasElement.querySelectorAll('.ex-trunk [data-tone="user"]')].map((message) => message.textContent ?? '');
+    await expect(said.at(-1)).toContain(askedInstead!.text);
+    await expect(said.filter((text) => text.includes(askedFirst!.text))).toEqual([]);
+  },
+};
+
 /** A meditation's audit in chunks (#854, #862): each numbered, two at once where they overlap, every answer reconciled. */
 export const AuditChunks: Story = {
   name: '5 · an audit in concurrent chunks',
@@ -107,6 +124,17 @@ export const AuditChunks: Story = {
     await expect(WHOLE_AUDITS.map(chunk)).toEqual([undefined]);
     const answers = [...canvasElement.querySelectorAll('.ex-meditation__reconcile [data-part="answer"] pre')].map((pre) => pre.textContent ?? '');
     await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(1);
+  },
+};
+
+/** The tool of an MCP server (#1184): one call reports an error, one works, and the server stops in the third. */
+export const ServersTool: Story = {
+  name: '6 · a tool of an MCP server: an error, an answer, and the end of the server',
+  play: async ({ canvasElement }) => {
+    const calls = [...canvasElement.querySelectorAll('[data-kind="tool"]')].map((call) => call.textContent ?? '').filter((text) => text.includes('mcp__rates__rate('));
+    await expect(calls.map((text) => /reported an error$|gave no result$/.exec(text)?.[0])).toEqual(['reported an error', undefined, 'gave no result']);
+    await expect(calls[1]).toContain('An hour of Ada costs 40 euros.');
+    await expect(canvasElement.querySelector('[role="note"][data-server="rates"]')?.textContent).toContain('The MCP server rates has stopped');
   },
 };
 

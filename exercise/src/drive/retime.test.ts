@@ -108,6 +108,9 @@ const DONE = [
   { seq: 7, t: 7, kind: 'phase.ruled', by: 'model', choice: 'keep', from: 'plan', to: 'build' },
   { seq: 8, t: 8, kind: 'patch', lane: 'self-capture', op: 'add', entry: { id: 'r1/c1/note', text: 'noted' } },
   { seq: 9, t: 9, kind: 'settlement', from: 'awaiting', to: 'capture' },
+  { seq: 10, t: 10, kind: 'refused', command: 'undo', because: 'asks-first', during: 'awaiting' },
+  { seq: 11, t: 11, kind: 'turn.undone', turn: 1, from: 1 },
+  { seq: 12, t: 12, kind: 'files.changed', turn: 1, changes: [] },
 ] as unknown as LogLine[];
 
 describe('what a person does without a word', () => {
@@ -115,12 +118,12 @@ describe('what a person does without a word', () => {
   const after = (seq: number) => placed[seq]!.t - placed[seq - 1]!.t;
 
   it('has a moment for each act, once where the act leaves two lines', () => {
-    for (const seq of [2, 3, 5, 9]) expect(after(seq), DONE[seq]!.kind).toBeGreaterThanOrEqual(400);
+    for (const seq of [2, 3, 5, 9, 10, 11]) expect(after(seq), DONE[seq]!.kind).toBeGreaterThanOrEqual(400);
     for (const seq of [4, 6]) expect(after(seq), DONE[seq]!.kind).toBeLessThan(50);
   });
 
   it('has none for what the model or the session does', () => {
-    for (const seq of [1, 7, 8]) expect(after(seq), DONE[seq]!.kind).toBeLessThan(50);
+    for (const seq of [1, 7, 8, 12]) expect(after(seq), DONE[seq]!.kind).toBeLessThan(50);
   });
 });
 

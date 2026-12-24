@@ -54,6 +54,9 @@ pub struct Scenario {
     pub ports: Vec<String>,
     /// What each run starts beside serve, outside the sandbox (#942).
     pub services: Vec<crate::drive::services::Service>,
+    /// The MCP servers that the session starts (#1184), each by its name, as
+    /// the page of a server gives it ([`servers_in`]).
+    pub mcp_servers: BTreeMap<String, Value>,
     /// The Unix sockets the model's commands may connect to, each a
     /// service's value, `service.NAME.KEY` (#942): serve's
     /// `--sandbox-unix-socket`.
@@ -222,6 +225,13 @@ pub enum Step {
     },
     /// The operator stops the running turn.
     Stop,
+    /// The operator takes the last turn back, and the files that it changed
+    /// (#1180).
+    Undo {
+        /// What they say of the files when the drive asks first: `back`, or
+        /// `leave`. With none, its question fails the step.
+        files: Option<String>,
+    },
     /// The operator runs a command of their own in the project folder, as `!`
     /// does in the ask box (#1197). The runner goes on while it runs.
     Shell {
@@ -506,6 +516,7 @@ impl Step {
             | Self::ProposePhase { .. }
             | Self::MovePhase { .. } => true,
             Self::Steer { .. }
+            | Self::Undo { .. }
             | Self::Shell { .. }
             | Self::Pin { .. }
             | Self::OpenTangent { .. }
@@ -1187,6 +1198,15 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
             .map_err(|why| fields.wrong(&format!("`services` as declared: {why}")))?,
         Some(_) => return Err(fields.wrong("`services` a list")),
     };
+    let mcp_servers = match fields.take("mcp_servers") {
+        None => BTreeMap::new(),
+        Some(Value::Object(servers))
+            if (servers.values()).all(|server| matches!(server, Value::Object(_))) =>
+        {
+            servers
+        }
+        Some(_) => return Err(fields.wrong("`mcp_servers` an object, each server in it one too")),
+    };
     let sandbox_unix_sockets = match fields.take("sandbox_unix_sockets") {
         None => Vec::new(),
         Some(Value::Array(named)) => named
@@ -1343,6 +1363,7 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
         expects: Vec::new(),
         ports,
         services,
+        mcp_servers,
         sandbox_unix_sockets,
         sandbox_secrets,
         sandbox_tools,
@@ -1484,6 +1505,13 @@ fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>, Option<String>), Sc
             text: fields.text("text")?,
         },
         "stop" => Step::Stop,
+        "undo" => Step::Undo {
+            files: match fields.maybe_text("files")?.as_deref() {
+                None => None,
+                Some(word @ ("back" | "leave")) => Some(word.to_owned()),
+                Some(_) => return Err(fields.wrong("`files` back or leave")),
+            },
+        },
         "shell" => Step::Shell {
             command: fields.text("command")?,
         },
@@ -2569,6 +2597,24 @@ impl Driver {
         self.command(&serde_json::json!({"kind": "cancel", "turn": turn["number"]}))
     }
 
+    /// Take the last turn back (#1180). The drive may ask first what is to
+    /// become of its files, and `files` is the operator's answer.
+    fn undone(&self, files: Option<&str>) -> Result<(), Failure> {
+        let turn = self.get("/state")?["turn"]["number"].clone();
+        let undo = serde_json::json!({"kind": "undo", "turn": turn});
+        let (status, reply) = self.post("/commands", &undo)?;
+        let refused = serde_json::from_str::<serde_json::Value>(&reply).unwrap_or_default();
+        match files {
+            _ if status == 200 => Ok(()),
+            Some(files) if refused["refused"] == "asks-first" => {
+                let mut answer = undo;
+                answer["files"] = serde_json::json!(files);
+                self.command(&answer)
+            }
+            _ => Err(Failure(format!("{undo} was answered {status} {reply}"))),
+        }
+    }
+
     /// The seq of the first `kind` line no `answered` line names by `key`:
     /// the first shadow offered and unanswered, or refused change.
     fn unanswered(&self, kind: &str, (answered, key): (&str, &str)) -> Result<u64, Failure> {
@@ -2707,6 +2753,10 @@ pub fn drive_from(
                 driver
                     .settle(approvals, scenario.patience(at))
                     .map_err(failed)?;
+            }
+            Step::Undo { files } => {
+                mark = driver.last_seq().map_err(failed)?;
+                driver.undone(files.as_deref()).map_err(failed)?;
             }
             Step::Shell { command } => {
                 mark = driver.last_seq().map_err(failed)?;
@@ -2974,11 +3024,13 @@ pub fn with_names(text: &str, names: &[(&str, &str)]) -> String {
 
 /// Each of `scenario`'s expectations `log` -- the session's log -- does not
 /// meet, with `bound`'s names in place of each `$name`; empty when it meets
-/// every one. Matched by [`crate::formats::log_query::find_terms`], the one
-/// matcher `diet log find` calls too: `kind=<kind>`, then each field as
-/// `key=value` or `key~text`.
+/// every one. Matched by [`crate::formats::log_query::find_among`], by the
+/// filters that `diet log find` takes too: `kind=<kind>`, then each field as
+/// `key=value` or `key~text`. The log is read once for all of them.
 #[must_use]
 pub fn unmet(scenario: &Scenario, log: &str, bound: &Bindings) -> Vec<String> {
+    use crate::formats::log_query;
+    let lines = log_query::lines(log);
     let names: Vec<(&str, &str)> = bound
         .iter()
         .map(|(name, id)| (name.as_str(), id.as_str()))
@@ -3003,7 +3055,8 @@ pub fn unmet(scenario: &Scenario, log: &str, bound: &Bindings) -> Vec<String> {
             Match::Equals(text) => format!("{key}={}", bind(text)),
             Match::Contains(text) => format!("{key}~{}", bind(text)),
         }));
-        let found = match crate::formats::log_query::find_terms(log, &terms) {
+        let lines = lines.as_ref().map_err(Clone::clone);
+        let found = match lines.and_then(|lines| log_query::find_among(lines, &terms)) {
             Ok(found) => found,
             Err(why) => {
                 missed.push(format!("{terms:?}: {why}"));
@@ -3623,6 +3676,23 @@ fn seeded(
     Ok(())
 }
 
+/// A scenario's MCP servers, as the JSON object that `serve --mcp` takes
+/// (#1184). Each starts in `folder`, the scenario's own, unless it names
+/// another one (`cwd`), so its program can be a file beside the scenario.
+#[must_use]
+pub fn servers_in(servers: &BTreeMap<String, Value>, folder: &std::path::Path) -> String {
+    let mut servers = servers.clone();
+    for server in servers.values_mut() {
+        if let Value::Object(server) = server {
+            let folder = || Value::String(folder.display().to_string());
+            server.entry("cwd".to_owned()).or_insert_with(folder);
+        }
+    }
+    let mut out = String::new();
+    json::render(&Value::Object(servers), &mut out);
+    out
+}
+
 /// What a canned scenario's model is shown for its recording's directory,
 /// wherever that really is.
 pub const SHOWN_RECORDING: &str = "/scenario/recording";
@@ -4120,6 +4190,17 @@ fn running(
         .ok()
         .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Its MCP servers (#1184), in a file that goes when the run ends: what a
+    // server is given may hold a key.
+    if !scenario.mcp_servers.is_empty() {
+        let servers = servers_in(&scenario.mcp_servers, &scenario_dir);
+        let file = secrets.join("mcp.json");
+        std::fs::write(&file, format!("{{\"mcpServers\":{servers}}}")).map_err(|why| {
+            let why = format!("the MCP servers' file cannot be written: {why}");
+            voided(said, "setup", Failure(why))
+        })?;
+        serve.arg("--mcp").arg(&file);
+    }
     let mut services = None;
     let scenario = if scenario.services.is_empty()
         && scenario.ports.is_empty()
@@ -5255,6 +5336,28 @@ mod tests {
         assert_ne!(other.replies_digest(), read.replies_digest());
     }
 
+    /// #1184: the header's `mcp_servers` are servers as their pages give them.
+    /// Each starts in the scenario's folder, unless it names another one.
+    #[test]
+    fn the_header_names_mcp_servers_that_start_beside_the_scenario() {
+        let header = |servers: &str| {
+            format!(
+                r#"{{"scenario":"s","regimen":"r.toml","head":"h.md","mcp_servers":{servers}}}"#
+            )
+        };
+        let read = parse(&header(
+            r#"{"notes":{"command":"python3","args":["notes.py"]},"rates":{"command":"rates","cwd":"/srv"}}"#,
+        ))
+        .expect("it reads");
+        assert_eq!(
+            servers_in(&read.mcp_servers, std::path::Path::new("/scenarios")),
+            r#"{"notes":{"args":["notes.py"],"command":"python3","cwd":"/scenarios"},"rates":{"command":"rates","cwd":"/srv"}}"#
+        );
+        for refused in [r#""notes""#, r#"["notes"]"#, r#"{"notes":"notes.py"}"#] {
+            assert!(parse(&header(refused)).is_err(), "{refused}");
+        }
+    }
+
     /// #971: the header's `answer_tool` names a file relative to the
     /// scenario, as `head` does, or a list of them, each its own tool in
     /// order; absent, there is none; not text, an empty list or a list
@@ -5323,6 +5426,7 @@ mod tests {
             (r#"{"step":"wrap","call":"c","span":"s"}"#, 2),
             (r#"{"step":"wrap","call":"c","from":{"call":"c"}}"#, 2),
             (r#"{"step":"shell"}"#, 2),
+            (r#"{"step":"undo","files":"some"}"#, 2),
             (r#"{"step":"suggestion","answer":"maybe"}"#, 2),
             (r#"{"step":"correction"}"#, 2),
             (r#"{"step":"retire"}"#, 2),
@@ -5463,6 +5567,8 @@ mod tests {
             r#"{"step":"wrap","call":"call-1","from":{"answer":"It holds a note."},"span":"It holds a note."}"#,
             r#"{"step":"wrap","call":"call-2","after_requests":2,"prefix":"d1"}"#,
             r#"{"step":"shell","command":"npm test"}"#,
+            r#"{"step":"undo"}"#,
+            r#"{"step":"undo","files":"leave"}"#,
             r#"{"step":"suggestion","answer":"accept"}"#,
             r#"{"step":"correction","answer":"reject"}"#,
             r#"{"step":"retire","pick":"a note"}"#,
@@ -5504,6 +5610,10 @@ mod tests {
                 Step::Shell {
                     command: "npm test".to_owned(),
                 },
+                Step::Undo { files: None },
+                Step::Undo {
+                    files: Some("leave".to_owned()),
+                },
                 Step::Suggestion { accept: true },
                 Step::Correction { accept: false },
                 Step::Retire {
@@ -5515,7 +5625,9 @@ mod tests {
         let settles: Vec<bool> = read.steps.iter().map(Step::settles).collect();
         assert_eq!(
             settles,
-            [true, true, false, false, false, false, true, false, false]
+            [
+                true, true, false, false, false, false, false, false, true, false, false
+            ]
         );
     }
 

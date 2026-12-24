@@ -6,8 +6,9 @@ import type { LogLine } from './log.ts';
  * checks with these. The log of a real session is scrubbed with the same `scrub` (`real-session.ts`).
  */
 
-/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. */
-export const TEMP_DIR = /(?:(?:\/private)?\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
+/** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. On a Mac both
+ * are really under /private. */
+export const TEMP_DIR = /(?:\/private)?(?:\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+\/T|\/tmp)\/diet-([a-z]+(?:-[a-z]+)*)-\d+-\d+/g;
 /** A home directory: the account's name is the part replaced. */
 const HOME_DIR = new RegExp('/(?:Users|home)/[^/\\s"\'<>]+', 'g');
 /** A background job's id: random per run. */
@@ -16,6 +17,8 @@ const JOB = /\bbg_[0-9a-f]{8}\b/g;
 const PID = /(<pid>|\bpid[:=] ?|\(node:)(\d+)/g;
 /** An id that a program made up for itself: random per run. */
 const UUID = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g;
+/** The folder that an undo keeps files in, by when its session opened and the line that the turn began on. */
+const UNDONE = /\bundone-\d+-(\d+)\b/g;
 
 /** What a scrub looks for in a text, and what each match becomes. */
 export type Rule = readonly [pattern: RegExp, as: (match: RegExpExecArray) => string];
@@ -88,6 +91,7 @@ export function scrub(lines: readonly LogLine[], named: Readonly<Record<string, 
     [JOB, (match) => `bg_${job(match[0])}`],
     [PID, (match) => `${match[1]!}${pid(match[2]!)}`],
     [UUID, (match) => `id_${id(match[0])}`],
+    [UNDONE, (match) => `undone-0-${match[1]!}`],
     ...also,
   ];
   const text = (pieces: readonly string[]) => rules.reduce(replaced, pieces);
@@ -122,7 +126,7 @@ export function residue(text: string, also: readonly string[] = []): string[] {
 }
 
 /** Fields that name another line by its `seq`: compared as the target's lane and place in it, never as a number. */
-const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by', 'shell']);
+const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by', 'shell', 'from']);
 /** A fork's trigger that names a line by its `seq` after its word (`open:102`, `trouble:139`): read the same way. */
 const TRIGGER_AT = /^([a-z_]+):(\d+)$/;
 /** Fields that name the build that ran, not what it wrote. */
@@ -137,7 +141,8 @@ const TIMES = new Set(['t', 'opened', 'queued_at']);
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
 /** Which lane each line is in, by its `seq`: the session's own (asks, settlements, rulings, meditations), the trunk's
- * requests and what answers them, each background job's end (it races the turn it ran in), and each fork's -- named by its lane, turn, why and question, and its place among
+ * requests and what answers them, each background job's end (it races the turn it ran in), the files that each turn changed
+ * (compared after it, beside the questions that follow it), and each fork's -- named by its lane, turn, why and question, and its place among
  * forks so named. */
 export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   const all = lines as unknown as readonly Line[];
@@ -156,6 +161,7 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
       lane = `${base}#${n}`;
       forks.set(line.seq, lane);
     } else if (line.kind === 'background.ended') lane = `background:${String(line['job'])}`;
+    else if (line.kind === 'files.changed') lane = 'files';
     else if (line.kind === 'request') lane = requestLane(line);
     else if (typeof line['fork'] === 'number' && forks.has(line['fork'])) lane = forks.get(line['fork'])!;
     else if (typeof line['to_request'] === 'number') lane = requestLane(bySeq.get(line['to_request']));
