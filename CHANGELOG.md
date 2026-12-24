@@ -23,6 +23,7 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ### Fixed
 
+- What you type in the Mac app stays as you typed it. Before, macOS changed straight quotes into curly ones, `--` into a dash and three dots into one sign, so the model read other code than you had typed. The app marks no misspelled words any more, because macOS changes the text only where it checks the spelling.
 - When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - When you quit the app after a long session, the session's record is kept. The app closes at once. `diet-drive`, the program that runs the session, goes on until it has written `session.record.jsonl`. Before, the app stopped it after ten seconds, and the file stayed empty. ([#1183](https://github.com/ironblock/discipline/issues/1183))
 - When the server's limit cuts off an answer in the middle of a tool call, the turn goes on. The model is told to write a long file in parts. Before, the turn failed, and a long file could never be written. ([#1205](https://github.com/ironblock/discipline/issues/1205))
