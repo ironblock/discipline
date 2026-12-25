@@ -1021,7 +1021,11 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                 } else if let Some(approval) = line.get("approval").and_then(Value::as_object)
                     && let Some(at) = approval.get("decided_at").and_then(Value::as_u64)
                 {
-                    let scope = text(approval, "scope").unwrap_or_default();
+                    let scope = match text(approval, "scope").unwrap_or_default() {
+                        // One for the whole project, in a log up to v60.
+                        "workspace" => "session",
+                        scope => scope,
+                    };
                     if scope == "once" || for_more.replace(at) != Some(at) {
                         approvals.push(scope.to_owned());
                     }
@@ -1482,6 +1486,7 @@ mod tests {
     /// Each answer of the operator's before a call is written once, in the order
     /// they gave them: a yes to more than one call stands on the line of each
     /// that ran under it, and a call that they said no to is refused `declined`.
+    /// An older log has one for the whole project, which none can give any more.
     #[test]
     fn each_answer_before_a_call_is_written_once_in_order() {
         let ran = |scope: &str, at: u64| json!({"kind": "tool_call", "approval": {"scope": scope, "decided_at": at}});
@@ -1490,14 +1495,17 @@ mod tests {
             ran("once", 5),
             json!({"kind": "tool_call", "outcome": "refused", "reason": "declined"}),
             json!({"kind": "tool_call", "outcome": "refused", "reason": "unparsable"}),
+            ran("workspace", 7),
+            ran("workspace", 7),
             ran("session", 9),
             ran("session", 9),
         ];
+        let answers = ["once", "decline", "session", "session"];
         let read = derived(&log("h", &lines), None).expect("derived");
-        assert_eq!(read.approvals, ["once", "decline", "session"]);
+        assert_eq!(read.approvals, answers);
         let written = scenario_text("s", &read, &Canned::default());
         let read = crate::drive::scenario::parse(&written).expect("it reads back");
-        assert_eq!(read.approvals, ["once", "decline", "session"]);
+        assert_eq!(read.approvals, answers);
     }
 
     /// Audit 14: serve admits a keep, a flag, an edit, a retire and a command

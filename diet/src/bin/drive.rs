@@ -4591,8 +4591,9 @@ fn offline_receipt(
         }
         match scope {
             log::ApprovalScope::Once => counts.once += 1,
-            log::ApprovalScope::Session => counts.session += 1,
-            _ => {}
+            // The second is one for the whole project, in a log up to v60.
+            log::ApprovalScope::Session | log::ApprovalScope::Workspace => counts.session += 1,
+            log::ApprovalScope::Preseeded | log::ApprovalScope::Off => {}
         }
     }
     let mut receipt = tool_loop::receipt(counts, &policy, &BTreeMap::new());
