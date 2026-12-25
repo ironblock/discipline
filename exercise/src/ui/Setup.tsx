@@ -247,7 +247,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
           Ask me before the model does something
         </label>
         <p className="ex-setup__hint" id="ex-setup-ask-first-hint">
-          Each command, each change to a file and each tool of an MCP server then waits for your yes. What the model only reads does not wait. The choice counts once you start a session from this page.
+          Each command, each change to a file and each tool of an MCP server then waits for your yes. The model still reads and searches files without asking. The choice counts once you start a session from this page.
         </p>
       </div>
 

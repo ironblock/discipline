@@ -206,7 +206,7 @@ export const AskFirst: Story = {
     const ask = await page.findByRole('checkbox', { name: ASK_FIRST });
     await expect(ask).not.toBeChecked();
     await expect(ask).toHaveAccessibleDescription(
-      'Each command, each change to a file and each tool of an MCP server then waits for your yes. What the model only reads does not wait. The choice counts once you start a session from this page.',
+      'Each command, each change to a file and each tool of an MCP server then waits for your yes. The model still reads and searches files without asking. The choice counts once you start a session from this page.',
     );
     const servers = () => canvasElement.querySelector('#ex-setup-servers-hint')?.textContent;
     await expect(servers()).toContain('The model uses its tools without asking you.');

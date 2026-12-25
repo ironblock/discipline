@@ -15,11 +15,11 @@ The maintainer, 2026-10-09: "Working prototype _with every theorized lever prese
 
 ## v0.1.0 — the pieces work
 
-The prototype's first milestone. Each piece of the harness shown working **once, live, on the floor**. A passing test does not count. Using the pieces together is v0.6.0's.
+The prototype's first milestone. Each piece of the harness shown working **once, live, on the floor**. A passing test does not count. Using the pieces together is a later milestone's, The pieces together.
 
 **Floor:** the 3.8 EXL3 line, config r2, on linux-pc (`accel24-tabbyapi-exl3-qwen38-27b-3p00`, #497), driven through TabbyAPI (#496). The 3.6 is retired.
 
-**Evidence:** four agent-driven runs under `runs/`, each row's approved by the maintainer (2026-10-10). Finishing T1 ([`trajectories/t1.md`](trajectories/t1.md)) moved to v0.6.0: at `xhigh` its script does not fit the floor's window without a seam ([`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven)).
+**Evidence:** four agent-driven runs under `runs/`, each row's approved by the maintainer (2026-10-10). Finishing T1 ([`trajectories/t1.md`](trajectories/t1.md)) moved to The pieces together, which was v0.6.0 then: at `xhigh` its script does not fit the floor's window without a seam ([`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven)).
 
 | piece | shown when | evidence |
 | --- | --- | --- |
@@ -132,13 +132,19 @@ Structure for an autonomous model, enforced classically: Superpowers-like ground
 
 **v0.5.0** (2026-12-24): what `develop` had merged since v0.4.0, most of it for a person who works in the desktop app. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It had no milestone.
 
+## v0.6.0 — asked first, for a person who wants that
+
+**v0.6.0** (2026-12-25): what `develop` had merged since v0.5.0. It has a switch to be asked before the model does something, and mends. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It had no milestone.
+
 ## The hosted API live
 
 This milestone was v0.5.0 until 2026-12-24, when the maintainer gave that number to the release above. It has no number now.
 
 The hosted API kind driven live (#555, #556): the first paid calls, the cache lifetime lever, and the per-fork cache-read share, on Haiku 5.5 (the nearest to the 27B floor) and Sonnet 5.5 (the maintainer, 2026-10-10). Every live call needs the maintainer's approval.
 
-## v0.6.0 — the pieces together (T2)
+## The pieces together (T2)
+
+This milestone was v0.6.0 until 2026-12-25, when that number went to the release above. It has no number now.
 
 The pieces used in whatever order the work needs to reach a goal, in one session that ends in a declared compaction. T2 is that session; its trajectory is not yet written. Finishing T1 moved here from v0.1.0 (the maintainer, 2026-10-10); it runs with meditation allowed, automatic or declared (the maintainer, 2026-10-11; [`trajectories/t1.md`](trajectories/t1.md)). This milestone and v0.7.0 predate the initiatives, and follow its lever milestones.
 
