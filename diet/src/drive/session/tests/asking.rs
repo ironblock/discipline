@@ -479,6 +479,8 @@ fn a_question_comes_again_where_the_file_is_another_one_since() {
             let prompt = asked_before(session, times);
             let said: serde_json::Value = serde_json::from_str(&prompt.render()).expect("JSON");
             assert_eq!(said["again"], json!(times), "{file}");
+            // A page that connects now is not told that this one is over.
+            assert_eq!(session.decided(), None, "{file}");
             assert_eq!(said["replaces"], *replaces, "{file}");
             assert_eq!(
                 std::fs::read(at(file)).expect("it is there"),
@@ -487,6 +489,7 @@ fn a_question_comes_again_where_the_file_is_another_one_since() {
             );
         }
         asked.answers(&id, last);
+        assert_eq!(session.decided().map(|(_, id)| id), Some(id));
     }
     let log = asked.settles();
     let made: Vec<_> = lines(&log).iter().map(|line| line.reason).collect();

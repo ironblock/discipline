@@ -7256,6 +7256,18 @@ impl<S: Streaming + 'static> Session<S> {
             .map(|waiting| waiting.prompt.clone())
     }
 
+    /// The latest prompt the operator decided: its request and its call's id. `None`
+    /// while the same call waits for them again.
+    #[must_use]
+    pub fn decided(&self) -> Option<(u64, String)> {
+        let state = self.shared.lock();
+        let waits = state.waiting.as_ref().filter(|now| now.answer.is_none());
+        let again = |(request, id): &(u64, String)| {
+            waits.is_some_and(|now| (now.prompt.request, &now.prompt.id) == (*request, id))
+        };
+        state.answered.clone().filter(|decided| !again(decided))
+    }
+
     /// [`Session::wait_from`], also returning when the prompt waiting is no
     /// longer `shown`: the events from `first` on, the prompt waiting now,
     /// and the latest prompt decided (its request and call id).

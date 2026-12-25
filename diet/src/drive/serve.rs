@@ -75,7 +75,8 @@
 //!   ends. Beside the log's lines `/events` carries two named events with no
 //!   `id:`, never logged (#389, ruled 5982826097, as #400's surface reads
 //!   them): `waiting`, re-sent after the history on every connect while it
-//!   waits, and `answered` `{request, id}` once the operator decides.
+//!   waits, and `answered` `{request, id}` once the operator decides, and
+//!   again on every connect for the last one that they decided.
 //!   `waiting` has the `request`, `id`, `name` and `arguments` of the call, and
 //!   what is said beside them ([`super::tool_loop::Prompt::value`]). The log
 //!   (v4) records the decision on the call's own `tool_call` line.
@@ -138,7 +139,7 @@ use super::session::{
     CommandKind, Forking, GapEnd, IdleGap, InTheWay, Logged, Refusal, Rejected, Said, Session,
     Settlement, Wants,
 };
-use super::tool_loop::{Decision, Prompt};
+use super::tool_loop::{self, Decision, Prompt};
 use crate::client::stream::Streaming;
 use crate::digest::sha256;
 use crate::formats::record::json::{self, Value};
@@ -702,11 +703,17 @@ impl<S: Streaming + 'static> Serving<S> {
                 None => return respond(stream, 400, &empty()),
             },
         };
-        let head = format!(
+        let mut head = format!(
             "HTTP/1.1 200 OK\r\n{}Content-Type: text/event-stream\r\n\
              Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
             Cors::headers()
         );
+        // A page that was away while the operator answered on another one still
+        // shows the prompt, and the call's line comes only when the call ends.
+        if let Some((request, id)) = self.session.decided() {
+            let said = tool_loop::answered(request, &id);
+            let _ = write!(head, "event: answered\ndata: {said}\n\n");
+        }
         if stream.write_all(head.as_bytes()).is_err() {
             return;
         }
@@ -742,7 +749,8 @@ impl<S: Streaming + 'static> Serving<S> {
             });
             let mut out = String::new();
             if let Some(was) = answered {
-                let _ = write!(out, "event: answered\ndata: {}\n\n", was.answered());
+                let said = tool_loop::answered(was.request, &was.id);
+                let _ = write!(out, "event: answered\ndata: {said}\n\n");
             }
             if batch.is_empty() && !fresh && answered.is_none() {
                 out.push_str(":\n\n");
@@ -4908,6 +4916,14 @@ mod tests {
         );
         let (before, after) = reader.read.split_once("event: answered").expect("answered");
         assert!(!before.contains("ToolCalled") && after.contains("ToolCalled"));
+        // A page that was away, and shows the prompt still, hears of it at once.
+        let mut back = Client::send(&server, &events_request(&server, "", ""));
+        let first = format!("\r\n\r\nevent: answered\ndata: {answered}\n\n");
+        assert!(
+            back.read_until(|read| read.contains(&first)),
+            "{}",
+            back.read
+        );
         let log = wait_until(&session, "the turn to settle", settled);
         let [line] = lines(&log).try_into().expect("one line");
         assert_eq!(
