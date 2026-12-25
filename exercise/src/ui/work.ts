@@ -53,6 +53,11 @@ export function editOf(args: Readonly<Record<string, unknown>>): EditCall | unde
   return { path, before, after, replaceAll: args['replace_all'] === true };
 }
 
+/** TEXT, which holds the lines of a file that an `edit` changes, once the edit is made. */
+export function edited(text: string, { before, after, replaceAll }: EditCall): string {
+  return replaceAll ? text.split(before).join(after) : text.replace(before, () => after);
+}
+
 export interface WriteCall {
   readonly path: string;
   readonly content: string;

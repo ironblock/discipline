@@ -44,7 +44,7 @@ function cut(text: string): string[] {
 export function newlineOnly(before: string, after: string): string | undefined {
   if (before.endsWith('\n') === after.endsWith('\n') || before === '' || after === '') return undefined;
   const same = cut(before).join('\n') === cut(after).join('\n');
-  return same ? (after.endsWith('\n') ? 'The only change is a newline added at the end.' : 'The only change is the newline at the end taken out.') : undefined;
+  return same ? (after.endsWith('\n') ? 'The only change is a line break added at the end of this text.' : 'The only change is that the line break at the end of this text goes.') : undefined;
 }
 
 /** What `+3 −1` says to someone who hears the page: 3 lines added, 1 line taken out. */

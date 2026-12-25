@@ -465,16 +465,62 @@ export const Asks: Story = {
   },
 };
 
+/** The part of a question that scrolls, and what is said of it where not all of it is in view. */
+const partOf = (question: HTMLElement) => question.querySelector<HTMLElement>('.ex-question__whole')!;
+const CUT = 'Scroll to see the rest.';
+
+/** All of a long command can be read: the page says that there is more of it, and the keyboard scrolls it. A long line breaks. */
+export const AsksLong: Story = {
+  ...asking({ name: 'bash', args: { command: `${Array.from({ length: 40 }, (_, i) => `echo step ${i + 1}`).join('\n')} ${'and-on'.repeat(60)}` } }, HERE),
+  name: 'a long command waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a command waits for you');
+    const part = partOf(question);
+    await waitFor(async () => expect(question.textContent).toContain(`Only a part of these 40 lines is in view. ${CUT}`));
+    await expect(part.scrollWidth).toBe(part.clientWidth);
+    await expect(within(question).getByRole('group', { name: 'the command' }).tabIndex).toBe(0);
+    await expect(within(question).getByRole('button', { name: 'No' }).getBoundingClientRect().bottom).toBeLessThan(innerHeight);
+    await plainly(canvasElement);
+  },
+};
+
 /** An edit waits with the file, and the lines that go and come. */
 export const AsksToEdit: Story = {
-  ...asking({ name: 'edit', args: { file_path: 'src/tally.ts', old_string: 'let sum = 0;\nfor (const n of all) sum += n;', new_string: 'let sum = 0n;\nfor (const n of all) sum += BigInt(n);' } }, HERE),
+  ...asking(
+    { name: 'edit', args: { file_path: 'src/tally.ts', old_string: 'sum = 0;\nfor (const n of all) sum += n;', new_string: 'sum = 0n;\nfor (const n of all) sum += BigInt(n);' } },
+    { ...HERE, replaces: { text: 'export function tally(all: readonly number[]) {\n  let sum = 0;\nfor (const n of all) sum += n;\n  return sum;\n' } },
+  ),
   name: 'a change to a file waits for your yes',
   play: async ({ canvasElement }) => {
     const question = questionOf(canvasElement, 'a change to a file waits for you');
     await expect(question.querySelector('h2')?.textContent).toBe('Change this file?');
     await expect(question.textContent).toContain('src/tally.ts in ~/projects/tally');
-    await expect(changedIn(question)).toEqual(['-let sum = 0;', '-for (const n of all) sum += n;', '+let sum = 0n;', '+for (const n of all) sum += BigInt(n);']);
+    await expect(changedIn(question)).toEqual([' export function tally(all: readonly number[]) {', '-  let sum = 0;', '-for (const n of all) sum += n;', '+  let sum = 0n;', '+for (const n of all) sum += BigInt(n);', '   return sum;']);
+    await expect(question.textContent).not.toContain(CUT);
     await expect(line(canvasElement, 'src/tally.ts').textContent).toBe('Wants to editsrc/tally.ts');
+    await plainly(canvasElement);
+  },
+};
+
+/** The words of an edit need not be whole lines. The question shows the lines of the file, so a line break that goes is seen. */
+export const AsksToJoinLines: Story = {
+  ...asking({ name: 'edit', args: { file_path: 'notes.md', old_string: 'line 2\n', new_string: 'second line' } }, { ...HERE, replaces: { text: 'line 1\nline 2\nline 3\n' } }),
+  name: 'a change that makes one line of two waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual([' line 1', '-line 2', '-line 3', '+second lineline 3']);
+    await plainly(canvasElement);
+  },
+};
+
+/** Where the file's own lines cannot be shown, the question has the words of the call, and says so. */
+export const AsksToEditUnseen: Story = {
+  ...asking({ name: 'edit', args: { file_path: 'data.txt', old_string: 'line 2\n', new_string: 'second line' } }, { ...HERE, replaces: {} }),
+  name: 'a change to a file whose lines cannot be shown',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual(['-line 2', '+second line']);
+    await expect(question.textContent).toContain('The file’s own lines cannot be shown here. A line may begin before this text, or go on after it.');
     await plainly(canvasElement);
   },
 };
@@ -513,9 +559,19 @@ export const AsksToMake: Story = {
   play: async ({ canvasElement }) => {
     const question = questionOf(canvasElement, 'a new file waits for you');
     await expect(question.querySelector('h2')?.textContent).toBe('Make this file?');
-    await expect(question.querySelector('.ex-written')?.textContent).toBe(LINES.join('\n'));
+    await expect(within(question).getByRole('group', { name: 'the text for docs/plan.md' }).textContent).toBe(LINES.join('\n'));
+    await waitFor(async () => expect(question.textContent).toContain(`Only a part of these 60 lines is in view. ${CUT}`));
     // However long the text is, the answers stay in sight.
     await expect(within(question).getByRole('button', { name: 'No' }).getBoundingClientRect().bottom).toBeLessThan(innerHeight);
+    await plainly(canvasElement);
+  },
+};
+
+export const AsksToMakeEmpty: Story = {
+  ...asking({ name: 'write', args: { path: 'src/__init__.py', content: '' } }, HERE),
+  name: 'a new file with nothing in it waits for your yes',
+  play: async ({ canvasElement }) => {
+    await expect(questionOf(canvasElement, 'a new file waits for you').textContent).toContain('The file will be empty.');
     await plainly(canvasElement);
   },
 };

@@ -49,7 +49,7 @@ const LEVERS: readonly { readonly lever: Exclude<keyof Levers, 'table'>; readonl
       s === 'off'
         ? 'approvals off: the session asks before nothing; the sandbox still confines each command'
         : s === 'ask'
-          ? 'the session asks you before each command, each change to a file and each call to a tool of an MCP server'
+          ? 'the session asks you before each command, each change to a file and each call to a tool of an MCP server, until you say yes to everything'
           : s === 'gate'
             ? 'the gate decided each command: pre-seeded, approved by the operator, or refused'
             : s === 'no commands'

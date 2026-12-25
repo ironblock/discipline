@@ -299,6 +299,11 @@ test('a line tells how long a call ran, and not how long the person thought abou
   await session(day.log, { approving: { waiting: undefined } });
   expect(document.querySelector('.ex-did')?.textContent).toContain('Running');
   expect(seconds()).toBeLessThan(3);
+  // The same on the other page, and on this one again.
+  await userEvent.click(page.getByRole('button', { name: 'Details', exact: true }));
+  expect(document.querySelector('.ex-elapsed')?.textContent).toMatch(/^running · (\d+ ms|[0-2]\.\d s)$/);
+  await userEvent.click(page.getByRole('button', { name: 'close details' }));
+  expect(seconds()).toBeLessThan(3);
   const ended = async (more: Record<string, unknown>) => {
     const line = { kind: 'tool_call', request, turn: 1, id: 'call-1', name: 'bash', arguments: npm.arguments, ...more };
     await session([...day.log, { seq: day.log.length, t: day.log.at(-1)!.t + 60_000, ...line } as unknown as LogLine]);

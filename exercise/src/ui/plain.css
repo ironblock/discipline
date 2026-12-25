@@ -734,8 +734,30 @@ p.ex-wrong {
 }
 
 /* What it is about scrolls, so that the answers stay in the window. */
-.ex-question :is(pre, .ex-diff) {
-  max-height: clamp(5rem, 100vh - 22rem, 24rem);
+.ex-question__whole {
+  max-height: clamp(5rem, 100vh - 24rem, 24rem);
+  overflow: auto;
+}
+
+/* A long line breaks, so that no part of it is out of sight. It goes on under its own text, and not under the sign. */
+.ex-question__whole :is(pre, .ex-diff) {
+  max-height: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ex-question__whole :is(.ex-diff__line, .ex-diff__skip) {
+  width: auto;
+}
+
+.ex-question__whole .ex-diff__line {
+  padding-left: 2.6ch;
+  text-indent: -2.6ch;
+}
+
+.ex-question__whole .ex-diff__sign {
+  text-indent: 0;
 }
 
 .ex-question :is(h2, p) {

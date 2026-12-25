@@ -36,8 +36,8 @@ describe('the lines an edit took out and put in', () => {
   });
 
   it('says in words when the closing newline is the only change', () => {
-    expect(newlineOnly('a\nb', 'a\nb\n')).toBe('The only change is a newline added at the end.');
-    expect(newlineOnly('a\nb\n', 'a\nb')).toBe('The only change is the newline at the end taken out.');
+    expect(newlineOnly('a\nb', 'a\nb\n')).toBe('The only change is a line break added at the end of this text.');
+    expect(newlineOnly('a\nb\n', 'a\nb')).toBe('The only change is that the line break at the end of this text goes.');
     expect(newlineOnly('a\nb', 'a\nc\n')).toBeUndefined();
     expect(newlineOnly('a\n', 'a\n')).toBeUndefined();
   });

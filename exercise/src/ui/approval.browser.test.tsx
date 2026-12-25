@@ -9,7 +9,8 @@ import type { LogLine } from '../drive/log.ts';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import { ApprovalContext, ApprovalPrompt } from './Approval.tsx';
-import { ClockContext } from './surface.tsx';
+import { detailed } from './detailed.tsx';
+import { SessionView } from './SessionView.tsx';
 import { ToolBlock } from './ToolCall.tsx';
 import { CONFIRM_AFTER_MS } from './typing.ts';
 
@@ -53,13 +54,7 @@ test('a call that waited runs from the yes on: how long the person took is said 
   root = createRoot(host);
   const at = async (ms: number, prompt: Prompt | undefined) => {
     await act(async () =>
-      root!.render(
-        <ApprovalContext.Provider value={{ waiting: prompt }}>
-          <ClockContext.Provider value={node.startedAt + ms}>
-            <ToolBlock node={node} />
-          </ClockContext.Provider>
-        </ApprovalContext.Provider>,
-      ),
+      root!.render(detailed(<SessionView session={{ ...running, now: node.startedAt + ms }} approving={{ waiting: prompt }} surface={{ curtain: true, gaps: false }} />)),
     );
     return document.querySelector('.ex-elapsed');
   };
