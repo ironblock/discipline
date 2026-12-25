@@ -8,6 +8,9 @@ This file says what changed in each version for a person who uses it, newest fir
 
 - When a session ends in the middle of a turn, its page also names the files that a command changed in that turn. The end waits until the files are compared, for four seconds at most. ([#1261](https://github.com/ironblock/discipline/issues/1261))
 - When you press Stop before a command for the background has begun, it does not start. Before, it could start all the same and run on. That happened mostly in the first seconds of a session, in a large project. ([#1266](https://github.com/ironblock/discipline/pull/1266))
+- When your model server is asleep or out of reach, Stop works at once. Before, it had to wait until macOS gave up on the server, which takes up to 75 seconds. A quit of the app no longer waits for ten seconds then, and the log of the session has its end. ([#1267](https://github.com/ironblock/discipline/pull/1267))
+- When you press Stop just as a message goes out, the turn no longer ends with "could not connect". ([#1267](https://github.com/ironblock/discipline/pull/1267))
+- You may run `serve` yourself and have two pages of one session open. A page that was offline while you answered a question on the other one now closes that question as soon as it is back. Before, it kept the question until the command had ended. ([#1267](https://github.com/ironblock/discipline/pull/1267))
 
 ## [0.6.0] - 2026-12-25
 

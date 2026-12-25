@@ -449,6 +449,63 @@ mod tests {
         );
     }
 
+    /// A stop ends the wait for a connection, here to a server that took it and says
+    /// nothing. To a computer that is asleep it is the same wait, of 75 seconds on macOS.
+    #[test]
+    fn a_stop_ends_the_wait_for_a_connection() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback");
+        let port = TcpListener::local_addr(&listener)
+            .expect("a bound address")
+            .port();
+        let cancel = Cancel::new();
+        let stopper = cancel.clone();
+        let server = thread::spawn(move || {
+            let taken = listener.accept().expect("a connection");
+            stopper.ask();
+            taken
+        });
+        let by = Instant::now() + PATIENCE;
+        let ended =
+            HttpStream::new(endpoint("localhost", port)).stream(&shape(), by, &cancel, &mut |_| {
+                panic!("it was never connected")
+            });
+        assert_eq!(ended, Ok(Ended::Cancelled));
+        drop(server.join());
+    }
+
+    /// A stop that lands once the connection is made, and before the request is written,
+    /// is a stop too. On macOS nothing can be set on a socket that is shut, and that was
+    /// a failure to connect.
+    #[test]
+    fn a_stop_as_the_connection_is_made_is_a_cancel_not_a_failure() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback");
+        let port = TcpListener::local_addr(&listener)
+            .expect("a bound address")
+            .port();
+        let plain = Endpoint {
+            tls: false,
+            ..endpoint("127.0.0.1", port)
+        };
+        let cancel = Cancel::new();
+        // The first stopper lasts until the call is over, so the connect's own comes too
+        // late, and the call has its connection.
+        let (over, until_then) = mpsc::channel::<()>();
+        cancel.on_cancel(move || {
+            let _ = until_then.recv_timeout(PATIENCE);
+        });
+        let stopper = cancel.clone();
+        let server = thread::spawn(move || {
+            let taken = listener.accept().expect("a connection");
+            stopper.ask();
+            taken
+        });
+        let by = Instant::now() + PATIENCE;
+        let ended = HttpStream::new(plain).stream(&shape(), by, &cancel, &mut |_| {});
+        drop(over);
+        assert_eq!(ended, Ok(Ended::Cancelled));
+        drop(server.join());
+    }
+
     /// #555: a stop ends a read blocked inside the TLS session, as it ends
     /// a plain one: the stopper shuts the socket under it.
     #[test]
