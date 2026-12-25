@@ -9208,6 +9208,11 @@ fn call<S: Streaming + 'static>(
             steps += 1;
         }
     }
+    // However the turn ended, the forks that waited for its room are sent (#826, #1256).
+    let mut state = shared.lock();
+    pool_after_the_turn(shared, &mut state);
+    drop(state);
+    shared.changed.notify_all();
 }
 
 /// The answers in a row that the output cap ends inside their calls before
@@ -11186,6 +11191,8 @@ fn spawn_turn<S: Streaming + 'static>(
             }));
             if let Err(payload) = outcome {
                 crashed(&shared, panic_message(payload.as_ref()));
+                pool_after_the_turn(&shared, &mut shared.lock());
+                shared.changed.notify_all();
                 queued_at_the_gap(&shared);
             }
         });
@@ -33846,6 +33853,42 @@ pub(in crate::drive) mod tests {
         let floor = CLAMP_FLOOR.min(session.shared.template.limits.max_output_tokens.into());
         let least = room.expect("the pool's numbers").prompt + floor;
         assert!(least <= FLOOR_POOL && least > job_room(FLOOR_POOL, POOL_CHUNK_DEFAULT));
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A fork that waits for the turn is sent however the turn ends, also where the
+    /// native summary that is due after a step fails (#936).
+    #[test]
+    fn a_fork_that_waits_is_sent_after_a_turn_whose_summary_failed() {
+        let tree = scratch("during-turn-summary-failed");
+        let session = during_turn_in(
+            &tree,
+            (
+                vec![
+                    deltas(&["Ready."]),
+                    vec![bash("call-1", "cat long.md")],
+                    vec![Step::Fail(TransportFailure::Read("gone".to_owned()))],
+                ],
+                vec![deltas(&["LEARNED: a long note\n"])],
+            ),
+            1,
+            (Some(FLOOR_POOL), false, None),
+        );
+        std::fs::write(tree.join("long.md"), "a long line ".repeat(4_000)).expect("a file");
+        let carry = log::MeditationCarry::NativeSummary;
+        let interview =
+            |state: &mut State| state.interview.as_mut().expect("one").meditations.carry = carry;
+        interview(&mut session.shared.lock());
+        session.ask("get ready", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        // Under the window's line, which the step's output passes.
+        session
+            .ask(&"look around, ".repeat(31_000), None)
+            .expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::SummaryFailed));
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
         reads_whole(&session);
         tidy(&[&tree]);
     }
