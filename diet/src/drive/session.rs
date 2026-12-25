@@ -7137,6 +7137,10 @@ impl<S: Streaming + 'static> Session<S> {
                 .wait_timeout_while(state, STOPS_WITHIN, run);
             state = wait.unwrap_or_else(PoisonError::into_inner).0;
         }
+        // A turn that is over says first which files it changed.
+        if state.takes_an_end() && state.settlement != Settlement::Turn {
+            state = undoing::compared(&self.shared, state);
+        }
         state.carry(gap, CommandKind::End);
         let waiting = state.waiting.as_ref().is_some_and(|w| w.answer.is_none());
         let mut stop = None;
@@ -9835,6 +9839,10 @@ fn run_calls<S: Streaming + 'static>(
             state.keep_ran_steps();
         }
         state.push(Event::TurnSettled { turn, reason });
+        // An `end` came as a call waited for the operator's yes, and the session ends here.
+        if state.ending {
+            state = undoing::compared(shared, state);
+        }
         turn_over(&shared.template, &mut state);
         pool_after_the_turn(shared, &mut state);
         drop(state);

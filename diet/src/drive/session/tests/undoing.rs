@@ -7,6 +7,7 @@ use crate::client::stream::Ended;
 use crate::drive::attach::Attached;
 use crate::drive::resume::Resume;
 use crate::drive::session::undoing::{Files, InTheWay, Mark, Wants, staying};
+use crate::drive::undo::Copies;
 
 /// A model that does what each message tells it, in so many words, so that two
 /// sessions which send the same are answered the same. A question before a
@@ -423,12 +424,14 @@ fn asks_a_server(id: &str, tool: &str) -> Step {
     Step::call(0, id, &format!("mcp__notes__{tool}"), r#"{"text": "so"}"#)
 }
 
-/// `session` keeps copies of the files. Its calls wait for them, however slow the disk
-/// is that the test runs on.
+/// `session` keeps copies of the files. Its calls and its end wait for them, however
+/// slow the disk is that the test runs on.
 pub(super) fn keeps_copies<S: Streaming + 'static>(session: &Session<S>) {
     session.keep_copies();
     let mut state = session.shared.lock();
-    state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(600);
+    let files = state.files.as_mut().expect("copies");
+    files.waits.1 = Duration::from_secs(600);
+    files.at_the_end = Duration::from_secs(600);
 }
 
 /// The last turn of `session`, by the lines that hold.
@@ -1431,6 +1434,93 @@ fn a_wait_for_rest_ends_with_the_look_at_the_files_though_no_line_says_so() {
     tidy(&[&tree, &dir]);
 }
 
+/// The copies that `session` keeps.
+fn the_copies(session: &Session<Told>) -> Arc<Mutex<Copies>> {
+    let state = session.shared.lock();
+    Arc::clone(&state.files.as_ref().expect("copies").copies)
+}
+
+/// `session` was asked as turn `turn`, which made a file and is over. Nobody has looked
+/// at the files since, and nobody does before what this gives is dropped.
+fn over<'a>(
+    (model, session): (&Told, &Session<Told>),
+    copies: &'a Mutex<Copies>,
+    turn: usize,
+) -> MutexGuard<'a, Copies> {
+    let waits = Gate::new();
+    *model.waits.lock().expect("no panic") = waits.clone();
+    session
+        .ask(&Told::to(turn, "makes listens"), None)
+        .expect("accepted");
+    assert!(waits.wait_for_a_waiter(), "a step");
+    let kept = copies.lock().expect("no panic");
+    waits.open();
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while !session.shared.lock().idle() {
+        assert!(Instant::now() < give_up, "it never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    kept
+}
+
+/// A session that ends as soon as its turn does still says which files that turn
+/// changed: the end waits until they are compared (#1261).
+#[test]
+fn a_session_that_ends_says_first_which_files_its_last_turn_changed() {
+    let (tree, dir) = (scratch("undo-end-tree"), scratch("undo-end"));
+    furnished(&tree);
+    let (model, session) = told(&tree, &dir);
+    let copies = the_copies(&session);
+    let kept = over((&model, &session), &copies, 1);
+    std::thread::scope(|scope| {
+        let ends = scope.spawn(|| session.end(None));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!ends.is_finished(), "nobody has looked at the files yet");
+        drop(kept);
+        ends.join().expect("no panic").expect("ended");
+    });
+    let log = session.events_from(0);
+    let named = log.iter().position(|logged| {
+        matches!(&logged.event, Event::FilesChanged { turn: 1, changes, .. } if changes.len() == 1)
+    });
+    let ends = |logged: &Logged| {
+        matches!(
+            logged.event,
+            Event::Settled {
+                to: Settlement::Ended,
+                ..
+            }
+        )
+    };
+    assert!(named < log.iter().position(ends) && named.is_some());
+    reads_whole(&session);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
+/// The end waits for no copy of the files that no line comes of: a first one takes long
+/// in a large project, and a turn that ran no call changed nothing.
+#[test]
+fn an_end_does_not_wait_for_a_copy_that_no_line_comes_of() {
+    let (tree, dir) = (scratch("undo-first-tree"), scratch("undo-first"));
+    furnished(&tree);
+    let (_, session) = told(&tree, &dir);
+    let most = Duration::from_secs(20);
+    let mut state = session.shared.lock();
+    state.files.as_mut().expect("copies").at_the_end = most;
+    drop(state);
+    let copies = the_copies(&session);
+    let kept = copies.lock().expect("no panic");
+    session.ask(&Told::to(1, ""), None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    let begun = Instant::now();
+    session.end(None).expect("ended");
+    assert!(begun.elapsed() < most / 2, "{:?}", begun.elapsed());
+    drop(kept);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
 /// An undo waits until the files are copied as the turn left them, however soon it
 /// comes, and so does whoever waits for the session to rest. And where the session
 /// ends first, no line comes after its end.
@@ -1439,27 +1529,8 @@ fn an_undo_waits_until_the_files_of_the_turn_are_copied() {
     let (tree, dir) = (scratch("undo-soon-tree"), scratch("undo-soon"));
     furnished(&tree);
     let (model, session) = told(&tree, &dir);
-    let state = session.shared.lock();
-    let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
-    drop(state);
-    // Turn 1 makes a file and is over, and nobody has looked at the files yet.
-    let over = |message: usize| {
-        let waits = Gate::new();
-        *model.waits.lock().expect("no panic") = waits.clone();
-        session
-            .ask(&Told::to(message, "makes listens"), None)
-            .expect("accepted");
-        assert!(waits.wait_for_a_waiter(), "a step");
-        let kept = copies.lock().expect("no panic");
-        waits.open();
-        let give_up = Instant::now() + Duration::from_secs(60);
-        while !session.shared.lock().idle() {
-            assert!(Instant::now() < give_up, "it never ended");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        kept
-    };
-    let kept = over(1);
+    let copies = the_copies(&session);
+    let kept = over((&model, &session), &copies, 1);
     let rests = || match session.status() {
         Value::Object(status) => status.get("idle") == Some(&Value::Boolean(true)),
         _ => false,
@@ -1474,9 +1545,16 @@ fn an_undo_waits_until_the_files_of_the_turn_are_copied() {
     });
     assert_eq!(undone(&session).back, ["made-1.txt"]);
     assert!(rests());
-    let kept = over(2);
+    let kept = over((&model, &session), &copies, 2);
     assert!(!rests());
+    // The end waits for the files too, and here that takes too long.
+    let most = Duration::from_millis(100);
+    let mut state = session.shared.lock();
+    state.files.as_mut().expect("copies").at_the_end = most;
+    drop(state);
+    let begun = Instant::now();
     session.end(None).expect("ended");
+    assert!(begun.elapsed() >= most);
     assert!(rests(), "nothing comes after the end");
     drop(kept);
     rested(&session);

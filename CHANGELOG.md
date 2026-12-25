@@ -4,6 +4,10 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Fixed
+
+- When a session ends in the middle of a turn, its page also names the files that a command changed in that turn. The end waits until the files are compared, for four seconds at most. ([#1261](https://github.com/ironblock/discipline/issues/1261))
+
 ## [0.6.0] - 2026-12-25
 
 You can now have the app ask you before the model does something. One switch on the setup page turns that on, and it is off at first.

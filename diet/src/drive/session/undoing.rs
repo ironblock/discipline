@@ -38,7 +38,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::super::call_changes::{Keys, Stat};
@@ -62,6 +62,10 @@ const STOPS_WITHIN: Duration = Duration::from_secs(5);
 /// How long a call waits for the first copy of the project's files before a line
 /// says so, and how long before it runs all the same.
 const WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(20));
+
+/// How long the end of a session waits until the files are compared after its last
+/// turn. The app gives a whole end ten seconds.
+const AT_THE_END: Duration = Duration::from_secs(4);
 
 /// Declares [`Mark`], and how it is taken and given back.
 macro_rules! mark {
@@ -191,12 +195,18 @@ pub(super) struct Files {
     asked: mpsc::Sender<Look>,
     /// How many of them it has not taken yet.
     due: usize,
+    /// How many of these are taken as a turn has ended, so that a line names what the
+    /// turn changed.
+    compares: usize,
     /// Whether the one that the latest turn began with is among them.
     begins: bool,
     /// Whether a call of the latest turn ran before that one was taken.
     late: bool,
     /// How long one waits for it ([`WAITS`]).
     pub(super) waits: (Duration, Duration),
+    /// How long the session's end waits for the ones that a line comes of
+    /// ([`AT_THE_END`]).
+    pub(super) at_the_end: Duration,
     /// The latest turn's `ask` line.
     ask: u64,
     /// What ran since the latest turn began that can change a file.
@@ -269,9 +279,11 @@ impl Files {
     }
 
     fn ask_for(&mut self, look: Look) {
+        let compares = matches!(look, Look::After { .. });
         // Its thread ends with the session alone.
         if self.asked.send(look).is_ok() {
             self.due += 1;
+            self.compares += usize::from(compares);
         }
     }
 
@@ -411,6 +423,22 @@ pub(super) fn wrote<S>(shared: &Shared<S>, worktree: &Path, path: String) {
     }
 }
 
+/// `state`, once the files are compared after each turn that is over, or after a while.
+/// A session is about to end: no line comes after that, and so none would say which files
+/// its last turn changed (#1261). It does not wait for a first copy of the files, which
+/// no line comes of.
+pub(super) fn compared<'a, S>(
+    shared: &'a Shared<S>,
+    state: MutexGuard<'a, State>,
+) -> MutexGuard<'a, State> {
+    let Some(most) = state.files.as_ref().map(|files| files.at_the_end) else {
+        return state;
+    };
+    let due = |state: &mut State| state.files.as_ref().is_some_and(|files| files.compares > 0);
+    let waited = shared.changed.wait_timeout_while(state, most, due);
+    waited.unwrap_or_else(PoisonError::into_inner).0
+}
+
 /// Takes each state of the files that is `asked` for, until the session is gone.
 /// Once a turn's is compared with the one before it, a line names what it changed.
 fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Receiver<Look>) {
@@ -460,6 +488,7 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
         });
         if let Some(files) = &mut state.files {
             files.due -= 1;
+            files.compares -= usize::from(begins.is_none());
             // What an earlier turn waited for says nothing of the one that waits now.
             files.begins &= begins != Some(files.ask);
         }
@@ -955,9 +984,11 @@ impl<S: Streaming + 'static> Session<S> {
                 opened,
                 asked,
                 due: 0,
+                compares: 0,
                 begins: false,
                 late: false,
                 waits: WAITS,
+                at_the_end: AT_THE_END,
                 ask: 0,
                 ran: Vec::new(),
                 wrote: Wrote::new(),
