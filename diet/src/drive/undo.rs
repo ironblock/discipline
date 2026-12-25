@@ -250,15 +250,6 @@ impl Looked {
         })
     }
 
-    /// Whether `other` is this file at another time, under any name. Linux gives the
-    /// number of a file that is gone to the next one that somebody makes, and that one
-    /// was made later. A Mac gives each number once, and there a program can change what
-    /// a file says of when it was made.
-    fn is_the_same_as(&self, other: &Self) -> bool {
-        self.stat.inode() == other.stat.inode()
-            && (cfg!(target_os = "macos") || self.created == other.created)
-    }
-
     /// Whether it may hold something else than when it was looked at as `was`.
     fn may_differ(&self, was: &Self) -> bool {
         was.racy || self.stat != was.stat || self.permissions != was.permissions
@@ -637,7 +628,7 @@ impl Copies {
         let theirs = match began.files.get(path) {
             Some(was) => was.stat.bytes() != is.stat.bytes(),
             // The project has it under another spelling of its name.
-            None => !(began.files.values()).any(|file| file.is_the_same_as(&is)),
+            None => !(began.files.values()).any(|file| file.stat.which() == is.stat.which()),
         };
         let called = |at| calls.iter().any(|(from, to)| ran(at, *from, *to));
         if !theirs
@@ -688,22 +679,19 @@ impl Copies {
         let theirs = theirs();
         let elsewhere = elsewhere(&self.project, &began, &ended.head);
         let mut changes = self.differences(&began, &ended)?;
-        let before: BTreeMap<(u64, u64), (&String, &Looked)> = began
+        let before: BTreeMap<_, (&String, Stat)> = began
             .files
             .iter()
-            .map(|(path, file)| (file.stat.inode(), (path, file)))
+            .map(|(path, file)| (file.stat.which(), (path, file.stat)))
             .collect();
         for change in &mut changes {
             let came = (change.is.as_ref().filter(|_| change.was.is_none()))
                 .map(|is| first((&change.path, &is.looked), (&began, &self.came), wrote));
-            let known = came.as_ref().and_then(|came| {
-                let known = before.get(&came.stat.inode());
-                known.filter(|(_, file)| file.is_the_same_as(came))
-            });
+            let known = (came.as_ref()).and_then(|came| before.get(&came.stat.which()));
             change.moved_from = known
                 .filter(|(path, _)| !ended.files.contains_key(*path))
                 .map(|(path, _)| (*path).clone());
-            let known = known.map(|(_, file)| file.stat);
+            let known = known.map(|(_, stat)| *stat);
             let theirs = (&*theirs, &self.noted);
             let came = (known, came.as_ref());
             change.stays = judged(change, (calls, wrote), theirs, (began.at, came));
@@ -733,7 +721,7 @@ impl Copies {
         // It may be one of theirs under another spelling of its name.
         let has = |state: &State, path: &str, is: &Looked| {
             state.files.contains_key(path)
-                || (state.files.values()).any(|file| file.is_the_same_as(is))
+                || (state.files.values()).any(|file| file.stat.which() == is.stat.which())
         };
         let mut out = Vec::new();
         for path in wrote.keys() {
@@ -1721,7 +1709,7 @@ fn first(
     (began, came): (&State, &BTreeMap<String, Looked>),
     wrote: &Wrote,
 ) -> Looked {
-    let same = |(_, left): &(&String, &Stat)| left.inode() == is.stat.inode();
+    let same = |(_, left): &(&String, &Stat)| left.which() == is.stat.which();
     let named = wrote.iter().find(same).map_or(path, |(named, _)| named);
     let first = came.get(named).or_else(|| began.files.get(named));
     first.unwrap_or(is).clone()
@@ -1843,10 +1831,10 @@ fn kept_as_is(from: &Path, to: &Path) -> std::io::Result<()> {
 /// another: where the file system holds two spellings of a name for one, the
 /// listing can have both. The one on the disk is no second name.
 fn second_names(project: &Path, files: &BTreeMap<String, Looked>) -> Vec<String> {
-    let mut names: BTreeMap<(u64, u64), Vec<&String>> = BTreeMap::new();
+    let mut names: BTreeMap<_, Vec<&String>> = BTreeMap::new();
     for (path, file) in files {
         if !file.linked {
-            names.entry(file.stat.inode()).or_default().push(path);
+            names.entry(file.stat.which()).or_default().push(path);
         }
     }
     let whole = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
@@ -3259,6 +3247,70 @@ mod tests {
         assert_eq!(holds("twice"), "the model's\nmine\n");
         assert_eq!(holds("left"), "before\n");
         assert_eq!(holds("unasked"), "the model's\n");
+    }
+
+    /// Linux can give the number of a file that is gone to a new one. What a person made
+    /// while they were asked goes back all the same, though the state has two files with
+    /// one number then, and a command gives the old one another name.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_new_file_with_the_number_of_an_old_one_is_another() {
+        let place = Place::repository("number");
+        place.write("old", "once\n");
+        std::thread::sleep(BEFORE * 4);
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.writes("old", "the model's\n");
+        std::thread::sleep(BEFORE * 2);
+        place.write("yours", "mine\n");
+        let at = |path: &str| place.project().join(path);
+        let yours = Looked::at(&at("yours")).expect("a file").stat;
+        let one_number = |calls: &mut Calls| {
+            let Some(Ok(began)) = &mut calls.copies.began else {
+                panic!("no state");
+            };
+            let old = Arc::make_mut(&mut began.files).get_mut("old");
+            let old = &mut old.expect("a file").stat;
+            *old = old.numbered_as(yours);
+        };
+        one_number(&mut calls);
+        calls.may_write("yours", None, "the model's\n");
+        one_number(&mut calls);
+        calls.runs(|| fs::rename(at("old"), at("renamed")).expect("renamed"));
+        let done = calls.ends();
+        let back = undo(&place, &mut copies, &done);
+        let all = named(&["old", "renamed", "yours"]);
+        assert_eq!((back.back, back.left), (all, Vec::new()));
+        assert_eq!(place.all("project")["yours"].1, b"mine\n");
+    }
+
+    /// Nor is a person's new file the one that an edit had left, once a command has put
+    /// another in the place of that one.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_new_file_with_the_number_that_an_edit_left_is_another() {
+        let place = Place::repository("number-left");
+        place.write("ours", "before\n");
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.writes("ours", "the model's\n");
+        let at = |path: &str| place.project().join(path);
+        calls.runs(|| {
+            place.write("beside", "the model's, and a command's\n");
+            fs::rename(at("beside"), at("ours")).expect("renamed");
+        });
+        std::thread::sleep(BEFORE * 2);
+        place.write("yours", "mine\n");
+        let yours = Looked::at(&at("yours")).expect("a file").stat;
+        let left = calls.wrote.get_mut("ours").expect("an edit wrote it");
+        *left = left.numbered_as(yours);
+        std::thread::sleep(BEFORE * 2);
+        calls.runs(|| place.write("yours", "mine\nand a command's\n"));
+        let done = calls.ends();
+        let back = undo(&place, &mut copies, &done);
+        assert_eq!(back.back, named(&["ours"]));
+        let meanwhile = ("yours".to_owned(), Stays::ChangedMeanwhile);
+        assert_eq!(back.left, [meanwhile]);
     }
 
     /// A file that the turn moved into the project from somewhere else is not

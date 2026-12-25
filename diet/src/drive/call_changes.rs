@@ -220,6 +220,8 @@ pub(super) struct Stat {
     ctime: (i64, i64),
     ino: u64,
     dev: u64,
+    /// When it was made, where that tells two files apart ([`Self::which`]).
+    made: Option<SystemTime>,
 }
 
 impl Stat {
@@ -231,6 +233,7 @@ impl Stat {
             ctime,
             ino,
             dev,
+            made: (meta.created().ok()).filter(|_| cfg!(not(target_os = "macos"))),
         }
     }
 
@@ -239,14 +242,16 @@ impl Stat {
         self.len
     }
 
-    /// Which file it is, under any name.
-    pub(super) fn inode(&self) -> (u64, u64) {
-        (self.dev, self.ino)
+    /// Which file it is, at any time and under any name. Linux can give the number of a
+    /// file that is gone to a new one, which was made later. A Mac gives each number once,
+    /// and there a program can change what a file says of when it was made.
+    pub(super) fn which(&self) -> ((u64, u64), Option<SystemTime>) {
+        ((self.dev, self.ino), self.made)
     }
 
     /// What changes when somebody writes it, and not when they only open it.
     pub(super) fn bytes(&self) -> ((u64, u64), u64, Duration) {
-        (self.inode(), self.len, self.stamps()[0])
+        ((self.dev, self.ino), self.len, self.stamps()[0])
     }
 
     /// When its bytes last changed, and when anything of it did: since 1970.
@@ -257,6 +262,13 @@ impl Stat {
                 u32::try_from(nanoseconds).unwrap_or(0),
             )
         })
+    }
+
+    /// What it would say had it the number of `other`.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(super) fn numbered_as(self, other: Self) -> Self {
+        let Self { ino, dev, .. } = other;
+        Self { ino, dev, ..self }
     }
 }
 
