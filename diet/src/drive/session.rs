@@ -19500,9 +19500,16 @@ struct ForkRun {
     hosted: Hosted,
 }
 
+/// A fork's one call ([`streamed_fork`]). A panic in it is [`settle_fork`]'s to log.
+fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> std::thread::Result<ForkRun> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        streamed_fork(shared, forked)
+    }))
+}
+
 /// A fork's one call, streamed into the log on the interview lane and never
 /// retried, holding the session's lock only to log each piece.
-fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
+fn streamed_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
     let Fired {
         request,
         shape,
@@ -19593,10 +19600,44 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
     }
 }
 
-/// A fork's call, ended: how, and on `value` its patches, applied to the
-/// session's working object; its `fork.settled` line, then its patches'.
+/// A fork's call, ended: its lines logged ([`fork_answer`]). A panic in the
+/// call, or as its answer is read, settles the fork `failed`, as one settles a
+/// turn (#120): the session would wait for it for good, and no `end` would end
+/// it.
+fn settle_fork(
+    state: &mut State,
+    forked: &Fired,
+    run: std::thread::Result<ForkRun>,
+) -> log::ForkOutcome {
+    let before = state.log.len();
+    let read = run.and_then(|run| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fork_answer(state, forked, run)
+        }))
+    });
+    let (outcome, lines) = read.unwrap_or_else(|payload| {
+        // The call may have ended before the panic, and has its line then.
+        if state.log.len() == before {
+            let partial = delivered(&state.log, forked.request);
+            state.push(Event::Crashed {
+                request: forked.request,
+                partial,
+                why: panic_message(payload.as_ref()),
+            });
+        }
+        let failed = log::ForkOutcome::Failed;
+        (failed, vec![Event::settled(forked.fork, failed)])
+    });
+    for line in lines {
+        state.push(line);
+    }
+    outcome
+}
+
+/// How a fork's call ended, logged, and on `value` its patches, applied to the
+/// session's working object. Returns its `fork.settled` line, then its patches'.
 #[allow(clippy::too_many_lines)]
-fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutcome {
+fn fork_answer(state: &mut State, forked: &Fired, run: ForkRun) -> (log::ForkOutcome, Vec<Event>) {
     let (turn, fork, request) = (forked.turn, forked.fork, forked.request);
     let ForkRun {
         result,
@@ -19745,7 +19786,7 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
             log::ForkOutcome::Failed
         }
     };
-    state.push(Event::ForkSettled {
+    let mut lines = vec![Event::ForkSettled {
         trailer,
         fork,
         outcome,
@@ -19753,11 +19794,9 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
         pool: None,
         not_run,
         passed_over,
-    });
-    for patch in patches {
-        state.push(patch);
-    }
-    outcome
+    }];
+    lines.extend(patches);
+    (outcome, lines)
 }
 
 /// The answer to a meditation's interview, read by `diet::formats::rows`
@@ -20759,30 +20798,19 @@ fn settle_reason_of(failure: &TransportFailure) -> SettleReason {
     }
 }
 
-/// Settle a turn that ended without [`call`] settling it -- or its gap's
-/// fork, `failed` (#374).
+/// Settle a turn that ended without [`call`] settling it, or end its gap,
+/// whose forks have settled themselves ([`settle_fork`]).
 fn crashed<S>(shared: &Shared<S>, why: String) {
     let mut state = shared.lock();
     if state.settlement == Settlement::Capture {
-        crashed_fork(&shared.template, &mut state, why);
+        turn_over(&shared.template, &mut state);
         drop(state);
         shared.changed.notify_all();
         return;
     }
     if state.settlement == Settlement::Turn {
         if let Some(flight) = state.flight.take() {
-            // The call's own `partial` died with its thread; what it had
-            // delivered is in the log, piece by piece.
-            let partial: String = state
-                .log
-                .iter()
-                .filter_map(|logged| match &logged.event {
-                    Event::Delta { request, text } if *request == flight.request => {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
+            let partial = delivered(&state.log, flight.request);
             state.push(Event::Crashed {
                 request: flight.request,
                 partial,
@@ -20800,27 +20828,15 @@ fn crashed<S>(shared: &Shared<S>, why: String) {
     shared.changed.notify_all();
 }
 
-/// The gap's fork, when its thread died: its call `crashed`, with what it
-/// had delivered, and the fork settled `failed` (#374); then the gap is
-/// over.
-fn crashed_fork(template: &RequestShape, state: &mut State, why: String) {
-    if let (Some(flight), Some(fork)) = (state.flight.take(), state.forking.take()) {
-        let mut partial = String::new();
-        for logged in &state.log {
-            if let Event::Delta { request, text } = &logged.event
-                && *request == flight.request
-            {
-                partial.push_str(text);
-            }
-        }
-        state.push(Event::Crashed {
-            request: flight.request,
-            partial,
-            why,
-        });
-        state.push(Event::settled(fork, log::ForkOutcome::Failed));
-    }
-    turn_over(template, state);
+/// The text that the call of `request` had delivered when its thread died: its own
+/// `partial` died with it, and the log has it piece by piece.
+fn delivered(log: &[Logged], request: u64) -> String {
+    log.iter()
+        .filter_map(|logged| match &logged.event {
+            Event::Delta { request: of, text } if *of == request => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a panic said, when it said it as text.
@@ -23094,6 +23110,110 @@ pub(in crate::drive) mod tests {
             session.ask("again", None).is_ok(),
             "a crashed turn left the session refusing asks"
         );
+    }
+
+    /// A transport that plays a script, or one that panics where there is none.
+    struct Breaks(Option<Canned>);
+
+    impl Streaming for Breaks {
+        fn stream(
+            &self,
+            shape: &RequestShape,
+            deadline: Instant,
+            cancel: &Cancel,
+            on_delta: &mut dyn FnMut(Piece<'_>),
+        ) -> Result<StreamEnded, TransportFailure> {
+            match &self.0 {
+                Some(canned) => canned.stream(shape, deadline, cancel, on_delta),
+                None => Panics.stream(shape, deadline, cancel, on_delta),
+            }
+        }
+
+        fn describes(&self) -> String {
+            "a transport that may panic".to_owned()
+        }
+    }
+
+    /// A panic on the thread of a fork settles it `failed`, as one settles a turn: the
+    /// operator's question, one whose answer had come, and one cut during the turn, which
+    /// the turn's end waits for. The session goes on, and then it ends.
+    #[test]
+    fn a_fork_whose_thread_panics_still_settles_and_the_session_goes_on() {
+        let tree = scratch("fork-panics");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
+        let said =
+            |texts: &[&str]| Breaks(Some(Canned::new(texts.iter().map(|text| deltas(&[text])))));
+        let asking = |forks| {
+            let trunk = said(&["Two tables.", "Yes."]);
+            let interview = Some(interviewing(&[]));
+            let session = Session::open_with(trunk, template(), None, None, None, interview)
+                .forking_through(forks);
+            session.ask("what is there?", None).expect("accepted");
+            wait_until(&session, "the turn", settled);
+            session
+        };
+        let question = OperatorAsk::Text("Why two tables?".to_owned());
+
+        let in_its_call = asking(Breaks(None));
+        in_its_call.fork(None, &question).expect("fired");
+
+        let as_it_is_read = asking(said(&["Because of joins."]));
+        as_it_is_read.write_through(Box::new(|logged| {
+            let read = |text: &String| text == "Because of joins.";
+            let panics = matches!(&logged.event, Event::Answered { text, .. } if read(text));
+            assert!(
+                !panics,
+                "a panic as the answer is read (seeded by this test)"
+            );
+        }));
+        as_it_is_read.fork(None, &question).expect("fired");
+
+        let steps = [
+            vec![bash("call-1", "cat notes.md")],
+            deltas(&["Done."]),
+            deltas(&["Yes."]),
+        ];
+        let in_a_turn = Session::open_with(
+            Breaks(Some(Canned::new(steps))),
+            looping(),
+            None,
+            Some(tools(Confinement::Unconfined, &tree, None)),
+            None,
+            Some(Interview {
+                cadence: Cadence::PerClass,
+                timing: Timing::DuringTurn,
+                fork_slots: 1,
+                ..interviewing(&[log::Warrant::Read])
+            }),
+        )
+        .forking_through(Breaks(None));
+        in_a_turn.ask("look", None).expect("accepted");
+
+        for (session, crashed) in [(in_its_call, 1), (as_it_is_read, 0), (in_a_turn, 1)] {
+            let rests = |log: &[Logged]| {
+                fork_outcomes(log) == [log::ForkOutcome::Failed]
+                    && session.settlement() == Settlement::Awaiting
+            };
+            let log = wait_until(
+                &session,
+                "the fork to settle, and the session to rest",
+                rests,
+            );
+            let partials: Vec<&str> = log
+                .iter()
+                .filter_map(|logged| match &logged.event {
+                    Event::Crashed { partial, .. } => Some(partial.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(partials, vec!["half"; crashed], "{log:#?}");
+            session.ask("sure?", None).expect("the session goes on");
+            let turns = |log: &[Logged]| turns_settled(log) == 2 && settled(log);
+            wait_until(&session, "the next turn", turns);
+            session.end(None).expect("the session ends");
+            reads_whole(&session);
+        }
+        tidy(&[&tree]);
     }
 
     /// #555: an answer over Anthropic's Messages API goes onto the trunk
