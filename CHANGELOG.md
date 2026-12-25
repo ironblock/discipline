@@ -4,6 +4,28 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+You can now have the app ask you before the model does something. One switch on the setup page turns that on, and it is off at first.
+
+This version also mends four faults. The worst of them left the model at work on your files after the app had crashed.
+
+The app runs on a Mac with macOS 14 or newer. Before the release it was tried on macOS 26 with an Intel processor alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+
+### Open the app
+
+1. Download `exercise-0.6.0-apple-silicon.tar.gz` or `exercise-0.6.0-intel.tar.gz`, whichever fits your Mac.
+2. Open the file, and move `exercise` to your Applications folder. If you have an older version, quit it first, and let the new one take its place. Your settings and your sessions stay.
+3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
+4. Fill in the setup page, if this is your first version. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
+
+The model's commands run in a sandbox. The app asks before each one only when you turn on the switch for that.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
+- An MCP server runs outside the sandbox, with your own rights. The app starts only the servers that you add.
+
 ### Added
 
 - **A switch to be asked first.** Turn on **Ask me before the model does something** on the setup page. Each command, each change to a file and each tool of an MCP server then waits for your yes. ([#1251](https://github.com/ironblock/discipline/issues/1251))
@@ -25,6 +47,14 @@ This file says what changed in each version for a person who uses it, newest fir
   - The session of a `serve` profile still runs on, if the profile has its credential in a file or has none.
 - After a rebuild of the context, a side question is taken only once the model has answered again. Until then it is refused, and the page says why. Before, it was asked, and you could not go on with that session later. ([#1254](https://github.com/ironblock/discipline/issues/1254))
 - With `interview_timing = "during_turn"` in a regimen, a session could stay busy for good after a turn, and what you said next never reached the model. That happened when the context window was nearly full, and when a summary of the context failed. ([#1256](https://github.com/ironblock/discipline/issues/1256))
+
+### Not there yet
+
+- When a session ends in the middle of a turn, the page often does not name the files that this turn changed. ([#1261](https://github.com/ironblock/discipline/issues/1261))
+- Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
+- The app is not notarized, and it does not update itself.
 
 ## [0.5.0] - 2026-12-24
 
