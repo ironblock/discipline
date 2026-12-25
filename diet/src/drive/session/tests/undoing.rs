@@ -72,6 +72,15 @@ impl Told {
                 run(&format!("echo {turn} > made-{turn}.txt")),
                 measured(prompt),
             ],
+            // The same in the background.
+            Some("starts") => {
+                let command = format!("echo {turn} > made-{turn}.txt");
+                let call = serde_json::json!({"command": command, "is_background": true});
+                vec![
+                    Step::call(0, &id, "bash", &call.to_string()),
+                    measured(prompt),
+                ]
+            }
             Some("changes") => vec![run(&format!("echo {turn} >> notes.md")), measured(prompt)],
             Some("removes") => vec![run("rm -f log-1.txt old.md"), measured(prompt)],
             Some("listens") => {
@@ -1041,37 +1050,46 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
 }
 
 /// A call that can change a file waits until the files are copied as they were
-/// before the turn. A stop reaches it there, and it never runs. The copies go with
-/// the session, and the ones that a killed session left as the next one starts.
+/// before the turn. A stop reaches it there, and it never runs, in the background
+/// neither. The copies go with the session, and the ones that a killed session left
+/// as the next one starts.
 #[test]
 fn a_call_waits_for_the_copies_and_can_be_stopped() {
-    let (tree, dir) = (scratch("undo-waits-tree"), scratch("undo-waits"));
-    furnished(&tree);
-    std::fs::create_dir_all(dir.join("undo-copies-7.git/objects")).expect("a killed one's");
-    let (_, session) = told(&tree, &dir);
-    assert_eq!(stores(&dir), 0);
-    let state = session.shared.lock();
-    let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
-    drop(state);
-    let kept = copies.lock().expect("no panic");
-    session.ask(&Told::to(1, "makes"), None).expect("accepted");
-    wait_until(&session, "the call", |log| {
-        log.iter()
-            .any(|logged| matches!(logged.event, Event::Called { .. }))
-    });
-    std::thread::sleep(Duration::from_millis(200));
-    session.cancel(1, None).expect("stopped");
-    wait_until(&session, "the turn's end", |log| {
-        log.iter()
-            .any(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-    });
-    assert!(!files_in(&tree).contains_key("made-1.txt"));
-    drop(kept);
-    rested(&session);
-    assert_eq!(stores(&dir), 1);
-    session.end_commands();
-    assert_eq!(stores(&dir), 0);
-    tidy(&[&tree, &dir]);
+    for step in ["makes", "starts"] {
+        let name = format!("undo-waits-{step}");
+        let (tree, dir) = (scratch(&format!("{name}-tree")), scratch(&name));
+        furnished(&tree);
+        std::fs::create_dir_all(dir.join("undo-copies-7.git/objects")).expect("a killed one's");
+        let (_, session) = told(&tree, &dir);
+        assert_eq!(stores(&dir), 0);
+        // A line says at once that a call waits.
+        let mut state = session.shared.lock();
+        state.files.as_mut().expect("copies").waits.0 = Duration::ZERO;
+        drop(state);
+        let copies = the_copies(&session);
+        let kept = copies.lock().expect("no panic");
+        session.ask(&Told::to(1, step), None).expect("accepted");
+        wait_until(&session, "the call that waits", |log| {
+            log.iter()
+                .any(|logged| matches!(logged.event, Event::FilesAwaited { .. }))
+        });
+        session.cancel(1, None).expect("stopped");
+        let log = wait_until(&session, "the turn's end", |log| {
+            log.iter()
+                .any(|logged| matches!(logged.event, Event::TurnSettled { .. }))
+        });
+        let [line] = lines(&log).try_into().expect("one line");
+        assert_eq!(line.outcome, log::ToolOutcome::Cancelled, "{step}");
+        assert_eq!(line.background, None, "{step}");
+        assert!(!files_in(&tree).contains_key("made-1.txt"), "{step}");
+        drop(kept);
+        rested(&session);
+        reads_whole(&session);
+        assert_eq!(stores(&dir), 1);
+        session.end_commands();
+        assert_eq!(stores(&dir), 0);
+        tidy(&[&tree, &dir]);
+    }
 }
 
 /// A tool of an MCP server can change a file as a command can, and nobody can tell

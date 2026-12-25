@@ -11640,6 +11640,13 @@ fn one_call<S: Streaming>(
     let profiled = tools.confinement.isolation() != crate::isolation::Isolation::None;
     let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
     if background {
+        // A stop may have come while it waited for the copies of the files, and then
+        // nothing starts. A command in the foreground looks for that by itself.
+        if cancel.is_asked() {
+            let mut stopped = cancelled_line(shared, (turn, request), call);
+            stopped.approval = line.approval;
+            return (stopped, None);
+        }
         let (line, shown) = background_call(shared, tools, line, (&run, &command));
         return still_running(tools, line, shown);
     }

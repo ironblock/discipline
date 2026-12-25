@@ -7,6 +7,7 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Fixed
 
 - When a session ends in the middle of a turn, its page also names the files that a command changed in that turn. The end waits until the files are compared, for four seconds at most. ([#1261](https://github.com/ironblock/discipline/issues/1261))
+- When you press Stop before a command for the background has begun, it does not start. Before, it could start all the same and run on. That happened in the first seconds of a session, in a large project. ([#1266](https://github.com/ironblock/discipline/pull/1266))
 
 ## [0.6.0] - 2026-12-25
 
