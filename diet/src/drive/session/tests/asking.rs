@@ -1,7 +1,9 @@
 //! What waits for the operator's yes, in a session that asks for it (#1251).
 
 use super::going_on::{left_by, projects, read_as, text_of};
-use super::undoing::{beside_a_server_as, files_in, furnished, keeps_copies, rested, undone};
+use super::undoing::{
+    beside_a_server_as, files_in, furnished, keeps_copies, refused_undo, rested, undone,
+};
 use super::*;
 use crate::drive::session::undoing::Wants;
 use serde_json::json;
@@ -668,6 +670,71 @@ fn what_the_operator_saved_while_a_call_waited_stays_at_an_undo() {
         assert_eq!(asked.file("notes.md"), "mine\n", "{name}");
         assert_eq!(asked.file("new.md"), "mine too\n", "{name}");
     }
+}
+
+/// So does a file that the model reaches through a link, to the file or to its folder.
+#[test]
+fn what_the_operator_saved_stays_at_an_undo_through_a_link_too() {
+    for (named, link, to, file) in [
+        ("link.md", "link.md", "old.md", "old.md"),
+        ("way/deep.md", "way", "in", "in/deep.md"),
+    ] {
+        let arguments = json!({"path": named, "content": "the model's\n"});
+        let acts = vec![makes("call-1", "write", &arguments), deltas(&["done"])];
+        let asked = waiting_for(Some(Decider::Operator), &format!("undo-{link}"), acts);
+        let at = |name: &str| asked.tree.join(name);
+        std::fs::create_dir(at("in")).expect("a folder");
+        std::fs::write(at("in/deep.md"), "one\n").expect("written");
+        std::os::unix::fs::symlink(to, at(link)).expect("a link");
+        let session = &asked.session;
+        keeps_copies(session);
+        session.ask("go", None).expect("accepted");
+        waiting_on(session);
+        // Longer than it takes to copy the files as the turn begins.
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(at(file), "mine\n").expect("written");
+        // Nobody answers in the moment in which they save a file.
+        std::thread::sleep(Duration::from_millis(100));
+        asked.answers("call-1", Decision::Once);
+        asked_before(session, 1);
+        asked.answers("call-1", Decision::Once);
+        asked.settles();
+        assert_eq!(asked.file(file), "the model's\n", "{named}");
+        session.undo(1, Some(Wants::Back)).expect("undone");
+        assert_eq!(undone(session).back, [file], "{named}");
+        assert_eq!(asked.file(file), "mine\n", "{named}");
+    }
+}
+
+/// Git takes no file of a `.git`, so none goes back. An undo says first that it stays,
+/// after a yes to its change as in a session that does not ask.
+#[test]
+fn an_allowed_change_that_git_leaves_out_stays_and_is_named() {
+    let file = ".git/info/exclude";
+    let said = [None, Some(Decider::Operator)].map(|who| {
+        let arguments = json!({"path": file, "content": "*.log\n"});
+        let acts = vec![makes("call-1", "write", &arguments), deltas(&["done"])];
+        let asked = waiting_for(who, &format!("left-out-{}", who.is_some()), acts);
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&asked.tree)
+            .status();
+        assert!(init.expect("git").success());
+        std::fs::create_dir_all(asked.tree.join(".git/info")).expect("a folder");
+        std::fs::write(asked.tree.join(file), "*.txt\n").expect("written");
+        keeps_copies(&asked.session);
+        asked.session.ask("go", None).expect("accepted");
+        if who.is_some() {
+            waiting_on(&asked.session);
+            asked.answers("call-1", Decision::Once);
+        }
+        asked.settles();
+        assert_eq!(asked.file(file), "*.log\n");
+        refused_undo(&asked.session, 1)
+    });
+    let [as_ever, asked] = said;
+    assert!(format!("{as_ever:?}").contains(file), "{as_ever:?}");
+    assert_eq!(asked, as_ever);
 }
 
 /// A session that does not ask waits for nothing. Its start says so, and so does

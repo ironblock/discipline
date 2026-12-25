@@ -777,7 +777,7 @@ pub(super) fn undone<S: Streaming + 'static>(session: &Session<S>) -> log::Undon
 }
 
 /// Why an undo was refused, and what it says of that.
-fn refused_undo<S: Streaming + 'static>(
+pub(super) fn refused_undo<S: Streaming + 'static>(
     session: &Session<S>,
     turn: u32,
 ) -> (Refusal, Option<InTheWay>) {
