@@ -330,8 +330,8 @@ fn a_yes_to_everything_holds_until_the_session_ends() {
 
 /// A question has the tool and the arguments as the model wrote them, and what a
 /// person needs beside them: the folder of a command, an `edit` and a `write`,
-/// the file that a `write` would replace, and the server and the title of a tool
-/// of an MCP server.
+/// the file that a `write` would replace, the lines that an `edit` changes, and the
+/// server and the title of a tool of an MCP server.
 #[test]
 fn a_question_says_what_it_is_about() {
     let long = "a line\n".repeat(8_000);
@@ -361,7 +361,18 @@ fn a_question_says_what_it_is_about() {
         (
             "edit",
             json!({"file_path": "old.md", "old_string": "one", "new_string": "two"}),
-            json!({"cwd": cwd}),
+            json!({"cwd": cwd, "replaces": {"text": "one\n"}}),
+        ),
+        // The line goes with its end, so the one after it changes too.
+        (
+            "edit",
+            json!({"file_path": "nine", "old_string": "line 5\n", "new_string": "five"}),
+            json!({"cwd": cwd, "replaces": {"text": "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n"}}),
+        ),
+        (
+            "edit",
+            json!({"file_path": "no-text", "old_string": "a", "new_string": "b"}),
+            json!({"cwd": cwd, "replaces": {}}),
         ),
         (
             "mcp__notes__echo",
@@ -375,7 +386,9 @@ fn a_question_says_what_it_is_about() {
     let acts = calls.iter().enumerate().map(act).chain([deltas(&["done"])]);
     let asked = waiting_for(Some(Decider::Operator), "about", acts.collect());
     std::fs::write(asked.tree.join("long"), &long).expect("written");
-    std::fs::write(asked.tree.join("no-text"), b"\xff\xfe\x00").expect("written");
+    std::fs::write(asked.tree.join("no-text"), b"\xff\xfe\x00 a").expect("written");
+    let nine = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|line| format!("line {line}\n"));
+    std::fs::write(asked.tree.join("nine"), nine.concat()).expect("written");
     asked.session.ask("go", None).expect("accepted");
     for (at, (name, arguments, beside)) in calls.iter().enumerate() {
         let id = format!("call-{at}");
@@ -390,6 +403,110 @@ fn a_question_says_what_it_is_about() {
         asked.answers(&id, Decision::Decline);
     }
     asked.settles();
+}
+
+/// The operator may save the file while a question about it waits. Their yes was to
+/// what the question said. Where that is not so any more they are asked again, also
+/// after a yes to everything, which does not hold then. The question says how often
+/// they were asked before, and what the call would do now, and the file stays as they
+/// saved it. An `edit` keeps what they changed far from its lines, so nothing is asked.
+#[test]
+fn a_question_comes_again_where_the_file_is_another_one_since() {
+    let write = |file: &str| ("write", json!({"path": file, "content": "the model's\n"}));
+    let edit = |file: &str| {
+        let arguments = json!({"file_path": file, "old_string": "two", "new_string": "2"});
+        ("edit", arguments)
+    };
+    let text = |text: &str| (text.as_bytes().to_vec(), Some(json!({ "text": text })));
+    let unseen = |bytes: &[u8]| (bytes.to_vec(), Some(json!({})));
+    let many = |line: &str| line.repeat(8_000).into_bytes();
+    // The call, its file, what that held, and each time that the operator saves it: what
+    // it holds then, and what the question that comes again says of it.
+    let cases = [
+        (
+            write("over"),
+            "over",
+            b"first\n".to_vec(),
+            vec![text("mine\n"), text("mine, once more\n")],
+        ),
+        (write("new"), "new", Vec::new(), vec![text("mine\n")]),
+        (
+            write("bytes"),
+            "bytes",
+            vec![0xff, 1],
+            vec![unseen(&[0xff, 2])],
+        ),
+        (
+            write("long"),
+            "long",
+            many("a line\n"),
+            vec![unseen(&many("a word\n"))],
+        ),
+        (
+            edit("near"),
+            "near",
+            b"one\ntwo\n".to_vec(),
+            vec![text("mine\ntwo\n")],
+        ),
+        (
+            edit("far"),
+            "far",
+            b"two\n3\n4\n5\n6\n".to_vec(),
+            vec![(b"two\n3\n4\n5\n6\nmine\n".to_vec(), None)],
+        ),
+    ];
+    let acts = (cases.iter().enumerate())
+        .map(|(at, ((name, arguments), ..))| makes(&format!("call-{at}"), name, arguments))
+        .chain([deltas(&["done"])]);
+    let asked = waiting_for(Some(Decider::Operator), "again", acts.collect());
+    let at = |file: &str| asked.tree.join(file);
+    for (_, file, held, _) in cases.iter().filter(|(_, file, ..)| *file != "new") {
+        std::fs::write(at(file), held).expect("written");
+    }
+    let session = &asked.session;
+    session.ask("go", None).expect("accepted");
+    for (n, (_, file, _, saves)) in cases.iter().enumerate() {
+        let id = format!("call-{n}");
+        assert_eq!(waiting_on(session).again, 0, "{file}");
+        let mut last = Decision::Once;
+        for (times, (mine, replaces)) in (1..).zip(saves) {
+            std::fs::write(at(file), mine).expect("written");
+            let Some(replaces) = replaces else { continue };
+            last = Decision::Decline;
+            asked.answers(&id, Decision::Session);
+            let prompt = asked_before(session, times);
+            let said: serde_json::Value = serde_json::from_str(&prompt.render()).expect("JSON");
+            assert_eq!(said["again"], json!(times), "{file}");
+            assert_eq!(said["replaces"], *replaces, "{file}");
+            assert_eq!(
+                std::fs::read(at(file)).expect("it is there"),
+                *mine,
+                "{file}"
+            );
+        }
+        asked.answers(&id, last);
+    }
+    let log = asked.settles();
+    let made: Vec<_> = lines(&log).iter().map(|line| line.reason).collect();
+    let declined = Some(log::ToolRefusal::Declined);
+    assert_eq!(made, [[declined; 5].as_slice(), &[None]].concat());
+    assert_eq!(asked.file("far"), "2\n3\n4\n5\n6\nmine\n");
+}
+
+/// The question that waits once the operator was asked `again` times before.
+fn asked_before(session: &Session<Canned>, again: u32) -> Prompt {
+    let give_up = Instant::now() + PATIENCE;
+    loop {
+        let prompt = waiting_on(session);
+        if prompt.again == again {
+            return prompt;
+        }
+        assert!(
+            Instant::now() < give_up,
+            "it does not come again: {prompt:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A call that cannot be made is no question. It fails with the words that it has
@@ -512,7 +629,8 @@ fn a_stop_and_an_end_settle_the_turn_of_a_call_that_waits() {
 }
 
 /// The operator may work on their files while a call waits. What they saved then
-/// is theirs: an undo of the turn takes back what the call did, and leaves that.
+/// is theirs: an undo of the turn takes back what the call did, and leaves that. Of
+/// the file that the call names it gives back what they saved there.
 #[test]
 fn what_the_operator_saved_while_a_call_waited_stays_at_an_undo() {
     for (name, arguments, file, done) in each_kind() {
@@ -526,10 +644,18 @@ fn what_the_operator_saved_while_a_call_waited_stays_at_an_undo() {
         std::thread::sleep(Duration::from_millis(500));
         std::fs::write(asked.tree.join("notes.md"), "mine\n").expect("written");
         std::fs::write(asked.tree.join("new.md"), "mine too\n").expect("written");
+        let names_it = ["write", "edit"].contains(&name);
+        if names_it {
+            std::fs::write(asked.tree.join(file), "mine\none\n").expect("written");
+        }
         // Nobody answers in the moment in which they save a file.
         std::thread::sleep(Duration::from_millis(100));
         let before = asked.file(file);
         asked.answers("call-1", Decision::Once);
+        if names_it {
+            asked_before(session, 1);
+            asked.answers("call-1", Decision::Once);
+        }
         asked.settles();
         assert!(
             asked.file(file).contains(done),
@@ -575,22 +701,31 @@ fn a_session_that_does_not_ask_waits_for_nothing() {
 }
 
 /// A log stops where a call had no result yet. After a yes to everything the call was
-/// made at once, so another session goes on with a turn that may have done it. After
-/// a yes to one call it may still have waited, and its message comes back unsent.
+/// made at once, so another session goes on with a turn that may have done it, also
+/// where the operator has taken the turn back in which they said it. After a yes to
+/// one call it may still have waited, and its message comes back unsent.
 #[test]
 fn a_call_without_a_result_counts_as_made_after_a_yes_to_everything_alone() {
-    for (decision, made) in [(Decision::Session, true), (Decision::Once, false)] {
+    for (decision, undone, made) in [
+        (Decision::Session, false, true),
+        (Decision::Session, true, true),
+        (Decision::Once, false, false),
+    ] {
         let acts = vec![
             vec![bash("call-1", "touch one")],
             deltas(&["Done."]),
             vec![bash("call-2", "touch two")],
             deltas(&["Done too."]),
         ];
-        let asked = waiting_for(Some(Decider::Operator), &format!("cut-{made}"), acts);
+        let name = format!("cut-{made}-{undone}");
+        let asked = waiting_for(Some(Decider::Operator), &name, acts);
         let session = &asked.session;
         session.ask("make one", None).expect("accepted");
         asked.answers("call-1", decision);
         asked.settles();
+        if undone {
+            session.undo(1, Some(Wants::Back)).expect("undone");
+        }
         session.ask("make two", None).expect("accepted");
         let calls = |log: &[Logged]| {
             let calls = log.iter().enumerate();

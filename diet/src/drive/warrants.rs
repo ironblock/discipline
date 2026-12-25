@@ -215,7 +215,7 @@ pub struct StepCall {
     /// It ran and exited non-zero, or its timeout ended it, or -- a
     /// standard tool -- it reported its own failure (#894).
     pub errored: bool,
-    /// The gate refused it or the operator declined it, or it never ran
+    /// The drive refused it or the operator declined it, or it never ran
     /// (cancelled): no output of its own.
     pub excluded: bool,
     /// The router reads it as a directory listing, which never forks.
@@ -495,7 +495,7 @@ mod tests {
             calls: vec![call("bash", "Traceback (most recent call last):")],
         };
         assert_eq!(gates(&warrants, &mut counters, &traceback), [Gate::Trouble]);
-        // ...but not one the gate refused.
+        // ...but not one that did not run.
         let refused = Step {
             said: String::new(),
             calls: vec![StepCall {

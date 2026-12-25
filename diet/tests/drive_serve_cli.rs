@@ -3411,15 +3411,18 @@ fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
     );
     let out = file_holding("offline-record", "");
     let out_path = out.0.to_string_lossy().into_owned();
-    let projected = Command::new(DRIVE)
-        .arg("record")
-        .arg("--log")
-        .arg(&drove.log.0)
-        .arg("--regimen")
-        .arg(&drove.regimen.0)
-        .args(["--out", &out_path])
-        .output()
-        .expect("diet-drive runs");
+    let projects = |log: &std::path::Path, out: &str| {
+        Command::new(DRIVE)
+            .arg("record")
+            .arg("--log")
+            .arg(log)
+            .arg("--regimen")
+            .arg(&drove.regimen.0)
+            .args(["--out", out])
+            .output()
+            .expect("diet-drive runs")
+    };
+    let projected = projects(&drove.log.0, &out_path);
     let said = String::from_utf8_lossy(&projected.stdout).into_owned();
     assert_eq!(
         projected.status.code(),
@@ -3472,6 +3475,16 @@ fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
     assert_eq!(receipt["unfilled"], gaps, "{receipt}");
     assert_eq!(report["unfilled"], gaps, "{report}");
     assert_eq!(report["record"], out_path.as_str(), "{report}");
+    // A log up to v60 can have a yes for the whole project. It is counted as one for
+    // the session.
+    let older = std::fs::read_to_string(&drove.log.0).expect("the log");
+    let older = older.replace(r#""scope":"session""#, r#""scope":"workspace""#);
+    assert!(older.contains("workspace"), "{older}");
+    let projected = projects(&file_holding("offline-older", &older).0, &out_path);
+    assert_eq!(projected.status.code(), Some(0), "{projected:?}");
+    let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
+    assert_eq!(receipt["approvals"], drove.receipt["approvals"]);
+    assert_eq!(receipt["approvals"]["session"], 1, "{receipt}");
     for path in [sidecar_path, receipt_path] {
         let _ = std::fs::remove_file(path);
     }

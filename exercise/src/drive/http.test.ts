@@ -655,9 +655,10 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     transport.watchPrompt((prompt) => seen.push(prompt));
     const write = { request: 4, id: 'call_2', name: 'write', arguments: '{"path":"a.ts","content":"x"}', cwd: '~/wt', replaces: { text: 'y' } };
     const tool = { request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', server: 'notes', title: 'Write a note' };
-    for (const prompt of [waiting, write, { ...write, id: 'call_4', replaces: {} }, tool]) last().emit('waiting', prompt);
-    expect(seen).toEqual([undefined, waiting, write, { ...write, id: 'call_4', replaces: {} }, tool]);
-    last().emit('waiting', { ...tool, cwd: 1, server: null, replaces: 'y' });
+    const prompts = [waiting, write, { ...write, replaces: { text: 'z' }, again: 1 }, { ...write, id: 'call_4', replaces: {} }, tool];
+    for (const prompt of prompts) last().emit('waiting', prompt);
+    expect(seen).toEqual([undefined, ...prompts]);
+    last().emit('waiting', { ...tool, cwd: 1, server: null, replaces: 'y', again: true });
     expect(seen.at(-1)).toEqual({ request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', title: 'Write a note' });
   });
 

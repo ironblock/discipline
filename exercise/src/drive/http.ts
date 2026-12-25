@@ -494,6 +494,7 @@ export class HttpTransport implements DriveTransport {
       ...text(said, 'server'),
       ...text(said, 'title'),
       ...(typeof replaces === 'object' && replaces !== null ? { replaces: text(replaces as Record<string, unknown>, 'text') } : {}),
+      ...(typeof said['again'] === 'number' ? { again: said['again'] } : {}),
     });
   }
 

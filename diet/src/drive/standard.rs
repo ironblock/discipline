@@ -690,13 +690,35 @@ pub fn run(name: &str, raw: &str, tools: &Tools, stop: &dyn Fn() -> bool) -> Don
     }
 }
 
-/// The file that a `write` would replace: its text, where that can be shown.
+/// What a `write` or an `edit` would replace, of a file that is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Replaced(pub Option<String>);
+pub enum Replaced {
+    /// Its text.
+    Text(String),
+    /// Text that cannot be shown: it is longer than a `read` shows, not UTF-8, or
+    /// kept from the model. This is another word once the file is another one.
+    Unseen(String),
+}
 
-/// What is known of a `write` or an `edit` without doing it: the file that a
-/// `write` would replace, where there is one. Its text can be shown where it is
-/// UTF-8, no longer than a `read` shows, and not kept from the model.
+impl Replaced {
+    fn of(bytes: &[u8]) -> Self {
+        let short = bytes.len() <= READ_MAX_BYTES;
+        let text = std::str::from_utf8(bytes).ok().filter(|_| short);
+        text.map_or_else(
+            || Self::Unseen(crate::digest::sha256_hex(bytes)),
+            |text| Self::Text(text.to_owned()),
+        )
+    }
+}
+
+/// How many lines a question shows before the ones that an `edit` changes, and
+/// after them.
+const AROUND: usize = 3;
+
+/// What is known of a `write` or an `edit` without doing it: what it would replace.
+/// That is all of the file that a `write` names, where there is one. For an `edit`
+/// it is the whole lines from the first place that it changes to the last one, with
+/// [`AROUND`] before them and after them.
 ///
 /// # Errors
 ///
@@ -709,7 +731,9 @@ pub fn ahead(
 ) -> Result<Option<Replaced>, Done> {
     let args = arguments(raw).map_err(Done::Failed)?;
     if name == EDIT {
-        return prepared(&args, tools, stop).map(|_| None);
+        let ready = prepared(&args, tools, stop)?;
+        let lines = lines_around(&ready.current, &ready.changes);
+        return Ok(Some(Replaced::of(lines)));
     }
     let (_, _, at) = target(&args, tools).map_err(Done::Failed)?;
     // Through a link to the file, as the write goes.
@@ -719,8 +743,27 @@ pub fn ahead(
     Ok(there.map(|there| {
         let short = usize::try_from(there.len()).is_ok_and(|bytes| bytes <= READ_MAX_BYTES);
         let bytes = short.then(|| read_bytes(tools, &at, stop).ok()).flatten();
-        Replaced(bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
+        bytes.map_or_else(
+            || Replaced::Unseen(format!("{} {:?}", there.len(), there.modified().ok())),
+            |bytes| Replaced::of(&bytes),
+        )
     }))
+}
+
+/// The whole lines of `bytes` that hold the ones at `at`, with [`AROUND`] before them
+/// and after them.
+fn lines_around<'a>(bytes: &'a [u8], at: &std::ops::Range<usize>) -> &'a [u8] {
+    let begins = |at: usize| {
+        let before = bytes[..at].iter().rposition(|byte| *byte == b'\n');
+        before.map_or(0, |end| end + 1)
+    };
+    let ends = |at: usize| {
+        let end = bytes[at..].iter().position(|byte| *byte == b'\n');
+        end.map_or(bytes.len(), |end| at + end + 1)
+    };
+    let from = (0..AROUND).fold(begins(at.start), |from, _| begins(from.saturating_sub(1)));
+    let to = (0..AROUND).fold(ends(at.end - 1), |to, _| ends(to));
+    &bytes[from..to]
 }
 
 /// A helper's failure as the call's result, of `kind`, or the cancel.
@@ -943,6 +986,8 @@ struct Edit<'a> {
     path: &'a str,
     at: PathBuf,
     current: Vec<u8>,
+    /// From the first place that it changes to the end of the last one.
+    changes: std::ops::Range<usize>,
     updated: Vec<u8>,
 }
 
@@ -978,8 +1023,9 @@ fn prepared<'a>(args: &'a Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Resul
             format!("Error executing edit: {why}")
         })
     })?;
-    let occurrences = found_at(&current, old.as_bytes()).len();
-    if occurrences == 0 {
+    let places = found_at(&current, old.as_bytes());
+    let occurrences = places.len();
+    let (Some(first), Some(last)) = (places.first(), places.last()) else {
         let why = format!(
             "Failed to edit, 0 occurrences found for old_string in {path}. No edits made. The \
              exact text in old_string was not found. Ensure you're not escaping content \
@@ -987,7 +1033,7 @@ fn prepared<'a>(args: &'a Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Resul
              verify."
         );
         return refused(Failure::NotFound, why);
-    }
+    };
     if !replace_all && occurrences > 1 {
         let why = format!(
             "Failed to edit. Found {occurrences} occurrences for old_string in {path} but \
@@ -1010,6 +1056,7 @@ fn prepared<'a>(args: &'a Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Resul
     Ok(Edit {
         path,
         at,
+        changes: *first..last + old.len(),
         current,
         updated,
     })
@@ -1021,6 +1068,7 @@ fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         at,
         current,
         updated,
+        ..
     } = match prepared(args, tools, stop) {
         Ok(ready) => ready,
         Err(done) => return done,

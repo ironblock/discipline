@@ -1172,14 +1172,17 @@ pub struct Prompt {
     pub arguments: String,
     /// What is said beside them.
     pub about: About,
+    /// How many times the operator was asked about the call before, and said yes to
+    /// what was not so any more by then.
+    pub again: u32,
 }
 
 /// What a question says of a call beside its tool and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum About {
     /// Of a command, a `write` or an `edit`: the folder that it runs in, as a
-    /// command's line records it, and the file that a `write` would replace,
-    /// where there is one.
+    /// command's line records it, and what a `write` or an `edit` would replace,
+    /// where there is something.
     Here(String, Option<Replaced>),
     /// Of a tool of an MCP server: the server's name, and what the server
     /// calls the tool for a person.
@@ -1200,8 +1203,14 @@ impl Prompt {
     ///
     /// - of a command, a `write` and an `edit`, the `cwd`;
     /// - of a `write` over a file that is there, `replaces`, an object with that
-    ///   file's `text`, or an empty one where the text cannot be shown;
-    /// - of a tool of an MCP server, the `server` and the tool's `title`.
+    ///   file's `text`;
+    /// - of an `edit`, `replaces` too, whose `text` is the file's own lines: whole
+    ///   ones, from the first place that it changes to the last one, with three
+    ///   before them and three after them;
+    /// - an empty object in either's place where the text cannot be shown;
+    /// - of a tool of an MCP server, the `server` and the tool's `title`;
+    /// - `again`, where the operator has said yes to the call already and what the
+    ///   question said was not so any more: how many times that was.
     #[must_use]
     pub fn value(&self) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
@@ -1212,15 +1221,21 @@ impl Prompt {
         match &self.about {
             About::Here(cwd, replaced) => {
                 put("cwd", text(cwd));
-                if let Some(Replaced(now)) = replaced {
-                    let now = now.iter().map(|now| ("text".to_owned(), text(now)));
-                    put("replaces", Value::Object(now.collect()));
+                if let Some(replaced) = replaced {
+                    let now = match replaced {
+                        Replaced::Text(now) => BTreeMap::from([("text".to_owned(), text(now))]),
+                        Replaced::Unseen(_) => BTreeMap::new(),
+                    };
+                    put("replaces", Value::Object(now));
                 }
             }
             About::Tool(server, title) => {
                 put("server", text(server));
                 put("title", text(title));
             }
+        }
+        if self.again > 0 {
+            put("again", Value::Integer(i64::from(self.again)));
         }
         Value::Object(fields)
     }
@@ -1341,6 +1356,62 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch dir");
         dir
+    }
+
+    /// A command of the model's can write the project's `.git/config`, and git runs
+    /// the programs that it names. The drive reads git by itself, outside the sandbox,
+    /// and none of them runs there: neither the one that says which files have changed,
+    /// nor the hook of a git that writes its index anew. A plain git runs both.
+    #[cfg(unix)]
+    #[test]
+    fn the_drives_own_git_runs_no_program_that_the_project_names() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = scratch("own-git");
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            git.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+            let said = git.args(args).current_dir(&tree).output();
+            assert!(said.expect("git runs").status.success(), "{args:?}");
+        };
+        // The index has the times of the file from before it is written.
+        let saved = || std::fs::write(tree.join("a"), "a\n").expect("written");
+        saved();
+        git(&["init", "--quiet"]);
+        git(&["add", "a"]);
+        git(&["commit", "--quiet", "--message", "one"]);
+        let (hooks, ran) = (tree.join(".git/named"), tree.join(".git/ran"));
+        std::fs::create_dir(&hooks).expect("a folder");
+        for name in ["fsmonitor", "post-index-change"] {
+            let at = hooks.join(name);
+            let script = format!("#!/bin/sh\necho {name} >> '{}'\n", ran.display());
+            std::fs::write(&at, script).expect("written");
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&at, runs).expect("it runs");
+        }
+        git(&["config", "core.hooksPath", &hooks.to_string_lossy()]);
+        // git gives this one to a shell.
+        let asked = format!("'{}'", hooks.join("fsmonitor").display());
+        git(&["config", "core.fsmonitor", &asked]);
+        let _ = std::fs::remove_file(&ran);
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            saved();
+            assert_eq!(porcelain(&tree), "");
+            saved();
+            for args in [&["status"][..], &["ls-files", "--others"]] {
+                let said = git_reading(&tree, args).expect("it runs");
+                assert!(said.status.success(), "{args:?}: {said:?}");
+            }
+        }
+        assert!(!ran.exists(), "{:?}", std::fs::read_to_string(&ran));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        saved();
+        git(&["status"]);
+        let ran = std::fs::read_to_string(&ran).expect("a plain git runs them");
+        for name in ["fsmonitor", "post-index-change"] {
+            assert!(ran.contains(name), "{ran}");
+        }
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     #[test]
