@@ -395,7 +395,10 @@ pub(super) fn runs<'a, S>(
 /// its path from the project folder `worktree`, or whole where it is outside it.
 pub(super) fn held(worktree: &Path, named: &str) -> String {
     let keys = Keys::of(worktree);
-    keys.named(&keys.key(named))
+    // Through a link, and under the name that it has on the disk, as the write goes.
+    let at = std::fs::canonicalize(worktree.join(named));
+    let at = at.map_or_else(|_| named.to_owned(), |at| at.to_string_lossy().into_owned());
+    keys.named(&keys.key(&at))
 }
 
 /// An `edit` or a `write` of the turn has just written the file at `path` ([`held`])

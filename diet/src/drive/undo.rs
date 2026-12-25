@@ -657,6 +657,11 @@ impl Copies {
         {
             return false;
         }
+        // git takes no file of a `.git`, and `add` leaves out what it does not take.
+        let held = self.git(&["ls-files", "-z", "--"]).argument(path).run(b"");
+        if held.is_ok_and(|held| held.stdout.is_empty()) {
+            return false;
+        }
         let Ok(tree) = self.tree(&self.index()) else {
             return false;
         };

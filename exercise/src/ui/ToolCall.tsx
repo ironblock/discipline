@@ -6,7 +6,7 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
-import { diffLines, linesSaid, newlineOnly, tally, withContext } from './diff.ts';
+import { diffLines, lastBreak, linesSaid, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
@@ -235,7 +235,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           {!open && script.length > PEEK ? <span className="ex-tool__clip">{'\n'}…</span> : null}
         </pre>
       )}
-      {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-diff__note">{newlineOnly(edit.before, edit.after)}</p> : null}
+      {edit && lastBreak(edit.before, edit.after) ? <p className="ex-diff__note">{lastBreak(edit.before, edit.after)}</p> : null}
       {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}

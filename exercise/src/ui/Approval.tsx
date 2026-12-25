@@ -5,7 +5,7 @@ import { askedOf } from '../drive/question.ts';
 import type { Asked } from '../drive/question.ts';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import type { ToolNode } from '../session/fold.ts';
-import { diffLines, newlineOnly, withContext } from './diff.ts';
+import { diffLines, lastBreak, withContext } from './diff.ts';
 import { AROUND, Diff, Written } from './FileWork.tsx';
 import { count } from './format.ts';
 import { asSentence, givenOf } from './plain.ts';
@@ -140,7 +140,7 @@ function ToChange({ prompt, asked }: Says) {
       <Whole label={`the change to ${path}`} lines={before === undefined ? lines.length : rows.length}>
         {before === undefined ? <Written lines={lines} shown={Infinity} path={path} waits /> : <Diff rows={rows} shown={Infinity} path={path} />}
       </Whole>
-      {before !== undefined && newlineOnly(before, after) ? <p>{newlineOnly(before, after)}</p> : null}
+      {before !== undefined && lastBreak(before, after) ? <p>{lastBreak(before, after)}</p> : null}
       {edit?.replaceAll ? <p>Each place in the file with that text changes.</p> : null}
       {!edit && after === '' ? <p>The file will be empty.</p> : null}
       {there !== undefined || !prompt.replaces ? null : edit ? <p>The file’s own lines cannot be shown here. A line may begin before this text, or go on after it.</p> : <p>It takes the place of all that the file holds now, which cannot be shown here.</p>}

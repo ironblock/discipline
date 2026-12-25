@@ -513,6 +513,18 @@ export const AsksToJoinLines: Story = {
   },
 };
 
+/** A line break at the end is no line of its own, so the question says what becomes of it. */
+export const AsksToTakeTheLastBreak: Story = {
+  ...asking({ name: 'write', args: { path: '.env', content: 'PORT=3' } }, { ...HERE, replaces: { text: 'PORT=2\n' } }),
+  name: 'a change to a line and to the line break after it waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual(['-PORT=2', '+PORT=3']);
+    await expect(question.textContent).toContain('The line break at the end of this text goes too.');
+    await plainly(canvasElement);
+  },
+};
+
 /** Where the file's own lines cannot be shown, the question has the words of the call, and says so. */
 export const AsksToEditUnseen: Story = {
   ...asking({ name: 'edit', args: { file_path: 'data.txt', old_string: 'line 2\n', new_string: 'second line' } }, { ...HERE, replaces: {} }),
