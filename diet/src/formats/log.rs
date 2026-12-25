@@ -523,7 +523,8 @@
 //! that fires names that line's `t` as its `queued_at`, with the same
 //! question; a v48 `queued_at` naming no unnamed `fork.queued` line is
 //! refused. One whose turn ended with no trunk answer to cut at is refused
-//! `not-a-source` at the gap, and one the session ended before is never
+//! `not-a-source` at the gap, one where a meditation has followed that
+//! answer `not-on-the-trunk`, and one the session ended before is never
 //! named. It is refused in a log that declares 47 or less. For a reader of
 //! earlier logs, the migration is nothing: a v46 or v47 fork's `queued_at`
 //! is the moment it was posted, as before.
@@ -553,9 +554,9 @@
 //! of earlier logs, the migration is nothing: their refills carried none.
 //!
 //! v44 withdraws a chip that can no longer be accepted: a `suggestion`
-//! line's `outcome` may be `withdrawn`, logged when the step the shadow
-//! would fork at left the trunk -- a refill or a tangent's close replaced
-//! it -- so that what the log offers is what the `suggestion` command
+//! line's `outcome` may be `withdrawn`, logged when a refill has followed
+//! the step the shadow would fork at, or a tangent's close has taken it off
+//! the trunk, so that what the log offers is what the `suggestion` command
 //! admits. It is refused in a log that declares 43 or less, and on a
 //! `correction` line. For a reader of earlier logs, the migration is
 //! nothing: no session declared one.
@@ -1396,8 +1397,8 @@ vocabulary! {
         NotInSource => "not-in-source",
         /// A keep in a session that keeps no working memory (v32, #1021).
         NoWorkingMemory => "no-working-memory",
-        /// An operator's fork at a line the trunk no longer holds (v32,
-        /// #1021): a meditation replaced it.
+        /// An operator's fork at a line that the trunk no longer holds, or that
+        /// a meditation has followed (v32, #1021).
         NotOnTheTrunk => "not-on-the-trunk",
         /// An operator's fork naming no pinned fork ask (v32, #1021).
         NotAPinnedAsk => "not-a-pinned-ask",
@@ -1519,8 +1520,8 @@ vocabulary! {
         Rejected => "rejected",
         /// Not answered before the turn moved on or the session ended.
         Unanswered => "unanswered",
-        /// Withdrawn unanswered (v44): the step it would fork at left the
-        /// trunk -- a refill or a tangent's close replaced it -- so it could
+        /// Withdrawn unanswered (v44): a refill has followed the step it would
+        /// fork at, or a tangent's close has taken it off the trunk, so it could
         /// no longer be accepted. A suggestion's word only; a correction is
         /// never withdrawn.
         Withdrawn => "withdrawn",

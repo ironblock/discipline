@@ -301,6 +301,19 @@
   grid-row: 1 / span 2;
 }
 
+/* What is said of the operator's fork stands between the two. */
+.ex-session__composer > .ex-session__queued {
+  grid-row: 2;
+}
+
+.ex-session__composer:has(> .ex-session__queued) > .ex-composer {
+  grid-row: 3;
+}
+
+.ex-session__composer:has(> .ex-session__queued)::before {
+  grid-row: 1 / span 3;
+}
+
 /* Fades what scrolls under the composer, as wide as the composer; a theme
    with a lit field may turn it off. The live field is repainted here too,
    fixed like the page's, so a theme that repaints its field under the
@@ -473,7 +486,7 @@
   margin: 0.8rem 1.25rem 0;
 }
 
-/* The operator's fork queued for the turn's next step (N4). */
+/* The operator's fork queued for the turn's next step (N4), or why it was not taken. */
 .ex-session__queued {
   margin: 0 0 0.25rem;
   color: var(--ink-muted);
