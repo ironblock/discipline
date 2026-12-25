@@ -63,7 +63,8 @@ impl Setup {
             model: text("model")?,
             context_window: serve.get("context_window").and_then(Value::as_u64),
             effort: text("effort"),
-            ask_first: text("approval").as_deref() == Some(ASK),
+            // A word of a person's own that says neither asks too: they meant something.
+            ask_first: serve.get("approval").is_some_and(|word| word != "none"),
             header_file: text("header_file"),
             without: Vec::new(),
         })
@@ -645,6 +646,7 @@ mod tests {
     /// Each start says whether the session asks before the model does something, as the
     /// settings hold it now, also one that goes on from a session that had it otherwise
     /// (#1251). Settings of 0.5.0 do not know it, and such a session asks before nothing.
+    /// A word that nobody knows asks.
     #[test]
     fn each_start_says_whether_the_session_asks_first() {
         let mut kept = serde_json::json!({
@@ -652,7 +654,12 @@ mod tests {
             "endpoint": "http://localhost:8000/v1",
             "model": "my-model",
         });
-        for (said, word) in [(None, "none"), (Some("ask"), "ask")] {
+        for (said, word) in [
+            (None, "none"),
+            (Some("none"), "none"),
+            (Some("ask"), "ask"),
+            (Some("always"), "ask"),
+        ] {
             if let Some(said) = said {
                 kept["approval"] = said.into();
             }

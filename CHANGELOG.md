@@ -8,9 +8,9 @@ This file says what changed in each version for a person who uses it, newest fir
 
 - **A switch to be asked first.** Turn on **Ask me before the model does something** on the setup page. Each command, each change to a file and each tool of an MCP server then waits for your yes. ([#1251](https://github.com/ironblock/discipline/issues/1251))
   - The page shows what would happen. You say yes, yes to everything in this session, or no.
-  - When you save the file while its question waits, the page asks again, and shows the change as it is now.
+  - A yes never writes over what you saved in the file while the question waited. The page asks again then, and shows the change as it is now.
   - What the model only reads does not wait.
-  - The switch is off at first, and it holds from the next session that you start.
+  - The switch is off at first. It counts once you start a session from that page.
 
 ### Changed
 
