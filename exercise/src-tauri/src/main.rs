@@ -75,7 +75,8 @@
 //! termination signal, it ends the session and leaves `serve` to write its
 //! record ([`quit`]). A person who quits, or closes the window, is asked first when
 //! the session is at something ([`may_quit`]). Nobody is asked for a signal, or when the
-//! system ends the app.
+//! system ends the app. When the app is gone without an exit, `serve` ends the session
+//! by itself, because the input that the app held open for it has ended ([`Held::of`]).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -626,6 +627,33 @@ struct Held {
     start: u64,
     listening: Option<String>,
     authorization: Option<String>,
+}
+
+impl Held {
+    /// CHILD, the sidecar of START, given the credential PAIR on its stdin when it reads
+    /// one there. `serve` then ends the session when that input ends (#1252), and it is
+    /// open for as long as this is held. So the session ends with the app, however that
+    /// ends. A profile's `serve` that has its credential from a file, or has none, reads
+    /// nothing there, and it runs on when the app is killed.
+    fn of(
+        mut child: CommandChild,
+        start: u64,
+        pair: Option<&str>,
+        authorization: Option<String>,
+    ) -> Self {
+        // One line, whose end an item of the keychain may hold. Every command serve runs is
+        // given a null stdin, so none reads there. A sidecar that is gone already says why
+        // in what it printed.
+        if let Some(pair) = pair.and_then(|pair| pair.lines().next()) {
+            let _ = child.write(&setup::held_open(pair));
+        }
+        Self {
+            child,
+            start,
+            listening: None,
+            authorization,
+        }
+    }
 }
 
 /// How long a quit waits for serve to end its session before it is killed (the
@@ -1469,7 +1497,7 @@ fn to_settings(app: &AppHandle) {
 fn start(app: &mut tauri::App) -> Result<(), String> {
     let handle = app.handle().clone();
     // A SIGTERM, SIGINT or SIGHUP exits as a quit does, so the session is
-    // ended then too; only a SIGKILL leaves it running.
+    // ended then too. After a SIGKILL, serve ends it by itself ([`Held::of`]).
     let quit = handle.clone();
     ctrlc::set_handler(move || quit.exit(0)).map_err(|why| why.to_string())?;
     #[cfg(target_os = "macos")]
@@ -1967,8 +1995,8 @@ fn diet_drive(
         .map_err(|why| format!("diet-drive could not be started: {why}"))
 }
 
-/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN its first line
-/// there; what it will say. It is held from here on, so that a quit or another
+/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN the credential that it
+/// reads there; what it will say. It is held from here on, so that a quit or another
 /// start ends it whatever it is at. The caller holds the handover.
 fn spawn(
     app: &AppHandle,
@@ -1977,19 +2005,9 @@ fn spawn(
     stdin: Option<&str>,
     authorization: Option<String>,
 ) -> Result<Receiver<CommandEvent>, String> {
-    let (events, mut child) = diet_drive(app, args)?;
-    if let Some(pair) = stdin {
-        // One line, as `--auth-stdin` reads it; every command serve runs is
-        // given a null stdin, so none reads what is left on the pipe. A sidecar
-        // that is gone already says why below, in what it printed.
-        let _ = child.write(format!("{pair}\n").as_bytes());
-    }
-    *locked(&app.state::<Sidecar>().inner().0) = Some(Held {
-        child,
-        start: mine,
-        listening: None,
-        authorization,
-    });
+    let (events, child) = diet_drive(app, args)?;
+    let held = Held::of(child, mine, stdin, authorization);
+    *locked(&app.state::<Sidecar>().inner().0) = Some(held);
     Ok(events)
 }
 
@@ -3210,13 +3228,33 @@ mod tests {
         let file = file.to_string_lossy().into_owned();
         let sh = app.shell().command("sh").args(["-c", script, &file]);
         let (events, child) = sh.spawn().expect("started");
-        let held = Held {
-            child,
-            start: 1,
-            listening: Some(at),
-            authorization: None,
-        };
+        let mut held = Held::of(child, 1, None, None);
+        held.listening = Some(at);
         (held, events)
+    }
+
+    /// The sidecar is given its credential with a NUL after it, which says that the app
+    /// holds its input open, and the input is open until the app lets go of it (#1252).
+    /// Here `sh` stands for `serve`: it writes down what it is given, and exits when its
+    /// input ends.
+    #[test]
+    fn the_sidecar_is_given_the_credential_on_an_input_that_stays_open() {
+        let given = std::env::temp_dir().join(format!("exercise-given-{}", std::process::id()));
+        for pair in ["user:pass", "user:pass\n", "user:pass\r\n"] {
+            let _ = std::fs::remove_file(&given);
+            let (held, mut events) = sidecar_of(String::new(), "cat > \"$0\"; exit 7", &given);
+            let held = Held::of(held.child, 1, Some(pair), None);
+            let give_up = later();
+            while std::fs::read(&given).ok().as_deref() != Some(b"user:pass\0") {
+                assert!(Instant::now() < give_up, "{:?}", std::fs::read(&given));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(events.try_recv().is_err(), "it goes on");
+            drop(held);
+            assert_eq!(exit_code(events), Some(7), "its input has ended");
+        }
+        std::fs::remove_file(&given).expect("removed");
     }
 
     /// The code that a sidecar exits with, and none when it is killed.
