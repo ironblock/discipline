@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "exercise",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "app.discipline.exercise",
   "build": {
     "frontendDist": "../dist/app"
