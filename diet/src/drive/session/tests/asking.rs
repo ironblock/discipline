@@ -701,22 +701,31 @@ fn a_session_that_does_not_ask_waits_for_nothing() {
 }
 
 /// A log stops where a call had no result yet. After a yes to everything the call was
-/// made at once, so another session goes on with a turn that may have done it. After
-/// a yes to one call it may still have waited, and its message comes back unsent.
+/// made at once, so another session goes on with a turn that may have done it, also
+/// where the operator has taken the turn back in which they said it. After a yes to
+/// one call it may still have waited, and its message comes back unsent.
 #[test]
 fn a_call_without_a_result_counts_as_made_after_a_yes_to_everything_alone() {
-    for (decision, made) in [(Decision::Session, true), (Decision::Once, false)] {
+    for (decision, undone, made) in [
+        (Decision::Session, false, true),
+        (Decision::Session, true, true),
+        (Decision::Once, false, false),
+    ] {
         let acts = vec![
             vec![bash("call-1", "touch one")],
             deltas(&["Done."]),
             vec![bash("call-2", "touch two")],
             deltas(&["Done too."]),
         ];
-        let asked = waiting_for(Some(Decider::Operator), &format!("cut-{made}"), acts);
+        let name = format!("cut-{made}-{undone}");
+        let asked = waiting_for(Some(Decider::Operator), &name, acts);
         let session = &asked.session;
         session.ask("make one", None).expect("accepted");
         asked.answers("call-1", decision);
         asked.settles();
+        if undone {
+            session.undo(1, Some(Wants::Back)).expect("undone");
+        }
         session.ask("make two", None).expect("accepted");
         let calls = |log: &[Logged]| {
             let calls = log.iter().enumerate();
