@@ -11645,7 +11645,7 @@ fn one_call<S: Streaming>(
         if cancel.is_asked() {
             let mut stopped = cancelled_line(shared, (turn, request), call);
             stopped.approval = line.approval;
-            return (stopped, None);
+            return (stopped, Some(CANCELLED_CALL.to_owned()));
         }
         let (line, shown) = background_call(shared, tools, line, (&run, &command));
         return still_running(tools, line, shown);

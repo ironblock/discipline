@@ -1050,9 +1050,9 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
 }
 
 /// A call that can change a file waits until the files are copied as they were
-/// before the turn. A stop reaches it there, and it never runs, in the background
-/// neither. The copies go with the session, and the ones that a killed session left
-/// as the next one starts.
+/// before the turn. A stop reaches it there, and it never runs, not in the
+/// background either. The copies go with the session, and the ones that a killed
+/// session left as the next one starts.
 #[test]
 fn a_call_waits_for_the_copies_and_can_be_stopped() {
     for step in ["makes", "starts"] {
@@ -1081,6 +1081,8 @@ fn a_call_waits_for_the_copies_and_can_be_stopped() {
         let [line] = lines(&log).try_into().expect("one line");
         assert_eq!(line.outcome, log::ToolOutcome::Cancelled, "{step}");
         assert_eq!(line.background, None, "{step}");
+        let told = line.shown.expect("what the model is told");
+        assert!(told.contains("do not retry"), "{step}: {told}");
         assert!(!files_in(&tree).contains_key("made-1.txt"), "{step}");
         drop(kept);
         rested(&session);
