@@ -195,8 +195,8 @@ pub(super) struct Files {
     asked: mpsc::Sender<Look>,
     /// How many of them it has not taken yet.
     due: usize,
-    /// How many of these are taken as a turn has ended, so that a line names what the
-    /// turn changed.
+    /// How many of these the session's end waits for: the ones by which a line will name
+    /// what a turn changed.
     compares: usize,
     /// Whether the one that the latest turn began with is among them.
     begins: bool,
@@ -204,8 +204,7 @@ pub(super) struct Files {
     late: bool,
     /// How long one waits for it ([`WAITS`]).
     pub(super) waits: (Duration, Duration),
-    /// How long the session's end waits for the ones that a line comes of
-    /// ([`AT_THE_END`]).
+    /// How long the session's end waits for those ([`AT_THE_END`]).
     pub(super) at_the_end: Duration,
     /// The latest turn's `ask` line.
     ask: u64,
@@ -249,6 +248,10 @@ enum Look {
         calls: Vec<Span>,
         wrote: Wrote,
         late: bool,
+        /// Whether the session's end waits for it. A call that was stopped while it
+        /// waited for the first state changed nothing, and of one that ran before it no
+        /// line comes.
+        compares: bool,
     },
 }
 
@@ -279,7 +282,7 @@ impl Files {
     }
 
     fn ask_for(&mut self, look: Look) {
-        let compares = matches!(look, Look::After { .. });
+        let compares = matches!(look, Look::After { compares: true, .. });
         // Its thread ends with the session alone.
         if self.asked.send(look).is_ok() {
             self.due += 1;
@@ -327,6 +330,7 @@ impl Files {
                 calls,
                 wrote,
                 late: self.late,
+                compares: !self.begins,
             });
         }
     }
@@ -452,7 +456,7 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
     };
     while let Ok(look) = asked.recv() {
         let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut begins = None;
+        let (mut begins, mut compared) = (None, false);
         let done = match look {
             Look::Before(ask) => {
                 let _ = copies.begin();
@@ -465,7 +469,9 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
                 calls,
                 wrote,
                 late,
+                compares,
             } => {
+                compared = compares;
                 if late {
                     copies.too_late();
                 }
@@ -488,7 +494,7 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
         });
         if let Some(files) = &mut state.files {
             files.due -= 1;
-            files.compares -= usize::from(begins.is_none());
+            files.compares -= usize::from(compared);
             // What an earlier turn waited for says nothing of the one that waits now.
             files.begins &= begins != Some(files.ask);
         }

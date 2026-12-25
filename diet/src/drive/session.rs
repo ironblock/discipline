@@ -7137,8 +7137,9 @@ impl<S: Streaming + 'static> Session<S> {
                 .wait_timeout_while(state, STOPS_WITHIN, run);
             state = wait.unwrap_or_else(PoisonError::into_inner).0;
         }
-        // A turn that is over says first which files it changed.
-        if state.takes_an_end() && state.settlement != Settlement::Turn {
+        // A turn that is over says first which files it changed. What still runs in the gap
+        // after it is stopped at once.
+        if state.settlement == Settlement::Awaiting {
             state = undoing::compared(&self.shared, state);
         }
         state.carry(gap, CommandKind::End);

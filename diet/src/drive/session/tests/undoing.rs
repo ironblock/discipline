@@ -1498,27 +1498,41 @@ fn a_session_that_ends_says_first_which_files_its_last_turn_changed() {
     tidy(&[&tree, &dir]);
 }
 
-/// The end waits for no copy of the files that no line comes of: a first one takes long
-/// in a large project, and a turn that ran no call changed nothing.
+/// The end waits for no copy of the files that no line comes of. A first one takes long
+/// in a large project. A turn that ran no call changed nothing until then, and neither
+/// did a call that was stopped while it waited for that copy.
 #[test]
 fn an_end_does_not_wait_for_a_copy_that_no_line_comes_of() {
-    let (tree, dir) = (scratch("undo-first-tree"), scratch("undo-first"));
-    furnished(&tree);
-    let (_, session) = told(&tree, &dir);
-    let most = Duration::from_secs(20);
-    let mut state = session.shared.lock();
-    state.files.as_mut().expect("copies").at_the_end = most;
-    drop(state);
-    let copies = the_copies(&session);
-    let kept = copies.lock().expect("no panic");
-    session.ask(&Told::to(1, ""), None).expect("accepted");
-    wait_until(&session, "the turn", settled);
-    let begun = Instant::now();
-    session.end(None).expect("ended");
-    assert!(begun.elapsed() < most / 2, "{:?}", begun.elapsed());
-    drop(kept);
-    session.end_commands();
-    tidy(&[&tree, &dir]);
+    for steps in ["", "makes"] {
+        let name = format!("undo-first-{steps}");
+        let (tree, dir) = (scratch(&format!("{name}-tree")), scratch(&name));
+        furnished(&tree);
+        let (_, session) = told(&tree, &dir);
+        let most = Duration::from_secs(20);
+        let mut state = session.shared.lock();
+        let files = state.files.as_mut().expect("copies");
+        files.at_the_end = most;
+        // A line says at once that a call waits.
+        files.waits.0 = Duration::ZERO;
+        drop(state);
+        let copies = the_copies(&session);
+        let kept = copies.lock().expect("no panic");
+        session.ask(&Told::to(1, steps), None).expect("accepted");
+        if !steps.is_empty() {
+            wait_until(&session, "the call that waits", |log| {
+                log.iter()
+                    .any(|logged| matches!(logged.event, Event::FilesAwaited { .. }))
+            });
+            session.cancel(1, None).expect("stopped");
+        }
+        wait_until(&session, "the turn", settled);
+        let begun = Instant::now();
+        session.end(None).expect("ended");
+        assert!(begun.elapsed() < most / 2, "{steps}: {:?}", begun.elapsed());
+        drop(kept);
+        session.end_commands();
+        tidy(&[&tree, &dir]);
+    }
 }
 
 /// An undo waits until the files are copied as the turn left them, however soon it
