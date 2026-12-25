@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(jq -r .version exercise/package.json)"
-          for file in diet/Cargo.toml diet/wasm/Cargo.toml exercise/src-tauri/Cargo.toml; do
+          for file in diet/Cargo.toml exercise/src-tauri/Cargo.toml; do
             if ! grep -qx "version = \"$version\"" "$file"; then
               echo "::error::$file does not name $version, the version in exercise/package.json"
               exit 1

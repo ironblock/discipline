@@ -262,7 +262,6 @@ impl Stat {
 
 /// A file's modification and inode-change times, as seconds and
 /// nanoseconds, its inode and its device.
-#[cfg(unix)]
 fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
     use std::os::unix::fs::MetadataExt as _;
     (
@@ -271,22 +270,6 @@ fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
         meta.ino(),
         meta.dev(),
     )
-}
-
-/// [`stamps`] where there is no inode (the wasm build, which runs no
-/// call): the modification time stands for both times.
-#[cfg(not(unix))]
-fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
-    let since = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .unwrap_or_default();
-    let at = (
-        i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-        i64::from(since.subsec_nanos()),
-    );
-    (at, at, 0, 0)
 }
 
 /// What a file is held by.
