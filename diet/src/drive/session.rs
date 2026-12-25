@@ -27315,7 +27315,6 @@ pub(in crate::drive) mod tests {
         let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.output_cap = cap;
         tools.recording = recording.map(Path::to_path_buf);
-        // The gate is not under test: a read of the recording runs.
         Session::open_looping(Canned::new(replies), looping(), None, tools)
     }
 
