@@ -72,7 +72,6 @@ impl Snapshot {
     }
 }
 
-#[cfg(unix)]
 fn metadata(meta: &std::fs::Metadata) -> Entry {
     use std::os::unix::fs::MetadataExt as _;
     (
@@ -80,18 +79,6 @@ fn metadata(meta: &std::fs::Metadata) -> Entry {
         meta.size(),
         i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
     )
-}
-
-#[cfg(not(unix))]
-fn metadata(meta: &std::fs::Metadata) -> Entry {
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| {
-            i128::try_from(since.as_nanos()).unwrap_or(i128::MAX)
-        });
-    (u32::from(meta.permissions().readonly()), meta.len(), mtime)
 }
 
 /// What a check or a `before` command did.
@@ -190,15 +177,9 @@ fn run(
     })
 }
 
-#[cfg(unix)]
 fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt as _;
     command.process_group(0).spawn()
-}
-
-#[cfg(not(unix))]
-fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    command.spawn()
 }
 
 /// A check's verdict, as it printed it: `{"right", "expected", "got"}`.

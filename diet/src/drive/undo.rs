@@ -257,39 +257,22 @@ impl Looked {
 }
 
 /// A file's permission bits.
-#[cfg(unix)]
 fn permissions(meta: &std::fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
     meta.permissions().mode() & 0o7777
 }
 
 /// How many names lead to a file.
-#[cfg(unix)]
 fn links(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
     meta.nlink()
 }
 
-/// The same where there are none (the wasm build, which runs no turn).
-#[cfg(not(unix))]
-fn permissions(_: &std::fs::Metadata) -> u32 {
-    0
-}
-
-#[cfg(not(unix))]
-fn links(_: &std::fs::Metadata) -> u64 {
-    1
-}
-
 /// Gives the file at `at` these permission bits.
-#[cfg(unix)]
 fn permit(at: &Path, permissions: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::set_permissions(at, std::fs::Permissions::from_mode(permissions));
 }
-
-#[cfg(not(unix))]
-fn permit(_: &Path, _: u32) {}
 
 /// Where the project's repository stands.
 #[derive(Debug, Clone, Default)]

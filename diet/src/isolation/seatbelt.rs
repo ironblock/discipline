@@ -627,19 +627,7 @@ pub(crate) fn kill_group(group: u32) {
 }
 
 /// `command` spawned leading a process group of its own.
-#[cfg(unix)]
 pub(super) fn spawn_leading_a_group(command: &mut Command) -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt as _;
     super::started(command.process_group(0))
-}
-
-/// Process groups are a Unix notion; on any other target (the wasm32 read
-/// side compiles this module) Seatbelt refuses rather than spawn a command
-/// outside a group it could later kill.
-#[cfg(not(unix))]
-pub(super) fn spawn_leading_a_group(_command: &mut Command) -> std::io::Result<Child> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Seatbelt leads each command in a process group, which exists only on Unix",
-    ))
 }
