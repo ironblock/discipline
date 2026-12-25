@@ -7137,6 +7137,11 @@ impl<S: Streaming + 'static> Session<S> {
                 .wait_timeout_while(state, STOPS_WITHIN, run);
             state = wait.unwrap_or_else(PoisonError::into_inner).0;
         }
+        // A turn that is over says first which files it changed. What still runs in the gap
+        // after it is stopped at once.
+        if state.settlement == Settlement::Awaiting {
+            state = undoing::compared(&self.shared, state);
+        }
         state.carry(gap, CommandKind::End);
         let waiting = state.waiting.as_ref().is_some_and(|w| w.answer.is_none());
         let mut stop = None;
@@ -9835,6 +9840,10 @@ fn run_calls<S: Streaming + 'static>(
             state.keep_ran_steps();
         }
         state.push(Event::TurnSettled { turn, reason });
+        // An `end` came as a call waited for the operator's yes, and the session ends here.
+        if state.ending {
+            state = undoing::compared(shared, state);
+        }
         turn_over(&shared.template, &mut state);
         pool_after_the_turn(shared, &mut state);
         drop(state);
@@ -11631,6 +11640,13 @@ fn one_call<S: Streaming>(
     let profiled = tools.confinement.isolation() != crate::isolation::Isolation::None;
     let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
     if background {
+        // A stop may have come while it waited for the copies of the files, and then
+        // nothing starts. A command in the foreground looks for that by itself.
+        if cancel.is_asked() {
+            let mut stopped = cancelled_line(shared, (turn, request), call);
+            stopped.approval = line.approval;
+            return (stopped, Some(CANCELLED_CALL.to_owned()));
+        }
         let (line, shown) = background_call(shared, tools, line, (&run, &command));
         return still_running(tools, line, shown);
     }

@@ -630,6 +630,34 @@ fn a_stop_and_an_end_settle_the_turn_of_a_call_that_waits() {
     }
 }
 
+/// Where the session ends while a call waits, it says first which files the turn had
+/// changed until then, as it does after any turn (#1261).
+#[test]
+fn an_end_while_a_call_waits_says_which_files_the_turn_had_changed() {
+    let arguments = json!({"command": "echo two >> old.md"});
+    let acts = ["call-1", "call-2"].map(|id| makes(id, "bash", &arguments));
+    let asked = waiting_for(Some(Decider::Operator), "end-files", acts.to_vec());
+    let session = &asked.session;
+    keeps_copies(session);
+    session.ask("go", None).expect("accepted");
+    asked.answers("call-1", Decision::Once);
+    assert_eq!(waiting_on(session).id, "call-2");
+    session.end(None).expect("an end reaches it");
+    let log = wait_until(
+        session,
+        "the end",
+        |log| matches!(log.last().map(|l| &l.event), Some(Event::Settled { to, .. }) if *to == Settlement::Ended),
+    );
+    let named = log.iter().find_map(|logged| match &logged.event {
+        Event::FilesChanged { turn, changes, .. } => Some((*turn, changes.clone())),
+        _ => None,
+    });
+    let (turn, changes) = named.expect("a line of the files");
+    let paths: Vec<&str> = changes.iter().map(|change| &*change.path).collect();
+    assert_eq!((turn, paths), (1, vec!["old.md"]));
+    reads_whole(session);
+}
+
 /// The operator may work on their files while a call waits. What they saved then
 /// is theirs: an undo of the turn takes back what the call did, and leaves that. Of
 /// the file that the call names it gives back what they saved there.
