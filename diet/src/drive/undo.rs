@@ -2059,6 +2059,9 @@ mod tests {
             let now = format!("{} +0000", now.expect("a time").as_secs());
             let done = Command::new("git")
                 .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+                // Its own upkeep goes on after a commit has ended, and changes the
+                // repository while a test looks at it.
+                .args(["-c", "maintenance.auto=false"])
                 .args(arguments)
                 .env("GIT_COMMITTER_DATE", now)
                 .current_dir(self.project())
