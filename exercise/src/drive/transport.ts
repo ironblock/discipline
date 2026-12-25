@@ -123,8 +123,13 @@ export interface Prompt {
   readonly arguments: string;
   /** The folder that a command runs in, or that the path of a `write` or an `edit` counts from. */
   readonly cwd?: string;
-  /** The file that a `write` would replace, where there is one: its text, where that can be shown. */
+  /**
+   * What a `write` or an `edit` would replace, where that can be shown: all of the file that is there, or the file's own
+   * lines that change, with three before them and three after them.
+   */
   readonly replaces?: { readonly text?: string };
+  /** How many times the operator was asked about it before, and what the question said was not so any more by their yes. */
+  readonly again?: number;
   /** Of a tool of an MCP server: the server's name, and what it calls the tool for a person. */
   readonly server?: string;
   readonly title?: string;

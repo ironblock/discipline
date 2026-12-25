@@ -23,6 +23,9 @@ describe('notices: a moment that waits on the operator is told once, as it begin
     expect(notices({ waiting: PROMPT }, { waiting: PROMPT })).toEqual([]);
     expect(notices({ waiting: PROMPT }, { waiting: { ...asks('bash', { command: 'pwd' }), id: 'call-2' } })).toEqual([{ title: 'a command waits for you', body: 'pwd' }]);
     expect(notices({ waiting: PROMPT }, NONE)).toEqual([]);
+    // One that comes again waits for another answer.
+    const write = asks('write', { path: 'a.ts', content: 'x' }, { replaces: {} });
+    expect(notices({ waiting: write }, { waiting: { ...write, again: 1 } })).toEqual([{ title: 'a change to a file waits for you', body: 'a.ts' }]);
   });
 
   it('tells a meditation held for the operator, and a phase move the model proposes', () => {

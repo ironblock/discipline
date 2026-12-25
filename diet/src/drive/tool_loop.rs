@@ -1172,14 +1172,17 @@ pub struct Prompt {
     pub arguments: String,
     /// What is said beside them.
     pub about: About,
+    /// How many times the operator was asked about the call before, and said yes to
+    /// what was not so any more by then.
+    pub again: u32,
 }
 
 /// What a question says of a call beside its tool and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum About {
     /// Of a command, a `write` or an `edit`: the folder that it runs in, as a
-    /// command's line records it, and the file that a `write` would replace,
-    /// where there is one.
+    /// command's line records it, and what a `write` or an `edit` would replace,
+    /// where there is something.
     Here(String, Option<Replaced>),
     /// Of a tool of an MCP server: the server's name, and what the server
     /// calls the tool for a person.
@@ -1200,8 +1203,14 @@ impl Prompt {
     ///
     /// - of a command, a `write` and an `edit`, the `cwd`;
     /// - of a `write` over a file that is there, `replaces`, an object with that
-    ///   file's `text`, or an empty one where the text cannot be shown;
-    /// - of a tool of an MCP server, the `server` and the tool's `title`.
+    ///   file's `text`;
+    /// - of an `edit`, `replaces` too, whose `text` is the file's own lines: whole
+    ///   ones, from the first place that it changes to the last one, with three
+    ///   before them and three after them;
+    /// - an empty object in either's place where the text cannot be shown;
+    /// - of a tool of an MCP server, the `server` and the tool's `title`;
+    /// - `again`, where the operator has said yes to the call already and what the
+    ///   question said was not so any more: how many times that was.
     #[must_use]
     pub fn value(&self) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
@@ -1212,15 +1221,21 @@ impl Prompt {
         match &self.about {
             About::Here(cwd, replaced) => {
                 put("cwd", text(cwd));
-                if let Some(Replaced(now)) = replaced {
-                    let now = now.iter().map(|now| ("text".to_owned(), text(now)));
-                    put("replaces", Value::Object(now.collect()));
+                if let Some(replaced) = replaced {
+                    let now = match replaced {
+                        Replaced::Text(now) => BTreeMap::from([("text".to_owned(), text(now))]),
+                        Replaced::Unseen(_) => BTreeMap::new(),
+                    };
+                    put("replaces", Value::Object(now));
                 }
             }
             About::Tool(server, title) => {
                 put("server", text(server));
                 put("title", text(title));
             }
+        }
+        if self.again > 0 {
+            put("again", Value::Integer(i64::from(self.again)));
         }
         Value::Object(fields)
     }

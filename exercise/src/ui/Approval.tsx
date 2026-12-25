@@ -72,6 +72,7 @@ export function ApprovalPrompt({ prompt, decide }: { readonly prompt: Prompt; re
       ]}
       why={refused === undefined ? undefined : asSentence(refusalOf(refused).label)}
     >
+      {prompt.again ? <p>The file has changed since you were asked. This is the change now.</p> : null}
       {prompt.server !== undefined ? <ToUse prompt={prompt} asked={asked} /> : prompt.name === 'bash' ? <ToRun prompt={prompt} asked={asked} /> : <ToChange prompt={prompt} asked={asked} />}
     </Question>
   );

@@ -37,7 +37,7 @@ function line(text: string): string {
 /** The moments that begin between `was` and `now`: each wait `now` has that `was` did not. */
 export function notices(was: Waits, now: Waits): Notice[] {
   const told: Notice[] = [];
-  if (now.waiting && (now.waiting.request !== was.waiting?.request || now.waiting.id !== was.waiting.id)) {
+  if (now.waiting && (now.waiting.request !== was.waiting?.request || now.waiting.id !== was.waiting.id || now.waiting.again !== was.waiting.again)) {
     const { label, about } = askedOf(now.waiting);
     told.push({ title: label, body: line(about) });
   }

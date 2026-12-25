@@ -10057,6 +10057,10 @@ type NotMade = Box<(ToolLine, Option<String>)>;
 /// what the question says, or what the call comes to where it cannot be made:
 /// nobody is asked about that.
 ///
+/// They may save the file while the question waits. Where the question says
+/// something else by the time of their yes, that was no yes to what the call would
+/// do now, and they are asked again.
+///
 /// # Errors
 ///
 /// The operator said no, or a stop came first.
@@ -10065,7 +10069,7 @@ fn asked_first<S: Streaming, T>(
     (tools, cancel): (&Tools, &Cancel),
     (turn, request): (u32, u64),
     call: &Call,
-    ahead: impl FnOnce() -> Result<About, T>,
+    ahead: impl Fn() -> Result<About, T>,
 ) -> Result<Yes<T>, NotMade> {
     let Some(decider) = tools.asks else {
         return Ok((None, None));
@@ -10082,21 +10086,29 @@ fn asked_first<S: Streaming, T>(
     if let Some(at) = since {
         return yes(log::ApprovalScope::Session, at);
     }
-    let about = match ahead() {
-        Ok(about) => about,
+    let mut prompt = match ahead() {
+        Ok(about) => Prompt {
+            request,
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            about,
+            again: 0,
+        },
         Err(fails) => return Ok((None, Some(fails))),
     };
-    let answer = match decider {
-        Decider::Decline => Some((Decision::Decline, 0)),
-        Decider::Operator => {
-            let prompt = Prompt {
-                request,
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-                about,
-            };
-            decided(shared, cancel, prompt)
+    let answer = loop {
+        let answer = match decider {
+            Decider::Decline => Some((Decision::Decline, 0)),
+            Decider::Operator => decided(shared, cancel, prompt.clone()),
+        };
+        let yes = matches!(answer, Some((Decision::Once | Decision::Session, _)));
+        match yes.then(&ahead) {
+            Some(Ok(about)) if about != prompt.about => {
+                prompt.about = about;
+                prompt.again += 1;
+            }
+            _ => break answer,
         }
     };
     let Some((decision, at)) = answer else {
@@ -10818,7 +10830,8 @@ fn standard_call<S: Streaming>(
     // the context.
     let file = super::standard::shown_file(&call.name, &call.arguments).filter(|_| writes);
     let held = (file.as_ref()).map(|file| undoing::held(&tools.worktree, file));
-    let _runs = writes.then(|| undoing::runs(shared, (request, &call.id), held.as_deref(), cancel));
+    let one = held.as_deref().map(|held| (held, approval.is_some()));
+    let _runs = writes.then(|| undoing::runs(shared, (request, &call.id), one, cancel));
     // A hook may refuse the call before it runs, as the call's own failure.
     let fails = if writes {
         hooks_before(tools);

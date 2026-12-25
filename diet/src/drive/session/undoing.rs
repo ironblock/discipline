@@ -332,14 +332,14 @@ impl<S> Drop for Runs<'_, S> {
 }
 
 /// The call `call` of `request` begins, which can change a file: a command, a tool
-/// of an MCP server, or an `edit` or a `write` that names the `one` that it writes.
-/// It begins once the state of the files before the turn is taken, or a stop has
-/// reached it, or it has waited too long. And it notes which files somebody changed
-/// since the last one.
+/// of an MCP server, or an `edit` or a `write` that names the `one` that it writes, and
+/// whether the operator has allowed it. It begins once the state of the files before
+/// the turn is taken, or a stop has reached it, or it has waited too long. And it notes
+/// which files somebody changed since the last one.
 pub(super) fn runs<'a, S>(
     shared: &'a Shared<S>,
     (request, call): (u64, &str),
-    one: Option<&str>,
+    one: Option<(&str, bool)>,
     cancel: &Cancel,
 ) -> Runs<'a, S> {
     let since = Instant::now();

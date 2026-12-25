@@ -289,6 +289,41 @@ test('a question takes no answer before it could be read, so a second click, fas
   await expect.poll(() => answered).toEqual(['first', 'second']);
 });
 
+test('a question that comes again is another one, also where the page hears of the answer and of it at once: it says so, and takes an answer', async () => {
+  const day = flag(4);
+  const answered: number[] = [];
+  const asks = (again: number): Prompt => ({
+    request: 3,
+    id: 'write-1',
+    name: 'write',
+    arguments: '{"path":"plan.md","content":"new\\n"}',
+    cwd: '~/projects/tally',
+    replaces: { text: again === 0 ? 'old\n' : `mine, ${again}\n` },
+    ...(again === 0 ? {} : { again }),
+  });
+  const approving = (again: number): NonNullable<SessionViewProps['approving']> => ({
+    waiting: asks(again),
+    decide: async () => {
+      answered.push(again);
+      if (again < 2) setTimeout(() => void session(day.log, { approving: approving(again + 1) }));
+      return { ok: true };
+    },
+  });
+  await session(day.log, { approving: approving(0) });
+  const says = () => document.querySelector('.ex-question')?.textContent;
+  const yes = page.getByRole('button', { name: 'Yes', exact: true });
+  expect(says()).not.toContain('since you were asked');
+  for (const again of [1, 2]) {
+    await settle(CONFIRM_AFTER_MS);
+    await userEvent.click(yes);
+    await expect.poll(says).toContain(`mine, ${again}`);
+    expect(says()).toContain('The file has changed since you were asked. This is the change now.');
+  }
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(yes);
+  await expect.poll(() => answered).toEqual([0, 1, 2]);
+});
+
 test('a line tells how long a call ran, and not how long the person thought about it', async () => {
   const day = new Day({ version: 61, levers: { approval: 'ask' } }).asks('Install it.').step({ calls: [{ name: 'bash', args: { command: 'npm install' } }] });
   const request = day.log.findLast((line) => line.kind === 'request')!.seq;

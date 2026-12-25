@@ -480,7 +480,9 @@ fn first_tools() -> Vec<Value> {
             "approve",
             "Answer for the call that waits for a yes (POST /approve). status's approval has its \
              tool and its arguments. `once` is a yes to this call, `session` is a yes to this one \
-             and to everything that comes until the session ends, and `decline` is a no.",
+             and to everything that comes until the session ends, and `decline` is a no. After a \
+             yes the same call asks again, with `again` in it, where its file is another one than \
+             the question said.",
             object(
                 json!({
                     "call": string("The waiting call's id, as status's approval names it."),
