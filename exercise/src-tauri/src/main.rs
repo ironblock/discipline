@@ -743,6 +743,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "model": kept.as_ref().map(|kept| &kept.model),
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
         "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
+        "askFirst": kept.as_ref().is_some_and(|kept| kept.ask_first),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
         "servers": servers,
         "back": back,
@@ -897,6 +898,7 @@ async fn start_session(
     model: String,
     context_window: String,
     effort: String,
+    ask_first: bool,
     servers: String,
     removed: Vec<String>,
     without: Option<Vec<String>>,
@@ -910,6 +912,7 @@ async fn start_session(
         &model,
         &context_window,
         &effort,
+        ask_first,
     )?;
     let setup = Setup {
         without: without.unwrap_or_default(),
@@ -1429,7 +1432,8 @@ fn question(work: Work) -> [&'static str; 3] {
     match work {
         Work::Turn => [
             "End the running turn?",
-            "The model is still working. Its turn stops, and what it changed in your files stays.",
+            // It works, or it waits for an answer of theirs.
+            "The model has not finished. Its turn stops, and what it changed in your files stays.",
             "End the Turn",
         ],
         Work::Command => [
@@ -2324,6 +2328,7 @@ mod tests {
             model: "my-model".to_owned(),
             context_window: None,
             effort: None,
+            ask_first: false,
             header_file: None,
             without: Vec::new(),
         }
@@ -3314,7 +3319,7 @@ mod tests {
             question(Work::Turn),
             [
                 "End the running turn?",
-                "The model is still working. Its turn stops, and what it changed in your files \
+                "The model has not finished. Its turn stops, and what it changed in your files \
                  stays.",
                 "End the Turn",
             ]

@@ -13,6 +13,7 @@ const KEPT: Kept = {
   model: 'my-model',
   contextWindow: 65_536,
   effort: null,
+  askFirst: false,
   keyFor: 'http://localhost:8000',
   servers: [],
   back: true,
@@ -75,6 +76,15 @@ describe('the setup page’s fields', () => {
     const kept: Happening = { kind: 'opened', kept: { ...KEPT, effort: 'xhigh' } };
     expect(entered(after([kept, ...answered(TWO), { kind: 'model', model: 'other' }])).effort).toBe('xhigh');
     expect(entered(after([kept, { kind: 'effort', effort: '' }])).effort).toBe('');
+  });
+
+  it('ask before nothing until the person says so, and hold what they chose the last time', () => {
+    const ask = (askFirst: boolean): Happening => ({ kind: 'ask-first', askFirst });
+    expect(entered(after([])).askFirst).toBe(false);
+    expect(entered(after([ask(true)])).askFirst).toBe(true);
+    const kept: Happening = { kind: 'opened', kept: { ...KEPT, askFirst: true } };
+    expect(entered(after([kept, ...answered(TWO), { kind: 'model', model: 'other' }])).askFirst).toBe(true);
+    expect(entered(after([kept, ask(false)])).askFirst).toBe(false);
   });
 
   it('do not pass on, or keep, what another start of the server or another server said', () => {
@@ -151,7 +161,7 @@ describe('the key that the shell is given', () => {
   });
 
   it('goes with everything else that a session is started from', () => {
-    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '', servers: '', removed: [] });
+    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '', askFirst: false, servers: '', removed: [] });
   });
 });
 

@@ -241,6 +241,16 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <span className="ex-setup__unit">tokens</span>
       </Field>
 
+      <div className="ex-setup__field">
+        <label className="ex-setup__label ex-setup__switch">
+          <input type="checkbox" checked={fields.askFirst} aria-describedby="ex-setup-ask-first-hint" onChange={(e) => happen({ kind: 'ask-first', askFirst: e.target.checked })} />
+          Ask me before the model does something
+        </label>
+        <p className="ex-setup__hint" id="ex-setup-ask-first-hint">
+          Each command, each change to a file and each tool of an MCP server then waits for your yes. What the model only reads does not wait. The choice holds from the next session that you start.
+        </p>
+      </div>
+
       <details className="ex-setup__more" open={unfolded} onToggle={(e) => unfold(e.currentTarget.open)}>
         <summary className="ex-setup__label">MCP servers</summary>
         <div className="ex-setup__field">
@@ -386,9 +396,9 @@ function pointAt(field: HTMLTextAreaElement, at: number): void {
 const BLOCK = '{"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "NAME-mcp"]}}}';
 
 /** What the field for the MCP servers is for, and what a person allows with one. */
-function serversHint({ keptServers }: Fields): string {
+function serversHint({ keptServers, askFirst }: Fields): string {
   const adds = keptServers.length === 0 ? 'An MCP server gives the model more tools. Paste the block that the page of a server gives.' : 'Paste a block here to add a server. It takes the place of a kept one with the same name.';
-  return `${adds} Each server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. The model uses its tools without asking you. Add only servers that you trust.`;
+  return `${adds} Each server is a program that runs on this computer with your own rights, and it can reach files outside the project folder.${askFirst ? '' : ' The model uses its tools without asking you.'} Add only servers that you trust.`;
 }
 
 /** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. While it runs, what may take a while, and the way to wait no longer. */
