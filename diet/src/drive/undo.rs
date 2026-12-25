@@ -250,6 +250,15 @@ impl Looked {
         })
     }
 
+    /// Whether `other` is this file at another time, under any name. Linux gives the
+    /// number of a file that is gone to the next one that somebody makes, and that one
+    /// was made later. A Mac gives each number once, and there a program can change what
+    /// a file says of when it was made.
+    fn is_the_same_as(&self, other: &Self) -> bool {
+        self.stat.inode() == other.stat.inode()
+            && (cfg!(target_os = "macos") || self.created == other.created)
+    }
+
     /// Whether it may hold something else than when it was looked at as `was`.
     fn may_differ(&self, was: &Self) -> bool {
         was.racy || self.stat != was.stat || self.permissions != was.permissions
@@ -625,11 +634,10 @@ impl Copies {
         let Some(is) = Looked::at(&self.project.join(path)) else {
             return false;
         };
-        let known = |file: &Looked| file.stat.inode() == is.stat.inode();
         let theirs = match began.files.get(path) {
             Some(was) => was.stat.bytes() != is.stat.bytes(),
             // The project has it under another spelling of its name.
-            None => !began.files.values().any(known),
+            None => !(began.files.values()).any(|file| file.is_the_same_as(&is)),
         };
         let called = |at| calls.iter().any(|(from, to)| ran(at, *from, *to));
         if !theirs
@@ -680,19 +688,22 @@ impl Copies {
         let theirs = theirs();
         let elsewhere = elsewhere(&self.project, &began, &ended.head);
         let mut changes = self.differences(&began, &ended)?;
-        let before: BTreeMap<(u64, u64), (&String, Stat)> = began
+        let before: BTreeMap<(u64, u64), (&String, &Looked)> = began
             .files
             .iter()
-            .map(|(path, file)| (file.stat.inode(), (path, file.stat)))
+            .map(|(path, file)| (file.stat.inode(), (path, file)))
             .collect();
         for change in &mut changes {
             let came = (change.is.as_ref().filter(|_| change.was.is_none()))
                 .map(|is| first((&change.path, &is.looked), (&began, &self.came), wrote));
-            let known = (came.as_ref()).and_then(|came| before.get(&came.stat.inode()));
+            let known = came.as_ref().and_then(|came| {
+                let known = before.get(&came.stat.inode());
+                known.filter(|(_, file)| file.is_the_same_as(came))
+            });
             change.moved_from = known
                 .filter(|(path, _)| !ended.files.contains_key(*path))
                 .map(|(path, _)| (*path).clone());
-            let known = known.map(|(_, stat)| *stat);
+            let known = known.map(|(_, file)| file.stat);
             let theirs = (&*theirs, &self.noted);
             let came = (known, came.as_ref());
             change.stays = judged(change, (calls, wrote), theirs, (began.at, came));
@@ -722,7 +733,7 @@ impl Copies {
         // It may be one of theirs under another spelling of its name.
         let has = |state: &State, path: &str, is: &Looked| {
             state.files.contains_key(path)
-                || (state.files.values()).any(|file| file.stat.inode() == is.stat.inode())
+                || (state.files.values()).any(|file| file.is_the_same_as(is))
         };
         let mut out = Vec::new();
         for path in wrote.keys() {
