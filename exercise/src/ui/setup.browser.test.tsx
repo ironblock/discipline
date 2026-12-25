@@ -25,7 +25,7 @@ async function mount(listModels: Shell['listModels'], over: Partial<Shell> = {})
   const started: Entered[] = [];
   const shell: Shell = {
     ...nativeShell({}),
-    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, servers: [], back: false, instead: null }),
+    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], back: false, instead: null }),
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
@@ -69,8 +69,12 @@ test('the keyboard alone goes from the first launch to a session', async () => {
   await userEvent.keyboard('{Tab}');
   expect(focused()).toBe('ex-setup-context');
   expect((document.activeElement as HTMLInputElement).value).toBe('131072');
-  await userEvent.keyboard('{Enter}');
-  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] }]);
+  // The space bar turns the switch on, and off again.
+  await userEvent.keyboard('{Tab} ');
+  const switched = document.activeElement as HTMLInputElement;
+  expect([switched.type, switched.checked]).toEqual(['checkbox', true]);
+  await userEvent.keyboard(' {Shift>}{Tab}{/Shift}{Enter}');
+  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', askFirst: false, servers: '', removed: [] }]);
 });
 
 test('a list that comes while the person is elsewhere does not take the focus', async () => {
@@ -89,7 +93,7 @@ async function withServers(block: string, kept: readonly string[] = []): Promise
   const tries: { of: string; answer: (said: Tried) => void }[] = [];
   const stops: number[] = [];
   const started = await mount(async () => LISTED, {
-    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, keyFor: null, servers: kept, back: false, instead: null }),
+    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: kept, back: false, instead: null }),
     tryServers: (of) => new Promise((resolve) => tries.push({ of, answer: resolve })),
     stopTrying: async () => void stops.push(tries.length),
   });
@@ -207,7 +211,8 @@ test('a start that stops at an MCP server leaves the focus on its button, and th
   // All twenty lines stand there, and nothing has to be scrolled inside the page.
   const wrote = document.querySelector('.ex-setup__servers pre')!;
   expect(wrote.scrollHeight).toBeLessThanOrEqual(wrote.clientHeight);
-  await expect.poll(() => start.getBoundingClientRect().bottom <= window.innerHeight && start.getBoundingClientRect().top >= 0).toBe(true);
+  // The browser scrolls by whole pixels.
+  await expect.poll(() => Math.floor(start.getBoundingClientRect().bottom) <= window.innerHeight && start.getBoundingClientRect().top >= 0).toBe(true);
   expect(started).toEqual([]);
   // The second of two presses comes while the first one's session starts.
   await userEvent.keyboard('{Enter}{Enter}');

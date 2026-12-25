@@ -7,7 +7,7 @@ import { ShellPages } from '../ui/ShellPages.tsx';
 import { contrast } from './contrast.ts';
 
 /** The first launch: nothing is kept, and there is no session to go back to. */
-const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, servers: [], back: false, instead: null };
+const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], back: false, instead: null };
 
 /** Settings…, opened over a session. */
 const FILLED: Kept = {
@@ -16,6 +16,7 @@ const FILLED: Kept = {
   model: 'my-model',
   contextWindow: 131_072,
   effort: 'low',
+  askFirst: false,
   keyFor: 'http://localhost:8000',
   servers: [],
   back: true,
@@ -122,7 +123,7 @@ export const Chosen: Story = {
     await expect(page.getByText('The server says that this model holds 131,072.')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Start session' }));
     // Nobody typed the number, so the session takes it by itself and says who gave it.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', askFirst: false, servers: '', removed: [] });
     // The window goes on to the session from here, so the page starts one alone.
     await expect(await page.findByRole('button', { name: 'Starting…' })).toHaveAttribute('aria-disabled', 'true');
   },
@@ -143,7 +144,7 @@ export const OffersMore: Story = {
     await userEvent.clear(window);
     await userEvent.type(window, '262144');
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144', effort: 'low', servers: '', removed: [] });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144', effort: 'low', askFirst: false, servers: '', removed: [] });
   },
 };
 
@@ -179,7 +180,7 @@ export const Effort: Story = {
     await userEvent.selectOptions(effort, 'Another level…');
     await userEvent.type(page.getByLabelText('Another level of effort'), 'xhigh');
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '', effort: 'xhigh', servers: '', removed: [] });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '', effort: 'xhigh', askFirst: false, servers: '', removed: [] });
   },
 };
 
@@ -191,6 +192,39 @@ export const EffortKept: Story = {
     const page = within(canvasElement);
     await expect(await page.findByLabelText('Another level of effort')).toHaveValue('xhigh');
     await expect(page.getByRole('option', { name: 'Another level…', selected: true })).toBeTruthy();
+  },
+};
+
+const ASK_FIRST = 'Ask me before the model does something';
+
+/** The switch that has a session ask before the model does something (#1251): off until the person turns it on. What the page says of the MCP servers goes with it. */
+export const AskFirst: Story = {
+  name: 'the switch to be asked first: off, and then on',
+  args: { shell: shellWith(FILLED) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    const ask = await page.findByRole('checkbox', { name: ASK_FIRST });
+    await expect(ask).not.toBeChecked();
+    await expect(ask).toHaveAccessibleDescription(
+      'Each command, each change to a file and each tool of an MCP server then waits for your yes. What the model only reads does not wait. The choice counts once you start a session from this page.',
+    );
+    const servers = () => canvasElement.querySelector('#ex-setup-servers-hint')?.textContent;
+    await expect(servers()).toContain('The model uses its tools without asking you.');
+    // Its words turn it on, as the box does.
+    await userEvent.click(page.getByText(ASK_FIRST));
+    await expect(ask).toBeChecked();
+    await expect(servers()).toMatch(/outside the project folder\. Add only servers that you trust\.$/);
+    await waitFor(async () => expect(page.getByText('The server lists 2 models.')).toBeVisible());
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith(expect.objectContaining({ askFirst: true }));
+  },
+};
+
+export const AskFirstKept: Story = {
+  name: 'the switch to be asked first is on, as it was kept',
+  args: { shell: shellWith({ ...FILLED, askFirst: true }) },
+  play: async ({ canvasElement }) => {
+    await expect(await within(canvasElement).findByRole('checkbox', { name: ASK_FIRST })).toBeChecked();
   },
 };
 
@@ -236,7 +270,7 @@ export const StartedUnasked: Story = {
     await expect(args.shell.start).not.toHaveBeenCalled();
     // Not every server lists its models, so the person may go on.
     await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '', effort: '', servers: '', removed: [] });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '', effort: '', askFirst: false, servers: '', removed: [] });
     await expect(args.shell.listModels).toHaveBeenCalledOnce();
   },
 };
@@ -272,7 +306,7 @@ export const Filled: Story = {
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
     // The window that is kept is one that the person typed.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '', removed: [] });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '', removed: [] });
   },
 };
 
@@ -321,7 +355,7 @@ export const Servers: Story = {
     await expect(page.getByText('Delete all notes')).not.toBeVisible();
     await userEvent.click(page.getByText(/2 tools, about 412 tokens/));
     await expect(page.getByText('Delete all notes')).toBeVisible();
-    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', servers: BLOCK, removed: [] }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: BLOCK, removed: [] }));
     await expect(args.shell.tryServers).toHaveBeenCalledOnce();
   },
 };
@@ -507,7 +541,7 @@ export const ServersKept: Story = {
     await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, ['web'], '131072');
     await page.findByRole('combobox', { name: 'Model' });
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', servers: BLOCK, removed: ['web'] }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: BLOCK, removed: ['web'] }));
     await expect(args.shell.tryServers).toHaveBeenCalledOnce();
   },
 };

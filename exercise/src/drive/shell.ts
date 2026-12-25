@@ -16,6 +16,8 @@ export interface Kept {
   readonly contextWindow: number | null;
   /** How much the model is asked to think, in the server's own words; null leaves it to the server. */
   readonly effort: string | null;
+  /** The session asks the person before the model does something. */
+  readonly askFirst: boolean;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
   /** The names of the MCP servers that are kept, in the place of their block. */
@@ -69,6 +71,7 @@ export interface Entered {
   readonly contextWindow: string;
   /** '' leaves it to the server. */
   readonly effort: string;
+  readonly askFirst: boolean;
   /** A block of MCP servers as it was pasted, to be kept beside the others; '' when none was. */
   readonly servers: string;
   /** The kept servers that go, by their names. */

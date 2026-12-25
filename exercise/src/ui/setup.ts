@@ -16,6 +16,8 @@ export interface Fields {
   readonly typed: boolean;
   /** The level of effort that the model is asked for; '' leaves it to the server. */
   readonly effort: string;
+  /** The session asks the person before the model does something. */
+  readonly askFirst: boolean;
   /** What the server at `endpoint` has been asked. */
   readonly asked: Asked;
   /** A block of MCP servers as it was typed or pasted, which adds to the kept ones. */
@@ -52,6 +54,7 @@ export const EMPTY: Fields = {
   contextWindow: '',
   typed: false,
   effort: '',
+  askFirst: false,
   asked: { state: 'not-asked' },
   servers: '',
   keptServers: [],
@@ -68,6 +71,7 @@ export type Happening =
   | { readonly kind: 'model'; readonly model: string }
   | { readonly kind: 'context-window'; readonly contextWindow: string }
   | { readonly kind: 'effort'; readonly effort: string }
+  | { readonly kind: 'ask-first'; readonly askFirst: boolean }
   | { readonly kind: 'asking'; readonly ask: symbol }
   | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models }
   | { readonly kind: 'servers'; readonly servers: string }
@@ -91,7 +95,7 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
 function changed(now: Fields, happening: Happening): Fields {
   switch (happening.kind) {
     case 'opened': {
-      const { folder, endpoint, model, contextWindow, effort, keyFor, servers } = happening.kept;
+      const { folder, endpoint, model, contextWindow, effort, askFirst, keyFor, servers } = happening.kept;
       return {
         ...EMPTY,
         folder,
@@ -100,6 +104,7 @@ function changed(now: Fields, happening: Happening): Fields {
         contextWindow: tokens(contextWindow),
         typed: contextWindow !== null,
         effort: effort ?? '',
+        askFirst,
         keyFor,
         keptServers: servers,
       };
@@ -119,6 +124,8 @@ function changed(now: Fields, happening: Happening): Fields {
       return { ...now, contextWindow: happening.contextWindow, typed: true };
     case 'effort':
       return { ...now, effort: happening.effort };
+    case 'ask-first':
+      return { ...now, askFirst: happening.askFirst };
     case 'asking':
       return { ...now, asked: { state: 'asking', ask: happening.ask } };
     case 'answered': {
@@ -227,9 +234,9 @@ export function isSameStart(then: Fields, now: Fields): boolean {
  * word, so it is not passed as one: the session takes its own.
  */
 export function entered(fields: Fields): Entered {
-  const { endpoint, model, contextWindow, effort, servers, removed } = fields;
+  const { endpoint, model, contextWindow, effort, askFirst, servers, removed } = fields;
   const late = fields.tried.state === 'tried' && fields.tried.said.ok ? fields.tried.said.late : undefined;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, servers, removed, ...(late ? { without: late } : {}) };
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, askFirst, servers, removed, ...(late ? { without: late } : {}) };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

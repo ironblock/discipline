@@ -142,7 +142,8 @@ this file keeps no recipe of its own.
 
 **The desktop app** (`src-tauri/`) is this page in a native window, and it
 starts `serve` itself. On its first launch it asks for a project folder and a
-model server, and it takes the MCP servers whose tools the model should have.
+model server, and it takes the MCP servers whose tools the model should have. A switch
+there has a session ask the person before the model does something.
 [`src-tauri/README.md`](src-tauri/README.md) says how to build it, what its
 menu does, and where it keeps settings, keys and sessions. It lists the
 sessions that it kept, opens an old one to read, and goes on with one in a new
