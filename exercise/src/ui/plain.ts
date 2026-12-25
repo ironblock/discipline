@@ -174,7 +174,7 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
       return { did: done, what, ended: 'what it gave was too large to keep', failed: true };
     default:
   }
-  if (file && landing(node) === 'failed') {
+  if ((node.tool === 'edit' || node.tool === 'write') && landing(node) === 'failed') {
     const why = notEdited(node);
     return { did: `Could not ${verb}`, what, ...(why !== undefined ? { ended: why } : {}), failed: true };
   }

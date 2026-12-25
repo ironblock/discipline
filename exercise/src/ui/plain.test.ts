@@ -67,6 +67,8 @@ describe('what a call did, in one line', () => {
     expect(failed('Failed to edit. Found 2 occurrences for old_string in a.ts but replace_all was not enabled.')).toEqual(['Could not edit a.ts the text to change is there more than once', '']);
     expect(failed('No changes to apply. The old_string and new_string are identical in file: a.ts')).toEqual(['Could not edit a.ts the new text is the same as the old one', '']);
     expect(failed('Error executing edit: File not found: a.ts')).toEqual(['Could not edit a.ts', 'Error executing edit: File not found: a.ts']);
+    // One that lacks what it takes says so too.
+    expect(line({ name: 'write', args: { path: 'a.ts' }, gave: "params must have required property 'content'" })).toBe('Could not write a.ts');
     expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' }, gave: MADE('b.ts') })).toBe('Wrote b.ts');
     expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
     expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
