@@ -10,6 +10,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - When the app crashes, or when you force it to quit, its session ends too. You can go on with that session at the next start. Before, the model worked on where nobody could reach it, and it could still change your files. ([#1252](https://github.com/ironblock/discipline/issues/1252))
   - The session of a `serve` profile still runs on, if the profile has its credential in a file or has none.
 - After a rebuild of the context, a side question is taken only once the model has answered again. Until then it is refused, and the page says why. Before, it was asked, and you could not go on with that session later. ([#1254](https://github.com/ironblock/discipline/issues/1254))
+- With `interview_timing = "during_turn"` in a regimen, a session could stay busy for good after a turn, and what you said next never reached the model. That happened when the context window was nearly full, and when a summary of the context failed. ([#1256](https://github.com/ironblock/discipline/issues/1256))
 
 ## [0.5.0] - 2026-12-24
 
