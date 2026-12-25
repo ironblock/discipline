@@ -270,6 +270,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     return () => clearInterval(id);
   }, [follow, running, plain]);
   const now = follow && running ? session.now + (performance.now() - receivedAt) : session.now;
+  const seen = useRef(0);
+  if (approving.waiting) seen.current = now;
+  const approval = useMemo(() => ({ ...approving, seen }), [approving]);
 
   // The operator's fork queued for the turn's next step (N4), as the log carries it (audit 7): every window, and one
   // reloaded, shows it until it fires.
@@ -667,7 +670,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
 
   return (
     <SurfaceContext.Provider value={surface}>
-    <ApprovalContext.Provider value={approving}>
+    <ApprovalContext.Provider value={approval}>
     <FilesContext.Provider value={files}>
       <TargetContext.Provider value={target}>
       {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
@@ -891,7 +894,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
               {plain ? <Status session={session} link={link} {...(linkWhy !== undefined ? { why: linkWhy } : {})} asks={approving.waiting !== undefined} now={now} playing={playing} {...(onReconnect ? { onReconnect } : {})} /> : null}
-              {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
+              {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}/${approving.waiting.again ?? 0}`} prompt={approving.waiting} decide={approving.decide} /> : null}
               {/* The fork the operator queued during the turn (N4), until it fires. */}
               {waiting && !plain ? (
                 <p className="ex-session__queued" role="status">

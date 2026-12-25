@@ -27,9 +27,10 @@ pub struct Scenario {
     /// The tools its tasks are answered through (#971), in order, each
     /// relative to the file: serve's `--answer-tool`, each.
     pub answer_tools: Vec<String>,
-    /// How a prompt waiting on the operator is answered: a `POST /approve`
-    /// scope. Absent, a prompt fails the run.
-    pub approvals: Option<String>,
+    /// How each question that waits on the operator is answered, in the order
+    /// they come: a `POST /approve` scope for each, and the last one for every
+    /// later question. With none, a question fails the run.
+    pub approvals: Vec<String>,
     /// Files the runner copies into the fresh worktree before serve starts:
     /// each path in the worktree, and its source beside the scenario.
     pub seed: BTreeMap<String, String>,
@@ -1149,7 +1150,21 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
         Some(_) => return Err(wrong_tools(&fields)),
     };
     let live_regimen = fields.maybe_text("live_regimen")?;
-    let approvals = fields.maybe_text("approvals")?;
+    // One text, or a list of them.
+    let approvals = match fields.take("approvals") {
+        None => Vec::new(),
+        Some(Value::String(scope)) => vec![Value::String(scope)],
+        Some(Value::Array(scopes)) if !scopes.is_empty() => scopes,
+        Some(_) => return Err(fields.wrong("`approvals` text or a list of texts")),
+    };
+    let answers = crate::drive::tool_loop::Decision::ALL;
+    let approvals = approvals
+        .into_iter()
+        .map(|scope| match scope {
+            Value::String(scope) if answers.iter().any(|answer| answer.tag() == scope) => Ok(scope),
+            _ => Err(fields.wrong("each of `approvals` a `POST /approve` scope")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let fixed_asks = match fields.take("fixed_asks") {
         None => Vec::new(),
         Some(Value::Array(indices)) => indices
@@ -1339,13 +1354,6 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(fields.wrong("`serve_env` an object")),
     };
-    if let Some(scope) = &approvals
-        && !crate::drive::tool_loop::Decision::ALL
-            .iter()
-            .any(|decision| decision.tag() == scope)
-    {
-        return Err(fields.wrong("`approvals` naming a `POST /approve` scope"));
-    }
     fields.done()?;
     Ok(Scenario {
         name,
@@ -1875,6 +1883,8 @@ pub struct Driver {
     voided: std::cell::Cell<Option<&'static str>>,
     /// The wraps that a run played again made (#1035).
     wraps: std::cell::RefCell<Vec<WrapAgain>>,
+    /// How many of the session's questions this has answered.
+    answered: std::cell::Cell<usize>,
 }
 
 /// A wrap that a run played again made, or could not make (#1035).
@@ -1923,6 +1933,7 @@ impl Driver {
             grades_out: None,
             voided: std::cell::Cell::new(None),
             wraps: std::cell::RefCell::default(),
+            answered: std::cell::Cell::default(),
         }
     }
 
@@ -2048,7 +2059,7 @@ impl Driver {
         &self,
         grading: &Grading,
         mut before: Option<String>,
-        (approvals, patience): (Option<&str>, std::time::Duration),
+        (approvals, patience): (&[String], std::time::Duration),
     ) -> Result<(), Failure> {
         use crate::drive::grade::{Verdict, feedback, guarded, turn_of};
         let worktree = self.grading_in()?.to_path_buf();
@@ -2271,22 +2282,24 @@ impl Driver {
             .ok_or_else(|| Failure("/state named no last_seq".to_owned()))
     }
 
-    /// Wait until the session is idle, answering each prompt that waits on
-    /// the operator with `approvals`' scope; a prompt with no scope to
-    /// answer it fails the drive, as does `patience` passing.
+    /// Wait until the session is idle, answering each question that waits on
+    /// the operator as [`Self::approved`] does; `patience` passing fails the
+    /// drive.
     fn settle(
         &self,
-        approvals: Option<&str>,
+        approvals: &[String],
         patience: std::time::Duration,
     ) -> Result<serde_json::Value, Failure> {
         let give_up = std::time::Instant::now() + patience;
         loop {
             // Each wait asks no longer than the patience left, so a short
-            // patience is not outlasted by one long wait.
+            // patience is not outlasted by one long wait. A question does not
+            // end one, so where a question can come each is short.
+            let most = if approvals.is_empty() { 30 } else { 1 };
             let left = give_up
                 .saturating_duration_since(std::time::Instant::now())
                 .as_secs()
-                .clamp(1, 30);
+                .clamp(1, most);
             let state = self.get(&format!("/wait?until=idle&timeout={left}"))?;
             if state["idle"] == true {
                 return Ok(state);
@@ -2298,20 +2311,26 @@ impl Driver {
         }
     }
 
-    /// Answer the prompt that waits on the operator in `state`, when one
-    /// does, with `approvals`' scope.
-    fn approved(&self, state: &serde_json::Value, approvals: Option<&str>) -> Result<(), Failure> {
-        let Some(prompt) = state.get("approval") else {
+    /// Answer the question that waits on the operator in `state`, when one
+    /// does, with its own of `approvals`, or the last. With none it fails the
+    /// drive.
+    fn approved(&self, state: &serde_json::Value, approvals: &[String]) -> Result<(), Failure> {
+        let Some(question) = state.get("approval") else {
             return Ok(());
         };
-        let Some(scope) = approvals else {
+        let Some(scope) = approvals.get(self.answered.get()).or(approvals.last()) else {
             return Err(Failure(format!(
-                "a command waited on the operator and the scenario names no approvals: {prompt}"
+                "a call waited on the operator and the scenario names no approvals: {question}"
             )));
         };
-        let answer = serde_json::json!({"call": prompt["id"], "scope": scope});
+        let answer = serde_json::json!({"call": question["id"], "scope": scope});
         match self.post("/approve", &answer)? {
-            (204 | 409, _) => Ok(()),
+            (204, _) => {
+                self.answered.set(self.answered.get() + 1);
+                Ok(())
+            }
+            // It waits no more: another answer or a stop came first.
+            (409, _) => Ok(()),
             (status, body) => Err(Failure(format!("{answer} was answered {status} {body}"))),
         }
     }
@@ -2322,7 +2341,7 @@ impl Driver {
     fn turn_sent(
         &self,
         (requests, asked): (u64, u64),
-        (approvals, patience): (Option<&str>, std::time::Duration),
+        (approvals, patience): (&[String], std::time::Duration),
     ) -> Result<(), Failure> {
         let give_up = std::time::Instant::now() + patience;
         let (mut sent, mut after) = (0, asked);
@@ -2500,7 +2519,7 @@ impl Driver {
         &self,
         ask: &serde_json::Value,
         refused: Option<&str>,
-        (approvals, patience): (Option<&str>, std::time::Duration),
+        (approvals, patience): (&[String], std::time::Duration),
     ) -> Result<(), Failure> {
         let Some(refused) = refused else {
             self.command(ask)?;
@@ -2669,7 +2688,7 @@ impl Driver {
 ///
 /// Returns the [`Failure`] of the first step that did not go as written: a
 /// command refused that was to be admitted or admitted that was to be
-/// refused, a pick that names no live entry, a prompt with no approvals to
+/// refused, a pick that names no live entry, a question with no approvals to
 /// answer it, a wait that timed out, or a session that never settled.
 pub fn drive(scenario: &Scenario, driver: &Driver) -> Result<Bindings, Failure> {
     drive_from(scenario, driver, (0, false, false)).map(|(bound, _)| bound)
@@ -2690,7 +2709,7 @@ pub fn drive_from(
     driver: &Driver,
     (from, reseat, seam): (usize, bool, bool),
 ) -> Result<(Bindings, Option<usize>), Failure> {
-    let approvals = scenario.approvals.as_deref();
+    let approvals = scenario.approvals.as_slice();
     let mut bound = Bindings::new();
     if seam {
         driver
@@ -4977,7 +4996,7 @@ mod tests {
         assert_eq!(read.regimen, "minimal.toml");
         assert_eq!(read.live_regimen.as_deref(), Some("../drive/floor.toml"));
         assert_eq!(read.head, "../drive/heads/floor.md");
-        assert_eq!(read.approvals.as_deref(), Some("session"));
+        assert_eq!(read.approvals, ["session"]);
         assert_eq!(
             read.seed,
             BTreeMap::from([("AGENTS.md".to_owned(), "minimal.agents.md".to_owned())])
@@ -5460,13 +5479,18 @@ mod tests {
             parse("{\"scenario\":\n\"s\"}"),
             Err(ScenarioError::Syntax(_))
         ));
-        assert!(matches!(
-            parse(&format!(
-                "{}\n",
-                r#"{"scenario":"s","regimen":"r.toml","head":"h.md","approvals":"always"}"#
-            )),
-            Err(ScenarioError::Line(1, _))
-        ));
+        let approvals = |given: &str| {
+            let header = r#"{"scenario":"s","regimen":"r.toml","head":"h.md","approvals":GIVEN}"#;
+            parse(&format!("{}\n", header.replace("GIVEN", given))).map(|read| read.approvals)
+        };
+        assert_eq!(
+            approvals(r#"["decline","once"]"#),
+            Ok(vec!["decline".to_owned(), "once".to_owned()])
+        );
+        for none in [r#""always""#, r#"["once","always"]"#, "[]", "[1]", "1"] {
+            let read = approvals(none);
+            assert!(matches!(read, Err(ScenarioError::Line(1, _))), "{none}");
+        }
     }
 
     /// What the operator does while a turn runs reads as steps: an ask that

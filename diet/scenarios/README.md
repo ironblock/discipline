@@ -27,13 +27,14 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
   - `files.awaited`: it takes a project whose first copy takes over a second.
 - **These are not in it either:**
   - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.
-  - A question before a command, and a limit on the steps of a turn. The app has neither.
+  - A limit on the steps of a turn. The app has none.
   - The older questions, after an error and after every ten steps (`trouble` and `open` in `interview_warrant`). The one after a long output (`evidence`) is asked once, because no other question runs beside the working model. The model answers it with `NONE`.
   - Answers through the record tools (`capture_modality = "tools"`), because a session answers in one way.
   - Two things that a person can do while the model works: move a running command to the background, and take back a message that the model has not read yet. A scenario has no step for them.
   - A picture that the model server refuses (`image_refused` in `request.retried`). Only a server that nobody registered is sent the message again without it.
   - A rebuild after a number of turns or at a share of the window, and a native summary (`native-summary.jsonl`).
   - What only an experiment turns on, such as `refill_session`, `sealed` and `call_changes`.
+- **The session asks before the model does something,** and three calls of turn 5 wait. The person says no to a command, yes to a new file, and yes to everything at the next command. After that no call waits, whether it changes a file or uses the MCP server's tool.
 - **Its replies are routed by `when`,** one for each request. A request that nobody wrote a reply for fails the run, and takes no other's.
 - **The prompt sizes are the script's own** (`prompt_tokens` and `cache_read_tokens`). They fill the window in the middle of turn 5, so that the context is rebuilt under the turn. In turn 10 they leave the model less room beside a question, and then too little, so that it waits.
 - **A few replies are held back** (`delay_ms`), so that something else happens before they come. The question beside the model in turn 10 takes 6 s, so that the model has to wait for it. The model's first reply takes 5 s in turn 21, in which the person speaks and asks, and up to 20 s in turn 23, which the person stops.
@@ -62,7 +63,7 @@ The format has no grammar of its own, so it has no directory under `diet/formats
 | `live_regimen` | optional | the regimen a re-fire on an endpoint runs under |
 | `head` | required | the trunk's head, relative to the file |
 | `answer_tool` | optional | the tools the tasks are answered through (#971): a file relative to the scenario, or a non-empty list of them, each passed to serve as its own `--answer-tool`, in order, on every run (below) |
-| `approvals` | optional | the `POST /approve` scope (`once`, `session`, `workspace`, `decline`) that answers each prompt; absent, a prompt fails the run |
+| `approvals` | optional | the `POST /approve` scope (`once`, `session`, `decline`) that answers each question before a call, or a list of them: one for each question in order, and the last one for every later question. Absent, a question fails the run. |
 | `seed` | optional | `{worktree path: file}`: each file, relative to the scenario, copied into the fresh worktree before serve starts (an `AGENTS.md`, say). The regimen must run commands. |
 | `fixed_asks` | optional | the asks, by their place among the asks from 0, that are fixed: an operator script (below) lists `[0]`. Every later ask was typed in answer to what the model did, so a scripted run of it is not that answer. A person who knows a later ask was written in advance adds its index. |
 | `ports` | optional | names of loopback ports reserved for each run (below) |
@@ -210,7 +211,7 @@ A task's answer comes through a tool with a schema, never parsed out of prose. T
 ```
 - **Its words are the file's.** `description` is what the model is told, and `result` what a well-formed call is shown. The engine writes only a malformed call's reason.
 - **Each is declared from the first request,** after every other tool, in the list's order, and never changed. A name a declared tool already has -- another supplied tool's among them -- is refused at start, naming it.
-- **A call runs nothing:** no gate, no confinement, no approval. It is well formed when its arguments are a JSON object holding every key the schema's top-level `required` lists, and each key it gives is of the `type` (`string`, `integer`, `number`, `boolean`, `array`, `object`) its top-level property names, when it names one. Well formed, its `tool_call` line is `ran`. Otherwise it is refused `unparsable`, and the model is shown which key is missing or mistyped. At the step limit it is refused `max_steps`, as any call is.
+- **A call runs nothing,** so nobody is asked before it. It is well formed when its arguments are a JSON object holding every key the schema's top-level `required` lists, and each key it gives is of the `type` (`string`, `integer`, `number`, `boolean`, `array`, `object`) its top-level property names, when it names one. Well formed, its `tool_call` line is `ran`. Otherwise it is refused `unparsable`, and the model is shown which key is missing or mistyped. At the step limit it is refused `max_steps`, as any call is.
 - **The answer is the call's arguments,** on its `tool_call` line and in the grade's turn file (below).
 - **The start line names them:** `answer_tools_sha256`, each file's sha256 in the list's order (log v30; a v29 log named its one file as `answer_tool_sha256`).
 - **A canned reply** calls it by name, as any tool, so a canned scenario can answer through it.
@@ -314,7 +315,6 @@ Beside it the command writes:
 - **A move with no step here is refused, naming its line, and never dropped:**
   - a stop, and a message sent while a turn ran (`steer`): a scenario has both, but each step written here runs between turns;
   - a call the operator moved to the background;
-  - approvals answered with different scopes;
   - a tangent closed with more than one ruling;
   - a meditation declared with a phase move;
   - a refused command that is not an ask;

@@ -50,7 +50,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # primitives, no default features (no `aws-lc-rs`, no logging), and the
 # Mozilla roots as `webpki-roots` ships them, so a certificate is checked the
 # same way on every machine. Twelve crates in all, measured 2026-10-10.
-# Not on wasm32: the exercise's wasm build has no sockets to put TLS on.
+# Not on wasm32: `diet/wasm`'s build has no sockets to put TLS on.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 # The authorities the operating system trusts, beside those roots, for the

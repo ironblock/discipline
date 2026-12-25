@@ -46,19 +46,14 @@ jobs:
             .
             exercise/src-tauri
 
-      # The page's shell gate needs the wasm32 target and the wasm-bindgen CLI
-      # at the version `diet/wasm` pins; the bundle needs the Tauri CLI at the
-      # version the shell's README pins. Both are read from where they are
-      # pinned, so none of them can drift.
-      - name: Add the two targets and the two pinned CLIs
+      # The bundle needs the Tauri CLI at the version the shell's README pins,
+      # and it is read from there, so the two cannot drift.
+      - name: Add the target and the pinned CLI
         run: |
           set -euo pipefail
-          rustup target add wasm32-unknown-unknown "$TARGET"
-          bindgen="$(sed -n 's/^wasm-bindgen = { version = "=\([0-9.]*\)".*/\1/p' diet/wasm/Cargo.toml)"
+          rustup target add "$TARGET"
           tauri="$(sed -n 's/.*cargo install tauri-cli --version \([0-9.]*\) --locked.*/\1/p' exercise/src-tauri/README.md | head -n 1)"
-          test -n "$bindgen"
           test -n "$tauri"
-          cargo install wasm-bindgen-cli --version "$bindgen" --locked
           cargo install tauri-cli --version "$tauri" --locked
 
       - uses: pnpm/action-setup@v4
@@ -75,7 +70,6 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --dir exercise install --frozen-lockfile
-          pnpm --dir exercise gate
           pnpm --dir exercise build:drive
           exercise/src-tauri/sidecar.sh "$TARGET"
           cd exercise/src-tauri

@@ -71,3 +71,8 @@
   color: var(--ink-faint);
   font: var(--size-chrome) / 1.4 var(--font-chrome);
 }
+
+/* The decision on a call that ran under one, and the directory it ran in: said quietly. */
+.ex-approval-chip[data-level='ok'] { color: var(--ok); }
+.ex-tool__cwd,
+.ex-tool__held { color: var(--ink-faint); }

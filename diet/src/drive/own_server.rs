@@ -540,7 +540,7 @@ mod tests {
         let declared = crate::drive::tool_loop::declared(&read)
             .expect("reads")
             .expect("it runs commands");
-        assert!(declared.approvals_off, "no command waits on a prompt");
+        assert!(!declared.asks, "nothing waits on a prompt");
         assert_eq!(declared.max_steps, None);
         let tools: Vec<String> = declared
             .surface

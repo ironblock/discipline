@@ -5,9 +5,9 @@ import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
 import { picturesIn } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
-import { usePromptOf } from './Approval.tsx';
+import { usePromptOf, useSince } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
-import { diffLines, linesSaid, newlineOnly, withContext } from './diff.ts';
+import { diffLines, lastBreak, linesSaid, withContext } from './diff.ts';
 import type { Row } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
@@ -15,7 +15,7 @@ import { count, size } from './format.ts';
 import { EarlierSessions } from './GoesOn.tsx';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, givenOf, hadBegun, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -509,12 +509,14 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   const [chosen, choose] = useState<boolean>();
   const now = useNow();
   const asks = usePromptOf(node) !== undefined;
+  const since = useSince(node, asks);
   // What is not begun is not here yet, so that each line comes in at the end and stays where it is.
   if (node.writing || node.waiting) return null;
   const deed = deedOf(node, asks);
   const open = chosen ?? target;
   const lines = linesOf(changesIn([node]));
-  const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
+  // One that never ran took no time: what passed was the person's, over the question.
+  const time = node.running ? Math.max(0, now - since) : node.outcome === 'refused' || hadBegun(node) === false ? 0 : (node.ms ?? 0);
   const wrong = deed.failed ? failureOf(node) : '';
   return (
     <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
@@ -600,13 +602,13 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
       <>
         {edit ? <Diff rows={rows} shown={all ? Infinity : FILE_PEEK} path={edit.path} {...undone} /> : <Written lines={written} shown={all ? Infinity : FILE_PEEK} path={write!.path} {...undone} />}
         {total > FILE_PEEK ? <All lines={total} open={all} onAll={setAll} /> : null}
-        {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-mark">{newlineOnly(edit.before, edit.after)}</p> : null}
+        {edit && lastBreak(edit.before, edit.after) ? <p className="ex-mark">{lastBreak(edit.before, edit.after)}</p> : null}
         {became === 'failed' ? <pre className="ex-output">{node.output}</pre> : null}
       </>
     );
   }
   const call = callOf(node.tool, node.args);
-  const text = node.served ? given(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
+  const text = node.served ? givenOf(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
   return (
     <>
       {text !== '' && (!call.known || text.includes('\n')) ? <pre>{text}</pre> : null}
@@ -617,13 +619,6 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
       </p>
     </>
   );
-}
-
-/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
-function given({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
-  const names = Object.keys(args);
-  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
-  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
 }
 
 /** What a command printed: its first lines, and all of them on asking. */

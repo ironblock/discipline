@@ -106,7 +106,6 @@ On the harness host, read from the tree, so they hold for whoever runs this:
 
 - **Rust** at the version `rust-toolchain.toml` pins (`channel`). With [rustup](https://rustup.rs) installed, the first `cargo build` fetches it.
 - **Node** at the version `exercise/package.json`'s `engines` asks for, with `npx`. It runs the stand-in model and the surface, and fetches the pinned `pnpm` itself.
-- **The wasm32 target and the pinned `wasm-bindgen` CLI**, for the surface's shell gate (step 2's `gate`): `rustup target add wasm32-unknown-unknown`, and `cargo install wasm-bindgen-cli --version <the pin> --locked`, the pin being `wasm-bindgen`'s exact version in `diet/wasm/Cargo.toml`. Without the gate built, the page does not load.
 - **A browser** for the surface, on any machine (**Three roles**). Without one, `curl` drives the session instead (**No model at hand**, below).
 - **A model server**, the floor or anything answering `…/v1/chat/completions` the same way. Without one, use the stand-in (**No model at hand**), which needs no GPU. Setup fetches the Rust toolchain, crates, npm packages and, for `verify` only, Playwright's Chromium. A drive reaches only loopback and the endpoint you name; the stand-in drive, loopback alone.
 
@@ -185,7 +184,7 @@ target/debug/diet-drive serve --endpoint "$DIET_ENDPOINT" --key-file <a file hol
 
 - **`--log`** is the session's log, written as each line is appended. It holds byte for byte what `GET /events` streams.
 - **`--record`** is the session's record, written once when the session ends. It is projected from the log, with `session.record.jsonl.unspellable.json` beside it naming what the record cannot spell. Both digests are reported on stdout. The record is read back before it is written. A row the reader proves missing (a `prefix.changed` it owes) is added as `unattributed`, and the repair is named in the sidecar's `repairs`. Any other refusal leaves the record empty and keeps the projected rows at `session.record.jsonl.refused.jsonl`, with the refusal in the sidecar and on the end line, and serve exits as for a record it could not write (#645).
-- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. For a session under the built-in regimen, the regimen is `diet/drive/own-server.toml`. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `allow`, whose pre-seeds' digests read the worktree at start and whose workspace store is not logged; `reference_modified`, whose baseline was taken at start; and, under a sandbox, `tmpdir`. Approvals are counted from the log, each decision once.
+- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. For a session under the built-in regimen, the regimen is `diet/drive/own-server.toml`. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `reference_modified`, whose baseline was taken at start; and, under a sandbox, its `tmpdir`. How you answered the questions before a call is counted from the log, each answer once.
 
 If a file already holds something, naming it empties it. The first stdout line says so (`log_truncated`, `record_truncated`), and a failure after the emptying names what it emptied. A start refused for its usage, its regimen or the engine check empties nothing: those refusals come first.
 
@@ -205,13 +204,15 @@ If a file already holds something, naming it empties it. The first stdout line s
 
 ## The model's commands
 
-A regimen that declares `allowed_commands` runs the model's `bash` calls (#298); the list is the pre-seeded session set, and `[]` pre-seeds nothing.
+A session with a `--worktree` runs the model's `bash` calls (#298). Its regimen says whether it asks you first: `approval = "ask"`, or `approval = "none"`, which is also what it does when the regimen says nothing. `--approval ask|none` beats the regimen.
 
-- **`--worktree DIR`** is required with it, absolute: where the commands run. Each runs under the regimen's confinement, opened before anything binds. `isolation = "vm"` is refused, and `isolation = "none"` needs `[limits] max_steps`.
-- **A command no approval covers waits on you**, with no timeout. `GET /events` shows it as an `event: waiting` (`request`, `id`, `command`, `cwd`, `reason`, `segments`), and `event: answered` (`request`, `id`) once decided; answer with `POST /approve` and `{"call": ID, "scope": "once"|"session"|"workspace"|"decline"}` (204, or 409 with `nothing-waiting` or `stale`). The surface (`?drive`) draws and answers it. A `cancel` or an `end` while it waits settles the call `cancelled`.
-- **Workspace approvals** are kept under `$XDG_STATE_HOME`, else `~/.local/state`, in `discipline/approvals/`, never in the worktree.
-- **What Xcode has answered** is kept beside them on a Mac, in `discipline/xcrun_db`. `git`, `cc` and other tools of Apple's ask Xcode where they are, and each answer takes seconds. A session's commands begin with the answers that are there. The missing ones are looked up in the background. You can delete the file at any time.
-- **The receipt** is written when the session ends, beside the record (or the log) as `FILE.receipt.json`: the final allow set, the denylist's digest, the decisions by scope, `approval_policy`, `lifecycle_scripts`, `env_passthrough`, and `reference_modified` for each writable git checkout.
+- **`--worktree DIR`** is absolute: where the commands run. A regimen that says `approval` needs it. Each runs under the regimen's confinement, opened before anything binds. `isolation = "vm"` is refused, and `isolation = "none"` needs `[limits] max_steps`.
+- **With `approval = "ask"`, a call waits on you**, with no timeout: each command, each `write` and `edit`, and each call to a tool of an MCP server.
+  - `GET /events` shows it as an `event: waiting`, and `GET /state` as `approval`: its `request`, `id`, `name` and `arguments`. Beside them stands the `cwd` of a command, a `write` or an `edit`. A `write` over a file has `replaces`, with that file's `text`. An `edit` has `replaces` too, with the `text` of the file's own lines from the first one that it changes to the last, and three more on each side. Where that text cannot be shown, `replaces` is empty. A server's tool has its `server` and `title`. A question that comes again, since the file was another one by your yes, says in `again` how often you were asked before.
+  - Answer with `POST /approve` and `{"call": ID, "scope": "once"|"session"|"decline"}` (204, or 409 with `nothing-waiting` or `stale`). `session` is a yes to everything until the session ends. `event: answered` (`request`, `id`) says that it is decided. The surface (`?drive`) draws and answers it.
+  - A `cancel` or an `end` while it waits settles the call `cancelled`.
+- **What Xcode has answered** is kept on a Mac in `~/.local/state/discipline/xcrun_db`, unless a command could write there. It is under `$XDG_STATE_HOME` instead when the regimen's `env_passthrough` names that variable. `git`, `cc` and other tools of Apple's ask Xcode where they are, and each answer takes seconds. A session's commands begin with the answers that are there. The missing ones are looked up in the background. You can delete the file at any time.
+- **The receipt** is written when the session ends, beside the record (or the log) as `FILE.receipt.json`: how you answered the questions before a call (`approvals`), `env_passthrough`, and `reference_modified` for each writable git checkout.
 
 ## 2. Start the surface
 
@@ -219,11 +220,8 @@ From the repository root, once per checkout, install the surface's dependencies,
 
 ```
 npx --yes pnpm@11.20.0 -C exercise install
-npx --yes pnpm@11.20.0 -C exercise gate
 DIET_DRIVE=http://127.0.0.1:7801 DIET_DRIVE_AUTH_FILE=~/.config/discipline/drive.auth npx --yes pnpm@11.20.0 -C exercise dev
 ```
-
-`gate` builds `diet`'s shell gate to wasm (`exercise/src/gate/wasm/`), which every page imports; it needs the wasm32 target and the pinned `wasm-bindgen` CLI (**What you need**). Run it once per checkout, and again after `diet/wasm` changes. Without it the page shows Vite's error that `./wasm/diet_wasm.js` cannot be resolved.
 
 Open `http://localhost:5173/?drive` in the browser. From another machine, open it through the tunnel (**Three roles**). The surface's dev server proxies `/events`, `/commands`, `/approve`, `/files`, `/models`, `/paths` and `/slash-commands` to `serve` (`exercise/vite.config.ts`), so the browser reaches `serve` only through the surface, and both stay on loopback.
 
@@ -243,7 +241,6 @@ Step 2's dev server is for working on the surface. To drive with `serve` alone, 
 
 ```
 npx --yes pnpm@11.20.0 -C exercise install
-npx --yes pnpm@11.20.0 -C exercise gate
 npx --yes pnpm@11.20.0 -C exercise build:drive
 ```
 
@@ -403,7 +400,7 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 
 After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
 
-`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
+`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no question before it. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
 
 `{"kind":"undo","turn":<n>}` takes back turn n, the last one, between two turns. The conversation is as it was before that turn, and so is each file that the turn changed and nobody has changed since. The `turn.undone` line that it answers with says which files went back and which stay.
 
@@ -436,8 +433,8 @@ curl -s 'http://127.0.0.1:7801/wait?until=idle&timeout=120'
 
 To rehearse a session that runs commands, with approvals and a record, use the rehearsal regimen [`replay.toml`](replay.toml) against `diet-drive replay`. It plays two captures of one real llama.cpp session, byte for byte. Every ask is answered with a `bash` call of `ls | wc -l`, and once the call's output comes back, with that session's answer, which settles `final`.
 
-- `ls` is in the regimen's allowed set and `wc` is not, so the first call waits on you: the surface's approval prompt, or `POST /approve`.
-- Approve it for the session or the workspace, and later calls run without asking. Decline it, and the model is told so and answers anyway.
+- The regimen says `approval = "ask"`, so the first call waits on you: the surface's question, or `POST /approve`.
+- Say yes to everything, and later calls run without asking. Say no, and the model is told so and answers anyway.
 - The record carries `turn`, `tool_call` and `response` rows with the captures' counts.
 
 The words are the captures', whatever you ask. `diet-drive replay --answers` serves one captured answer for every request instead, with no call.

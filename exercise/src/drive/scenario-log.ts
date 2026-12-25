@@ -135,8 +135,11 @@ const BUILD = new Set(['build_commit', 'build_dirty']);
  * flight (`trunk.waited`, #782). */
 const CLOCK = new Set(['wait_ms']);
 
-/** Fields that are a time on the session's clock, as `t` is: when a line was written, or a queued question was posted. */
-const TIMES = new Set(['t', 'opened', 'queued_at']);
+/** Fields that are a time on the session's clock, as `t` is: when a line was written, a queued question was posted, or a
+ * person said yes to a call (in its `approval`). */
+const TIMES = new Set(['t', 'opened', 'queued_at', 'decided_at']);
+/** What an object holds beside its times. */
+const untimed = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => !TIMES.has(key)));
 
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
@@ -196,7 +199,9 @@ export function byLane(lines: readonly LogLine[]): Record<string, readonly unkno
           ? `${laneOf.get(value)!}#${place.get(value)!}`
           : named && target !== undefined && laneOf.has(target)
             ? `${named[1]}:${laneOf.get(target)!}#${place.get(target)!}`
-            : value;
+            : key === 'approval' && typeof value === 'object' && value !== null
+              ? untimed(value)
+              : value;
     }
     (lanes[laneOf.get(line.seq)!] ??= []).push(compared);
   }

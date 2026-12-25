@@ -92,7 +92,7 @@ Pi and OpenCode are independent harnesses.
 | | Pi | OpenCode 2 | Qwen Code | diet/exercise |
 |---|---|---|---|---|
 | **MCP, skills, commands, plugins, hooks** | all, as TypeScript extensions with `pi.on()` hooks; MCP exposed through `codemode` (`pi:packages/coding-agent/docs/mcp.md:189-200`, `docs/extensions.md:95-105`) | MCP tools advertised (`oc:packages/core/src/tool/mcp.ts:40-43`), skills, commands, agents, plugins, and session hooks (`packages/core/src/session/model-request.ts:305-309`, `packages/core/src/plugin/optimize.ts:88-90`) | MCP, extensions (Claude, Gemini and Qoder converters), commands, skills, subagents, hooks (`qc:hooks/types.ts:24-44`) | the tools of MCP servers, which the operator names with `serve --mcp` (#1184, `ours:diet/src/drive/mcp_servers.rs`), and a person's commands (`ours:diet/src/drive/slash.rs`); else none (3) |
-| **permissions** (out of scope, going away, #540) | none per call (`pi:packages/coding-agent/docs/security.md:3`) | allow/ask/deny rules, last match wins (`migrate:96-125`) | `plan`, `default`, `auto-edit`, `auto`, `yolo` (`qc:config/approval-mode.ts:7-13`) | denylist + operator prompt (`ours:diet/src/drive/shell_gate.rs:1-12`); #540 removes it (3) |
+| **permissions** (out of scope) | none per call (`pi:packages/coding-agent/docs/security.md:3`) | allow/ask/deny rules, last match wins (`migrate:96-125`) | `plan`, `default`, `auto-edit`, `auto`, `yolo` (`qc:config/approval-mode.ts:7-13`) | none, or a question before each command, `write`, `edit` and call to an MCP server's tool, until a yes to everything (`APPROVAL` in `ours:diet/src/drive/tool_loop.rs`) (3) |
 
 ## How each harness talks to Qwen3.8
 

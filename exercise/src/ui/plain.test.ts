@@ -4,6 +4,7 @@ import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-g
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
+import yesTo from '../../../diet/formats/log/fixtures/valid/what-the-operator-said-yes-to.jsonl?raw';
 import { AUTHORED } from '../drive/examples.ts';
 import type { LogLine, McpServer } from '../drive/log.ts';
 import { placed } from '../drive/recorded.ts';
@@ -66,6 +67,8 @@ describe('what a call did, in one line', () => {
     expect(failed('Failed to edit. Found 2 occurrences for old_string in a.ts but replace_all was not enabled.')).toEqual(['Could not edit a.ts the text to change is there more than once', '']);
     expect(failed('No changes to apply. The old_string and new_string are identical in file: a.ts')).toEqual(['Could not edit a.ts the new text is the same as the old one', '']);
     expect(failed('Error executing edit: File not found: a.ts')).toEqual(['Could not edit a.ts', 'Error executing edit: File not found: a.ts']);
+    // One that lacks what it takes says so too.
+    expect(line({ name: 'write', args: { path: 'a.ts' }, gave: "params must have required property 'content'" })).toBe('Could not write a.ts');
     expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' }, gave: MADE('b.ts') })).toBe('Wrote b.ts');
     expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
     expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
@@ -88,6 +91,28 @@ describe('what a call did, in one line', () => {
     expect(ended({ outcome: 'refused', reason: 'declined' })).toEqual(['you said no', true]);
     // One that this page has no words for is said as the log names it, and not hidden.
     expect(ended({ outcome: 'refused', reason: 'on_the_moon' })[0]).toContain('on_the_moon');
+  });
+
+  it('says what waits for a yes, and what became of each call after a yes and after a no', () => {
+    expect(line({ name: 'bash', args: { command: 'npm install' } }, true)).toBe('Wants to run npm install');
+    expect(line({ name: 'edit', args: { file_path: 'a.ts', old_string: 'x', new_string: 'y' } }, true)).toBe('Wants to edit a.ts');
+    expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' } }, true)).toBe('Wants to write b.ts');
+    const session = fold(yesTo.trimEnd().split('\n').map((l) => JSON.parse(l) as LogLine));
+    const told = tools(session).map((node) => {
+      const { did, tool, what, ended } = deedOf(node);
+      return [did, tool?.title, what, ended].filter((part) => part).join(' ');
+    });
+    expect(told).toEqual([
+      'Did not run rm -r old you said no',
+      'Did not write TODO.md you said no',
+      'Edited notes.txt',
+      'Ran ls',
+      'Used Write a note Buy bread.',
+      'Wrote TODO.md',
+    ]);
+    const served = tools(session)[4]!;
+    expect(deedOf({ ...served, running: true }, true)).toMatchObject({ did: 'Wants to use', tool: { title: 'Write a note', server: 'notes' } });
+    expect(deedOf({ ...served, outcome: 'refused', refusal: 'declined' })).toMatchObject({ did: 'Did not use', ended: 'you said no' });
   });
 
   it('says that a call ran only where the drive began it: a stop, a refusal or a cut-off answer may come first', () => {
@@ -147,6 +172,16 @@ describe('what a call did, in one line', () => {
     // A name that no server has is as the model wrote it, and only a server's tool is read for such words.
     expect(said('mcp__notes__fnd', { outcome: 'refused', reason: 'unknown_tool' })[0]).toBe('Did not use mcp__notes__fnd there is no such tool');
     expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
+  });
+
+  it('says that a server’s tool did nothing where nobody had said yes to it, in a session that asks', () => {
+    const stopped = (more: Record<string, unknown>) => {
+      const day = new Day({ ...SERVERS, version: 61, levers: { approval: 'ask' } }).asks('Go on.');
+      return deedOf(tools(day.step({ calls: [{ name: 'mcp__notes__add', args: { text: 'milk' }, gave: { outcome: 'cancelled', ...more } }] }).session())[0]!).did;
+    };
+    expect(stopped({})).toBe('Did not use');
+    // After a yes, a part of it may be done.
+    expect(stopped({ approval: { scope: 'once', decided_at: 9_000 } })).toBe('Did not finish');
   });
 
   it('shows a part of a long output without the notice on it, which tells the model how to read the rest', () => {

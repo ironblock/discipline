@@ -47,12 +47,14 @@ const LEVERS: readonly { readonly lever: Exclude<keyof Levers, 'table'>; readonl
     label: 'approvals',
     title: (s) =>
       s === 'off'
-        ? 'approvals off: every command ran with no gate decision and no prompt; the sandbox still confined it'
-        : s === 'gate'
-          ? 'the gate decided each command: pre-seeded, approved by the operator, or refused'
-          : s === 'no commands'
-            ? 'this session runs no commands: its regimen declares none, so there is nothing to approve'
-            : 'this log does not declare the approval lever',
+        ? 'approvals off: the session asks before nothing; the sandbox still confines each command'
+        : s === 'ask'
+          ? 'the session asks you before each command, each change to a file and each call to a tool of an MCP server, until you say yes to everything'
+          : s === 'gate'
+            ? 'the gate decided each command: pre-seeded, approved by the operator, or refused'
+            : s === 'no commands'
+              ? 'this session runs no commands: its regimen declares none, so there is nothing to approve'
+              : 'this log does not declare the approval lever',
   },
   { lever: 'forkDelivery', label: 'fork delivery', title: (s) => (s === undefined ? 'this log does not declare how a fork’s result reaches the trunk' : 'how a fork’s result reaches the trunk') },
   { lever: 'reasoning', label: 'reasoning', title: (s) => (s === undefined ? 'this log does not declare the reasoning state it sent' : 'the reasoning state sent on every request') },

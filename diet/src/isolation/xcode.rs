@@ -14,7 +14,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-use super::policy::Policy;
+use super::policy::{Policy, canonical_prefix, resolved};
 
 /// The file's name, which is also that of the variable that says where it is.
 const FILE: &str = "xcrun_db";
@@ -44,12 +44,16 @@ const TOOLS: [&str; 20] = [
     "dsymutil",
 ];
 
-/// Give the session of `policy` the answers that are kept in the directory `kept`.
-/// What is missing there is asked for beside the session, which waits for none of it.
-pub fn answers_for(policy: &Policy, kept: &Path) {
+/// Give the session of `policy`, whose commands run in `worktree`, the answers that are
+/// kept in the directory `kept`. What is missing there is asked for beside the session,
+/// which waits for none of it. Nothing is done where a command could write there.
+pub fn answers_for(policy: &Policy, worktree: &Path, kept: &Path) {
     let Some(tmpdir) = &policy.tmpdir else {
         return;
     };
+    if in_reach(policy, worktree, kept) {
+        return;
+    }
     let (kept, given) = (kept.join(FILE), Path::new(tmpdir).join(FILE));
     let _ = std::fs::copy(&kept, &given);
     let environment = super::passed(&policy.environment, std::env::vars_os());
@@ -64,6 +68,16 @@ pub fn answers_for(policy: &Policy, kept: &Path) {
             String::from_utf8(said).ok()
         });
     });
+}
+
+/// Whether a command could write in the directory `kept`. What is asked for is asked
+/// outside the sandbox, and there `xcrun` runs what that file names.
+fn in_reach(policy: &Policy, worktree: &Path, kept: &Path) -> bool {
+    let kept = canonical_prefix(kept);
+    let writable = policy.writable.iter().map(|dir| resolved(dir));
+    std::iter::once(canonical_prefix(worktree))
+        .chain(writable)
+        .any(|dir| kept.starts_with(dir))
 }
 
 /// Ask with `run` for each tool that the file `kept` has no answer for. The session's
@@ -189,6 +203,22 @@ mod tests {
             assert_eq!(mac.session(chosen), ["xcode-select -p"]);
         }
         assert!(!mac.given().exists());
+    }
+
+    /// Where a command could write the kept file, it would choose what runs outside the
+    /// sandbox: in the project folder, and in a folder that the regimen opens. The
+    /// file's folder may be yet to be made.
+    #[test]
+    fn a_kept_file_that_a_command_could_write_is_not_used() {
+        let mac = Mac::make("reach");
+        let mut policy = Policy::unconfined();
+        let reached = |policy: &Policy, worktree: &str| {
+            in_reach(policy, &mac.0.join(worktree), &mac.0.join("kept/new"))
+        };
+        assert!(!reached(&policy, "session"));
+        assert!(reached(&policy, "kept"));
+        policy.writable = vec![mac.0.join("kept").to_string_lossy().into_owned()];
+        assert!(reached(&policy, "session"));
     }
 
     /// A command of the session can put a link where the drive is about to write. What

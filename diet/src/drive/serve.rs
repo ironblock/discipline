@@ -68,16 +68,17 @@
 //!   names them, `{"stray_keys": [...]}`. An ask may carry
 //!   `"scoping": true`, the operator's mark that warrants the capture gap's
 //!   fork (#374); its `ask` line carries it.
-//! * `POST /approve` takes `{"call": <id>, "scope": once|session|workspace|
-//!   decline}`, the operator's answer to the prompt waiting on that call
-//!   (#298 point 8): `204`, or `409` with its tag (`nothing-waiting`,
-//!   `stale`; `not-standing`, `no-store` beside them), logging nothing.
-//!   Beside the log's lines `/events` carries two named events with no
+//! * `POST /approve` takes `{"call": <id>, "scope": once|session|decline}`,
+//!   the operator's answer to the prompt waiting on that call (#298 point 8):
+//!   `204`, or `409` with its tag (`nothing-waiting`, `stale`), logging
+//!   nothing. A `session` answers for everything that comes until the session
+//!   ends. Beside the log's lines `/events` carries two named events with no
 //!   `id:`, never logged (#389, ruled 5982826097, as #400's surface reads
-//!   them): `waiting` `{request, id, command, cwd, reason, segments}`, re-sent
-//!   after the history on every connect while it waits, and `answered`
-//!   `{request, id}` once the operator decides. The log (v4) records the
-//!   decision on the call's own `tool_call` line.
+//!   them): `waiting`, re-sent after the history on every connect while it
+//!   waits, and `answered` `{request, id}` once the operator decides.
+//!   `waiting` has the `request`, `id`, `name` and `arguments` of the call, and
+//!   what is said beside them ([`super::tool_loop::Prompt::value`]). The log
+//!   (v4) records the decision on the call's own `tool_call` line.
 //! * `POST /files` takes a PNG's raw bytes as `image/png` (#513): `200`
 //!   `{"sha256", "bytes"}`, `400` without the PNG signature, `413` past
 //!   `attach::MAX_BYTES`. The bytes are held for the session and, with a
@@ -3253,7 +3254,6 @@ mod tests {
     #[test]
     fn a_reader_filters_events_by_kind_and_elides_the_confinement_argv() {
         use crate::drive::session::tests::{bash, looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-events-filter");
@@ -3262,13 +3262,7 @@ mod tests {
             Canned::new([vec![bash("call-1", "touch a")], deltas(&["ok"])]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -4812,17 +4806,15 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn a_waiting_prompt_is_shown_on_events_and_answered_by_post_approve() {
-        use crate::drive::session::tests::{bash, lines, looping, tools};
-        use crate::drive::tool_loop::Decider;
+        use crate::drive::session::tests::{asking, bash, lines, looping};
         use crate::drive::tool_loop::tests::scratch;
-        use crate::isolation::Confinement;
         let tree = scratch("serve-approve");
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let session = Arc::new(Session::open_looping(
             Canned::new([vec![bash("call-1", "touch a")], deltas(&["ok"])]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
+            asking(&tree),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -4858,26 +4850,17 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split('\n').next())
             .expect("the prompt's data line");
-        // The wire shape #400's surface reads (`exercise/src/drive/http.ts`,
-        // `#waiting`; ruled at #389 5982826097 point 2, with `shape` added so
-        // the surface shows what a standing approval covers): exactly these
-        // keys.
+        // The wire shape that the surface reads (`exercise/src/drive/http.ts`,
+        // `#waiting`): exactly these keys.
         let prompt: serde_json::Value = serde_json::from_str(shown).expect("JSON");
         assert_eq!(
             prompt,
             serde_json::json!({
                 "request": prompt["request"].as_u64().expect("a request number"),
                 "id": "call-1",
-                "command": "touch a",
+                "name": "bash",
+                "arguments": r#"{"command":"touch a"}"#,
                 "cwd": "~/git/a-worktree",
-                "reason": "not_approved",
-                "segments": [{
-                    "text": "touch a",
-                    "shape": "touch",
-                    "program": "touch",
-                    "verdict": "prompt",
-                    "why": "not_approved",
-                }],
             })
         );
         let logged = session.events_from(0).len();
@@ -4885,6 +4868,13 @@ mod tests {
             reader.data().len(),
             logged + 1,
             "every log line, and the prompt beside them"
+        );
+        // A page that is loaded again is shown it again.
+        let mut again = Client::send(&server, &events_request(&server, "", ""));
+        assert!(
+            again.read_until(|read| read.contains(&format!("event: waiting\ndata: {shown}\n"))),
+            "the prompt was not shown again: {}",
+            again.read
         );
 
         assert_eq!(
@@ -5106,7 +5096,6 @@ mod tests {
     #[test]
     fn with_tools_on_the_refill_preview_is_the_refill() {
         use crate::drive::session::tests::{bash, interviewing, looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-preview-with-tools");
@@ -5121,13 +5110,7 @@ mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         ));
@@ -5194,7 +5177,6 @@ mod tests {
     #[test]
     fn hidden_shadows_stay_off_events_and_line() {
         use crate::drive::session::tests::{bash, interviewing, looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-hidden-shadows");
@@ -5212,13 +5194,7 @@ mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         ));
@@ -5477,17 +5453,15 @@ mod tests {
     /// returns with none.
     #[test]
     fn a_pending_approval_shows_in_state() {
-        use crate::drive::session::tests::{bash, looping, tools};
-        use crate::drive::tool_loop::Decider;
+        use crate::drive::session::tests::{asking, bash, looping};
         use crate::drive::tool_loop::tests::scratch;
-        use crate::isolation::Confinement;
         let tree = scratch("serve-state-approval");
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let session = Arc::new(Session::open_looping(
             Canned::new([vec![bash("call-1", "touch a")], deltas(&["ok"])]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
+            asking(&tree),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -5499,7 +5473,8 @@ mod tests {
         let (_, state) = get_json(&server, "/state");
         assert_eq!(state["turn"]["state"], "awaiting-approval", "{state}");
         assert_eq!(state["approval"]["id"], "call-1");
-        assert_eq!(state["approval"]["command"], "touch a");
+        assert_eq!(state["approval"]["name"], "bash");
+        assert_eq!(state["approval"]["arguments"], r#"{"command":"touch a"}"#);
         assert_eq!(state["idle"], false);
         let approve = r#"{"call":"call-1","scope":"once"}"#;
         let taken = Client::send(
@@ -5526,7 +5501,6 @@ mod tests {
     #[test]
     fn paths_answers_the_projects_files_like_what_was_typed() {
         use crate::drive::session::tests::{looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-paths");
@@ -5540,7 +5514,7 @@ mod tests {
             Canned::new([]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+            tools(Confinement::Unconfined, &tree, None),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -5583,7 +5557,6 @@ mod tests {
     #[test]
     fn a_command_of_the_operators_runs_and_stops_over_http() {
         use crate::drive::session::tests::{looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-shell");
@@ -5593,7 +5566,7 @@ mod tests {
             Canned::new([]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+            tools(Confinement::Unconfined, &tree, None),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -5648,7 +5621,6 @@ mod tests {
     #[test]
     fn a_wrap_preview_answers_what_the_server_would_read_again() {
         use crate::drive::session::tests::{bash, looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let tree = scratch("serve-wrap-preview");
@@ -5659,13 +5631,7 @@ mod tests {
             Canned::new([vec![bash("call-1", "cat notes.md")], deltas(&[said])]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         ));
         let server = Server::start(listener, Arc::clone(&session), quick(), render)
             .expect("the server starts");
@@ -5691,7 +5657,6 @@ mod tests {
     #[test]
     fn slash_commands_answers_what_the_files_say_now() {
         use crate::drive::session::tests::{looping, tools};
-        use crate::drive::tool_loop::Decider;
         use crate::drive::tool_loop::tests::scratch;
         use crate::isolation::Confinement;
         let (tree, own) = (scratch("serve-slash"), scratch("serve-slash-own"));
@@ -5712,7 +5677,7 @@ mod tests {
             Canned::new([]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+            tools(Confinement::Unconfined, &tree, None),
         ));
         let server = Server::start(listener, Arc::clone(&session), config(), render)
             .expect("the server starts");

@@ -4,6 +4,12 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Changed
+
+- **`serve` asks before the model does something, or it does not.** With `approval = "ask"` in a regimen, or `serve --approval ask`, a session waits for your yes before each command, each change to a file and each call to a tool of an MCP server. You answer yes, yes to everything in this session, or no. Before, it asked about commands alone, and it judged each one by a list. ([#1251](https://github.com/ironblock/discipline/issues/1251))
+  - A regimen of your own that has `allowed_commands` and does not say `approval` asks before nothing now. Its commands still run in the sandbox, unless it says `isolation = "none"`. Write `approval = "ask"` in it to be asked. `serve` reads neither `allowed_commands` nor `approval_policy` any more.
+  - A yes for a whole project is gone. You can delete the folder `~/.local/state/discipline/approvals`.
+
 ### Fixed
 
 - When an MCP server asks you to sign in, the setup page waits while you do that in your browser, for ten minutes at most. **Stop waiting** ends it sooner. Before, the app gave up after 30 seconds, and the next try began from the start. ([#1249](https://github.com/ironblock/discipline/issues/1249))

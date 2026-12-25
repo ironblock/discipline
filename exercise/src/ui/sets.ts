@@ -143,22 +143,14 @@ export const callRefusalOf = registry<ToolRefusal>({
   declined: { label: 'declined by the operator', level: 'warn' },
 });
 
-/** What a call ran under (log v4's `approval`, #388): the operator's scope, or the pre-seeded set. */
-/** Why the gate held a command (`diet`'s `Why`, `shell_gate.rs`): the waiting event's `reason`, a segment's `why`. */
+/** Why a command was held for the operator, in a log up to v60 (its approval's `why`). */
 export const heldOf = registry<string>({
   not_approved: { label: 'no approval covers it yet', level: 'warn' },
   dynamic: { label: 'what it runs is decided as it runs: only once can answer it', level: 'warn' },
   unparsable: { label: 'the gate cannot read it', level: 'warn' },
 });
 
-/** What the gate made of one segment of a command. */
-export const verdictOf = registry<string>({
-  prompt: { label: 'asks you', level: 'warn' },
-  free: { label: 'free', level: 'quiet' },
-  approved: { label: 'approved', level: 'ok' },
-  refused: { label: 'refused', level: 'bad' },
-});
-
+/** What a call ran under (log v4's `approval`, #388). */
 export const approvalOf = registry<ApprovalScope>({
   once: { label: 'approved once', level: 'ok' },
   session: { label: 'approved for this session', level: 'ok' },

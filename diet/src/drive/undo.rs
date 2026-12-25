@@ -31,9 +31,11 @@
 //! the file system keeps, and while no command of the person's own did. One
 //! that somebody changed between two calls stays too, whatever a later call wrote
 //! into it: each call that can change a file notes those as it begins
-//! ([`Copies::note`]). And where the turn left the project on another branch, and
-//! did not make that itself, every file stays, since what differs there is the
-//! branch's ([`NoState::Elsewhere`]).
+//! ([`Copies::note`]). But where a person was asked about an `edit` or a `write` and
+//! allowed it, what they had saved in its file goes back ([`Copies::saved`]). And
+//! where the turn left the project on another branch, and did not make that itself,
+//! every file stays, since what differs there is the branch's
+//! ([`NoState::Elsewhere`]).
 //!
 //! **What nobody can tell** is who wrote a file while a command ran, or a tool of an
 //! MCP server. A person may have saved it then. So the turn says which files these
@@ -72,7 +74,7 @@ use std::time::{Duration, SystemTime};
 
 use super::call_changes::{RACY, Stat, listed};
 use super::carry::SNAPSHOT_MAX_BYTES;
-use super::tool_loop::{GIT_FREE_CONFIG, git_reading};
+use super::tool_loop::{GIT_CONFIG, git_reading};
 use crate::isolation;
 
 /// The most files that a project may have for its states to be taken.
@@ -585,8 +587,13 @@ impl Copies {
     ///
     /// Of the `one`, two things are kept that nothing tells once the call has put
     /// another file in its place: where it came from ([`first`]), and whether something
-    /// else has changed it too.
-    pub(super) fn note(&mut self, calls: &[Span], wrote: &Wrote, one: Option<&str>) {
+    /// else has changed it too. Where a person has allowed the call, as it says beside
+    /// the path, the file is theirs as it is now ([`Self::saved`]).
+    pub(super) fn note(&mut self, calls: &[Span], wrote: &Wrote, one: Option<(&str, bool)>) {
+        if one.is_some_and(|(path, allowed)| allowed && self.saved(path, calls)) {
+            return;
+        }
+        let one = one.map(|(path, _)| path);
         let Some(Ok(began)) = &self.began else {
             return;
         };
@@ -621,6 +628,52 @@ impl Copies {
             .map(str::to_owned)
             .collect();
         self.noted.extend(noted);
+    }
+
+    /// An `edit` or a `write` of the file at `path` begins, which a person has allowed.
+    /// They may have saved the file while they were asked. Then the state that the turn
+    /// began with has it as they saved it, and an undo gives them that back. Whether it
+    /// has it so now. `calls` says when the turn's calls ran until now: what one of them
+    /// left there is not theirs.
+    fn saved(&mut self, path: &str, calls: &[Span]) -> bool {
+        let Some(Ok(began)) = &self.began else {
+            return false;
+        };
+        let Some(is) = Looked::at(&self.project.join(path)) else {
+            return false;
+        };
+        let known = |file: &Looked| file.stat.inode() == is.stat.inode();
+        let theirs = match began.files.get(path) {
+            Some(was) => was.stat.bytes() != is.stat.bytes(),
+            // The project has it under another spelling of its name.
+            None => !began.files.values().any(known),
+        };
+        let called = |at| calls.iter().any(|(from, to)| ran(at, *from, *to));
+        if !theirs
+            || is.kind == Kind::Large
+            || is.stat.stamps().into_iter().any(called)
+            || Path::new(path).is_absolute()
+            || self.add(vec![path]).is_err()
+        {
+            return false;
+        }
+        // git takes no file of a `.git`, and `add` leaves out what it does not take.
+        let held = self.git(&["ls-files", "-z", "--"]).argument(path).run(b"");
+        if held.is_ok_and(|held| held.stdout.is_empty()) {
+            return false;
+        }
+        let Ok(tree) = self.tree(&self.index()) else {
+            return false;
+        };
+        self.store.kept += is.stat.len().max(BLOCK);
+        Arc::make_mut(&mut self.files).insert(path.to_owned(), is);
+        if let Some(Ok(began)) = &mut self.began {
+            (began.tree, began.files) = (tree, Arc::clone(&self.files));
+        }
+        self.noted.remove(path);
+        self.also.remove(path);
+        self.came.remove(path);
+        true
     }
 
     /// What the turn changed that [`Self::begin`] saw begin: `calls` says when
@@ -1512,7 +1565,7 @@ impl Copies {
             .env("GIT_DIR", &self.store.at)
             .env("GIT_INDEX_FILE", self.index())
             .current_dir(&self.project)
-            .args(GIT_FREE_CONFIG)
+            .args(GIT_CONFIG)
             .args(["-c", "core.compression=1"]);
         if arguments.first() != Some(&"init") {
             command.env("GIT_WORK_TREE", &self.project);
@@ -2154,7 +2207,7 @@ mod tests {
             }
         }
 
-        fn call(&mut self, one: Option<&str>, does: impl FnOnce()) {
+        fn call(&mut self, one: Option<(&str, bool)>, does: impl FnOnce()) {
             std::thread::sleep(BEFORE * 2);
             self.copies.note(&self.spans, &self.wrote, one);
             let from = SystemTime::now();
@@ -2171,8 +2224,22 @@ mod tests {
         /// An `edit` or a `write` gives the file at `path` this text. A copy of it with
         /// the new text takes its place ([`super::super::standard`]).
         fn writes(&mut self, path: &str, text: &str) {
+            self.writes_as((path, false), text);
+        }
+
+        /// The same, of a call that a person has allowed. While they were asked they
+        /// saved the file with a text of theirs, or left it.
+        fn may_write(&mut self, path: &str, theirs: Option<&str>, text: &str) {
+            if let Some(theirs) = theirs {
+                std::thread::sleep(BEFORE * 2);
+                fs::write(self.place.project().join(path), theirs).expect("a file");
+            }
+            self.writes_as((path, true), text);
+        }
+
+        fn writes_as(&mut self, (path, allowed): (&str, bool), text: &str) {
             let place = self.place;
-            self.call(Some(path), || {
+            self.call(Some((path, allowed)), || {
                 let at = |path: &str| place.project().join(path);
                 let beside = at(".diet-0123456789ab~");
                 if at(path).exists() {
@@ -3148,6 +3215,53 @@ mod tests {
         }
         assert_eq!(there(), left);
         sweep(&place.0.join("no such folder"));
+    }
+
+    /// A person was asked about a call that writes a file, and saved that file
+    /// meanwhile. An undo gives them back what they saved: over a file that was there,
+    /// in a new one, in one that git ignores, and where the turn had written it before.
+    /// Then it holds that text too, as they saved it. Where they saved nothing, the file
+    /// is as it was before the turn. Without their yes it stays, as it always has.
+    #[test]
+    fn what_a_person_saved_while_they_were_asked_goes_back() {
+        let place = Place::repository("asked");
+        place.write(".gitignore", "env\n");
+        for path in ["there", "twice", "left", "unasked", "env"] {
+            place.write(path, "before\n");
+        }
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.may_write("there", Some("mine\n"), "the model's\n");
+        calls.may_write("new", Some("mine\n"), "the model's\n");
+        calls.may_write("env", Some("mine\n"), "the model's\n");
+        calls.writes("twice", "the model's\n");
+        calls.may_write("twice", Some("the model's\nmine\n"), "the model's, again\n");
+        calls.writes("left", "the model's\n");
+        calls.may_write("left", None, "the model's, again\n");
+        place.write("unasked", "mine\n");
+        calls.writes("unasked", "the model's\n");
+        let done = calls.ends();
+        // Their own lines are not the turn's.
+        let lines = |path: &str| {
+            let mut changes = done.changes.iter();
+            changes.find(|change| change.path == path)?.lines
+        };
+        assert_eq!(
+            [lines("there"), lines("twice")],
+            [Some((1, 1)), Some((1, 2))]
+        );
+        let back = undo(&place, &mut copies, &done);
+        assert_eq!(back.back, named(&["env", "left", "new", "there", "twice"]));
+        let meanwhile = ("unasked".to_owned(), Stays::ChangedMeanwhile);
+        assert_eq!(back.left, [meanwhile]);
+        let holds =
+            |path: &str| fs::read_to_string(place.project().join(path)).expect("it is there");
+        for path in ["there", "new", "env"] {
+            assert_eq!(holds(path), "mine\n", "{path}");
+        }
+        assert_eq!(holds("twice"), "the model's\nmine\n");
+        assert_eq!(holds("left"), "before\n");
+        assert_eq!(holds("unasked"), "the model's\n");
     }
 
     /// A file that the turn moved into the project from somewhere else is not

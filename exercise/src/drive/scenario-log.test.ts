@@ -73,6 +73,13 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(queued(TRUNK_ASK, 90, 'why?'), queued(INTERLEAVED, 90, 'why not?'))).not.toEqual([]);
   });
 
+  it('leaves out when a person said yes to a call, a clock like t, and compares how far it goes', () => {
+    const said = (lines: LogLine[], at: number, scope: string) =>
+      [...lines, { seq: 90, t: at + 9, kind: 'tool_call', request: 2, turn: 1, id: 'c1', name: 'bash', outcome: 'ran', approval: { scope, decided_at: at } }] as unknown as LogLine[];
+    expect(laneDiff(said(TRUNK_ASK, 90, 'once'), said(TRUNK_ASK, 217, 'once'))).toEqual([]);
+    expect(laneDiff(said(TRUNK_ASK, 90, 'once'), said(TRUNK_ASK, 90, 'session')).join('\n')).toMatch(/approval/);
+  });
+
   it('reads a trigger that names a line by its seq as that line’s lane and place', () => {
     const triggered = (log: readonly LogLine[], at: number) => log.map((line) => (line.kind === 'fork' ? { ...line, trigger: `open:${at}` } : line)) as LogLine[];
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 11))).toEqual([]);

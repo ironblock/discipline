@@ -8,13 +8,11 @@ substrate_reasoning = "off"
 # The `hardware_fingerprint` of equipment `canned-loopback-scenario` in `substrates/registry.toml`.
 substrate_hardware = "b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513"
 
-allowed_commands = ["ast-grep", "ls", "cat"]
 isolation = "sandbox"
 network = "none"
 sandbox_reads = "all"
 sandbox_secrets = ["~/.config/git", "~/.git-credentials"]
 approval = "none"
-approval_policy = "approvals are off: every command runs without a gate decision or a prompt; the sandbox confines writes to the worktree"
 
 # No interviews and no working memory, as in `bare.toml`.
 meditation_interview = "off"

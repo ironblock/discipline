@@ -21,8 +21,8 @@ pub use native::{Conn, Trust, connect};
 #[cfg(target_arch = "wasm32")]
 pub use unsupported::{Conn, Trust, connect};
 
-/// The wasm32 build's: no TLS, since the exercise's wasm build has no
-/// sockets to put it on. A plain connection as before; an `https` one
+/// The wasm32 build's (`diet/wasm`): no TLS, since it has no sockets to put
+/// it on. A plain connection as before; an `https` one
 /// refused, never sent in the clear.
 #[cfg(target_arch = "wasm32")]
 mod unsupported {

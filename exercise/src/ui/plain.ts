@@ -103,14 +103,22 @@ export interface Deed {
  * runs. The other tools here do all of their work or none. Nothing says it of a tool that this page does not know, or of a
  * call that the session ended over.
  */
-export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'>): boolean | undefined {
+export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement' | 'unanswered'>): boolean | undefined {
   if (node.outcome !== 'cancelled') return undefined;
+  if (node.unanswered) return false;
   if (node.confinement?.confined || node.confinement?.isolation === 'unrecorded') return true;
   return Object.hasOwn(WORDS, node.tool) ? false : undefined;
 }
 
 /** How long a text may be that a call was given, to stand in its line. */
 const SHORT = 200;
+
+/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
+export function givenOf({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
+  const names = Object.keys(args);
+  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
+  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
+}
 
 /** The first short text that a call to a server's tool was given, which most often names what it is about. */
 const aboutOf = ({ args }: Pick<ToolNode, 'args'>): string | undefined =>
@@ -130,7 +138,7 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
   const known = said !== undefined;
   const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
   const what = said ?? (node.served ? (aboutOf(node) ?? '') : node.tool);
-  if (asks) return { did: 'Wants to run', what, failed: false };
+  if (asks) return { did: `Wants to ${verb}`, what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
     const ruled = node.ruled === undefined ? {} : { ended: node.ruled.choice === 'stay' ? 'you said not yet' : 'you said yes' };
@@ -166,7 +174,7 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
       return { did: done, what, ended: 'what it gave was too large to keep', failed: true };
     default:
   }
-  if (file && landing(node) === 'failed') {
+  if ((node.tool === 'edit' || node.tool === 'write') && landing(node) === 'failed') {
     const why = notEdited(node);
     return { did: `Could not ${verb}`, what, ...(why !== undefined ? { ended: why } : {}), failed: true };
   }

@@ -247,12 +247,27 @@ fn credential_usage(out: &mut String) {
     out.push_str("session runs on when that program is gone.\n");
 }
 
+/// What `serve --help` says of a session that asks before the model does
+/// something (#1251).
+fn approval_usage(out: &mut String) {
+    out.push_str("--approval ask waits for your yes before each command, each `write` and\n");
+    out.push_str("`edit`, and each call to a tool of an MCP server. --approval none asks\n");
+    out.push_str("before nothing. It beats the regimen's `approval`, and with neither the\n");
+    out.push_str("session asks before nothing. GET /events shows a call that waits as\n");
+    out.push_str("`event: waiting` {request, id, name, arguments, ...}, then `event: answered`\n");
+    out.push_str("{request, id}. POST /approve answers it with {\"call\": ID, \"scope\":\n");
+    out.push_str("\"once\"|\"session\"|\"decline\"}: 204, or 409 {\"refused\":\n");
+    out.push_str("\"nothing-waiting\"|\"stale\"}. `session` is a yes to everything until the\n");
+    out.push_str("session ends.\n");
+}
+
 fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
          \x20                       [--header-file FILE] [--context-window N] [--effort LEVEL]\n\
-         \x20                       [--mcp FILE [--mcp-without NAME]...] [--resume LOG] [any flag below]\n\
+         \x20                       [--mcp FILE [--mcp-without NAME]...] [--resume LOG]\n\
+         \x20                       [--approval ask|none] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -320,18 +335,14 @@ fn serve_usage() -> String {
     out.push_str("used as written.\n");
     out.push_str("--help prints this to stdout and exits 0; a usage error exits 2.\n");
     out.push_str("--worktree DIR, absolute, is where the model's commands run; a regimen\n");
-    out.push_str("that runs commands (it declares `allowed_commands`, the pre-seeded set) needs\n");
-    out.push_str("it. Each command runs under the regimen's confinement, opened at start;\n");
+    out.push_str("that says `approval` runs commands and needs it. Each command runs under the\n");
+    out.push_str("regimen's confinement, opened at start;\n");
     out.push_str("`isolation = \"vm\"` is refused, and `isolation = \"none\"` needs\n");
     out.push_str("`max_steps`; --auth-file or --auth-stdin is required: every route asks for\n");
     out.push_str("it, and the file joins the session's secrets: under a sandbox no command\n");
     out.push_str("reads it, so none answers its own prompt. Under `isolation = \"none\"` a\n");
-    out.push_str("command can read it, and nothing stops that (#436). A command no approval\n");
-    out.push_str("covers waits on the operator:\n");
-    out.push_str("GET /events shows it as `event: waiting` {request, id, command, cwd,\n");
-    out.push_str("reason, segments}, then `event: answered` {request, id}; POST /approve\n");
-    out.push_str("answers it with {\"call\": ID, \"scope\": \"once\"|\"session\"|\"workspace\"|\n");
-    out.push_str("\"decline\"}: 204, or 409 {\"refused\": \"nothing-waiting\"|\"stale\"|...}.\n");
+    out.push_str("command can read it, and nothing stops that (#436).\n");
+    approval_usage(&mut out);
     out.push_str("After the session the receipt is written beside the record (or the log),\n");
     out.push_str("as FILE.receipt.json.\n");
     out.push_str("--sandbox-unix-socket PATH, absolute, each: a Unix socket of the run's\n");
@@ -384,6 +395,8 @@ struct ServeArgs {
     /// `--effort`, when given (#1182): it beats the regimen's.
     effort: Option<String>,
     worktree: Option<String>,
+    /// `--approval`, when given: it beats the regimen's ([`asking`]).
+    approval: Option<String>,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
     /// `--shown-root REAL=SHOWN`, each: what a scenario on a canned
@@ -522,6 +535,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut context_window = None;
     let mut effort = None;
     let mut worktree = None;
+    let mut approval = None;
     let mut ui = None;
     let mut shown_roots = Vec::new();
     let mut run = None;
@@ -670,6 +684,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             // relative one would be resolved again inside a sandbox.
             worktree = Some(value.clone());
             std::path::Path::new(value).is_absolute()
+        } else if flag == "--approval" {
+            approval = Some(value.clone());
+            tool_loop::asks(value).is_some()
         } else {
             false
         };
@@ -708,6 +725,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         context_window,
         effort,
         worktree,
+        approval,
         ui,
         shown_roots,
         run,
@@ -793,6 +811,7 @@ fn serve(args: &[String]) -> ExitCode {
         context_window,
         effort,
         worktree,
+        approval,
         ui,
         shown_roots,
         run,
@@ -1027,7 +1046,10 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let (regime, mut read_at_start) = match regimen_file
         .as_deref()
-        .map(|path| registered_regime(path, max_output_tokens, context_window))
+        .map(|path| {
+            let asked = (approval.as_deref(), worktree.is_some());
+            registered_regime(path, max_output_tokens, context_window, asked)
+        })
         .transpose()
     {
         Ok(read) => read.unzip(),
@@ -1230,10 +1252,8 @@ fn serve(args: &[String]) -> ExitCode {
     // (#298 point 8).
     let tools = match serving_tools(
         regimen_file.as_deref(),
-        (
-            worktree.as_deref(),
-            (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
-        ),
+        (worktree.as_deref(), approval.as_deref()),
+        (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
         (
             [
                 ("--key-file", key_file.as_deref()),
@@ -1852,8 +1872,8 @@ const RECORD_NEEDS_A_REGIMEN: &str =
     "--record needs --regimen: a record's `start` names the regime it ran under";
 
 /// Why `--mcp` in a session that offers no tools is a usage refusal.
-const MCP_NEEDS_A_WORKTREE: &str = "--mcp adds to a session's own tools, and this session has none: name a --worktree, and no \
-     regimen or one that runs commands";
+const MCP_NEEDS_A_WORKTREE: &str =
+    "--mcp adds to a session's own tools, and this session has none: name a --worktree";
 
 /// The files `--log` and `--record` name, opened before anything binds and
 /// emptied only later, each with whether it held anything; the record's with
@@ -2336,51 +2356,39 @@ fn operator_deny(
 type SecretFile<'a> = (&'a str, Option<&'a str>);
 
 /// What `serve` runs the model's calls under, when the regimen at
-/// `regimen` runs commands -- it declares `allowed_commands`, the pre-seeded
-/// session set (#298 point 8). Everything is checked and opened before any
-/// request is made: `isolation = "vm"` is refused; a regimen that runs
-/// commands needs `--worktree`, and unconfined it needs `[limits]
-/// max_steps`; the drive's key file joins the policy's secrets
-/// (`declared::add_credential`, #299); the confinement is opened, and the
-/// workspace approvals store, outside every writable path. The operator
-/// answers prompts.
+/// `regimen` runs commands: it, or the `approval` of `--approval`, says whether
+/// the operator is asked first, or there is a `worktree` for them to run in
+/// ([`asking`]). Everything is checked and opened before any request is made:
+/// `isolation = "vm"` is refused; a session that runs commands needs
+/// `--worktree`, and unconfined it needs `[limits] max_steps`; the drive's key
+/// file joins the policy's secrets (`declared::add_credential`, #299); and the
+/// confinement is opened. The operator answers prompts.
 #[allow(clippy::too_many_lines)]
 fn serving_tools(
     regimen: Option<&str>,
-    (worktree, (sockets, secrets, operator)): (Option<&str>, RunConfinement<'_>),
+    (worktree, approval): (Option<&str>, Option<&str>),
+    (sockets, secrets, operator): RunConfinement<'_>,
     (secret_files, auth_file, auth_stdin): ([SecretFile<'_>; 3], Option<&str>, bool),
 ) -> Result<Option<Tools>, (u8, String)> {
+    // What is for the model's commands (#942): none run, none is used.
     let no_commands = |path: &str| {
+        if sockets.is_empty() && secrets.is_empty() && approval.is_none() {
+            return Ok(None);
+        }
         Err((
             EXIT_USAGE,
             format!(
-                "--worktree names where a regimen's commands run, and {path} runs none (it declares no `{}`)",
-                tool_loop::ALLOWED_COMMANDS
-            ),
-        ))
-    };
-    let none_given = sockets.is_empty() && secrets.is_empty();
-    // A socket is for commands to connect to (#942): none run, none is used.
-    let no_sockets = |path: &str| {
-        Err((
-            EXIT_USAGE,
-            format!(
-                "--sandbox-unix-socket and --sandbox-secret are for the model's commands, and \
-                 {path} runs none (it declares no `{}`)",
-                tool_loop::ALLOWED_COMMANDS
+                "--approval, --sandbox-unix-socket and --sandbox-secret are for the model's \
+                 commands, and {path} runs none"
             ),
         ))
     };
     let Some(path) = regimen else {
-        return match (worktree, none_given) {
-            (Some(_), _) => no_commands("no --regimen"),
-            (None, false) => no_sockets("no --regimen"),
-            (None, true) => Ok(None),
-        };
+        return no_commands("no --regimen");
     };
     let text = own_server::read_regimen(path)
         .map_err(|why| (EXIT_INPUT, format!("{path} cannot be read: {why}")))?;
-    let read = regimen::parse(&text)
+    let read = asking(&text, (approval, worktree.is_some()))
         .map_err(|why| (EXIT_INPUT, format!("{path} is not a regimen: {why:?}")))?;
     let mut policy = IsolationPolicy::from_regimen(&read)
         .map_err(|why| (EXIT_INPUT, format!("{path}: its isolation policy: {why}")))?;
@@ -2396,19 +2404,15 @@ fn serving_tools(
     let Some(declared) =
         tool_loop::declared(&read).map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?
     else {
-        return match (worktree, none_given) {
-            (Some(_), _) => no_commands(path),
-            (None, false) => no_sockets(path),
-            (None, true) => Ok(None),
-        };
+        return no_commands(path);
     };
     let Some(worktree) = worktree.map(std::path::PathBuf::from) else {
         return Err((
             EXIT_USAGE,
             format!(
-                "{path} runs commands (it declares `{}`), and serve needs --worktree DIR, \
-                 absolute, for them to run in",
-                tool_loop::ALLOWED_COMMANDS
+                "{path} runs commands (`{}` is given), and serve needs --worktree DIR, absolute, \
+                 for them to run in",
+                tool_loop::APPROVAL
             ),
         ));
     };
@@ -2524,23 +2528,11 @@ fn serving_tools(
         })?;
     }
     let confinement = isolation::open(&policy).map_err(|why| (EXIT_HALT, why.to_string()))?;
-    let state = tool_loop::state_home().ok_or_else(|| {
-        (
-            EXIT_HALT,
-            "no HOME and no XDG_STATE_HOME: nowhere outside the worktree to keep workspace \
-             approvals"
-                .to_owned(),
-        )
-    })?;
-    let (store, stored) =
-        tool_loop::Store::open(&state, &worktree, &policy).map_err(|why| (EXIT_HALT, why))?;
-    if cfg!(target_os = "macos") {
-        isolation::xcode::answers_for(&policy, &state.join("discipline"));
+    if cfg!(target_os = "macos")
+        && let Some(state) = tool_loop::state_home()
+    {
+        isolation::xcode::answers_for(&policy, &worktree, &state.join("discipline"));
     }
-    let gate = tool_loop::Gate::standard(&worktree).passing(&policy.environment);
-    let mut allowed = tool_loop::preseeded(&declared.allowed_commands, &gate)
-        .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
-    allowed.extend(stored);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     // The call hooks the regimen turns on, over this worktree.
     let call_hooks = diet::drive::call_hook::hooks(&read, &worktree)
@@ -2553,12 +2545,7 @@ fn serving_tools(
         cwd: tool_loop::cwd_label(&worktree, home.as_deref()),
         worktree,
         max_steps: declared.max_steps,
-        decider: tool_loop::Decider::Operator,
-        gate,
-        allowed,
-        store: Some(store),
-        approval_policy: declared.approval_policy,
-        approvals_off: declared.approvals_off,
+        asks: declared.asks.then_some(tool_loop::Decider::Operator),
         text_fallback: declared.text_fallback,
         output_cap: declared.output_cap,
         // Set once the recording's directory is known (`serve`).
@@ -3262,21 +3249,38 @@ fn announced(server: &diet::formats::log::McpServer) -> Value {
     Value::Object(fields)
 }
 
+/// The regimen `text`, with the `approval` that its session has: the `flag`
+/// (`--approval`), else its own, else `"none"` where the session has a
+/// `worktree` for commands to run in.
+fn asking(
+    text: &str,
+    (flag, worktree): (Option<&str>, bool),
+) -> Result<regimen::Regimen, regimen::ParseError> {
+    let read = regimen::parse(text)?;
+    let unsaid = worktree && read.get(tool_loop::APPROVAL).is_none();
+    let Some(word) = flag.or(unsaid.then_some("none")) else {
+        return Ok(read);
+    };
+    let word = regimen::Value::String(word.to_owned());
+    Ok(read.with(tool_loop::APPROVAL, Some(word)))
+}
+
 /// The regime the regimen at `path` declares, its substrate resolved from the
 /// registry this program was built with (#157 Q2), and what the record's
 /// `start` says of it: the sha256 of the bytes it was read from, the output
 /// cap (`flag`, `--max-output-tokens`, beating the regimen's), the context
 /// window declared (`window`, `--context-window`, beating the regimen's),
-/// and the levers it sets.
+/// and the levers it sets, `asked` as [`asking`] takes it.
 fn registered_regime(
     path: &str,
     flag: Option<u32>,
     window: Option<u64>,
+    asked: (Option<&str>, bool),
 ) -> Result<(diet::formats::record::Regime, ReadAtStart), String> {
     let text =
         own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let regimen =
-        regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
+        asking(&text, asked).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let stream_idle = diet::drive::regimen::stream_idle(Some(&regimen))
         .map_err(|why| format!("{path}: {why}"))?;
     let context_window = diet::drive::served::declared_window(&regimen)
@@ -4129,8 +4133,8 @@ fn record_usage() -> String {
          not written: the line on stdout, the sidecar and the receipt name it\n\
          under `unfilled`, each with why: the
          summary's product digest (the working memory at the end), and the\n\
-         receipt's `allow` and `reference_modified` (and `tmpdir` under a\n\
-         sandbox). Exit 0 when written, 1 when an input is unusable, 2 on a\n\
+         receipt's `reference_modified` (and `tmpdir` under a sandbox).\n\
+         Exit 0 when written, 1 when an input is unusable, 2 on a\n\
          usage error, 3 when the record could not be written. A log that\n\
          stopped before its `ended` (a crash, or a signal sent straight to\n\
          serve; #230) is projected through its last complete line, and the\n\
@@ -4154,7 +4158,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(lines) => lines,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let (regime, read) = match registered_regime(&regimen_path, None, None) {
+    let (regime, read) = match registered_regime(&regimen_path, None, None, (None, false)) {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
@@ -4534,12 +4538,11 @@ fn read_log(path: &str) -> Result<Vec<diet::formats::log::Line>, String> {
 /// The receipt's keys left out, each with why.
 type Unfilled = Vec<(&'static str, &'static str)>;
 
-/// The receipt `serve` writes for a regimen that runs commands, from the
+/// The receipt `serve` writes for a session that runs commands, from its
 /// regimen and the log `lines` -- and the keys only the running session
-/// held, left out: `allow` (the pre-seeds' digests read the worktree at
-/// start, and the workspace store's entries are not logged),
-/// `reference_modified` (its baseline was taken at start), and, under a
-/// sandbox, `tmpdir` (made at start). `None` for a regimen that runs none.
+/// held, left out: `reference_modified` (its baseline was taken at start),
+/// and, under a sandbox, `tmpdir` (made at start). `None` for a session that
+/// runs none, as the start's `approval` lever says.
 fn offline_receipt(
     regimen_path: &str,
     lines: &[diet::formats::log::Line],
@@ -4549,23 +4552,22 @@ fn offline_receipt(
         .map_err(|why| format!("{regimen_path} cannot be read: {why}"))?;
     let read =
         regimen::parse(&text).map_err(|why| format!("{regimen_path} is not a regimen: {why:?}"))?;
-    let Some(declared) =
-        tool_loop::declared(&read).map_err(|why| format!("{regimen_path}: {why}"))?
-    else {
+    let runs = lines.iter().any(|line| match &line.event {
+        log::Event::SessionStart { levers, .. } => levers
+            .as_ref()
+            .and_then(|levers| levers.get(tool_loop::APPROVAL))
+            .is_some_and(|word| word != diet::drive::regimen::UNDECLARED),
+        _ => false,
+    });
+    if !runs {
         return Ok(None);
-    };
+    }
     let policy = IsolationPolicy::from_regimen(&read)
         .map_err(|why| format!("{regimen_path}: its isolation policy: {why}"))?;
-    // Each decision once: a call an earlier grant covered carries that
-    // grant's scope and `decided_at` again.
+    // Each decision once: a yes to everything stands on the line of each call
+    // after it, with its `decided_at`.
     let mut decided = std::collections::BTreeSet::new();
-    let mut counts = tool_loop::Counts {
-        once: 0,
-        session: 0,
-        workspace: 0,
-        preseeded: 0,
-        declined: 0,
-    };
+    let mut counts = tool_loop::Counts::default();
     for line in lines {
         let log::Event::ToolCall {
             approval, reason, ..
@@ -4589,30 +4591,17 @@ fn offline_receipt(
         }
         match scope {
             log::ApprovalScope::Once => counts.once += 1,
-            log::ApprovalScope::Session => counts.session += 1,
-            log::ApprovalScope::Workspace => counts.workspace += 1,
+            // The second is one for the whole project, in a log up to v60.
+            log::ApprovalScope::Session | log::ApprovalScope::Workspace => counts.session += 1,
             log::ApprovalScope::Preseeded | log::ApprovalScope::Off => {}
         }
     }
-    let mut receipt = tool_loop::receipt(
-        &[],
-        counts,
-        declared.approval_policy.as_deref(),
-        &policy,
-        &BTreeMap::new(),
-    );
-    let mut missing = vec![
-        (
-            "allow",
-            "the pre-seeds' digests read the worktree at the session's start, and the \
-             workspace store's entries the session opened with are not logged",
-        ),
-        (
-            "reference_modified",
-            "it compares the writable directories with a baseline taken at the session's \
-             start, which the log does not hold",
-        ),
-    ];
+    let mut receipt = tool_loop::receipt(counts, &policy, &BTreeMap::new());
+    let mut missing = vec![(
+        "reference_modified",
+        "it compares the writable directories with a baseline taken at the session's start, \
+         which the log does not hold",
+    )];
     if policy.isolation == isolation::Isolation::Sandbox {
         missing.push((
             "tmpdir",
@@ -4947,7 +4936,7 @@ fn no_longer_waited_for(input: Option<Input>) -> impl Fn() -> bool + Sync {
 /// `worktree`, with the built-in regimen and a context window of `window` tokens.
 fn room_in_a_session(window: u64, worktree: Option<&std::path::Path>) -> Result<u64, String> {
     let built_in = own_server::BUILT_IN;
-    let (regime, read) = registered_regime(built_in, None, Some(window))?;
+    let (regime, read) = registered_regime(built_in, None, Some(window), (None, false))?;
     let interview = serving_interview(Some(built_in), Some(&regime))?;
     let regimen = regimen::parse(&read.regimen).map_err(|why| format!("{built_in}: {why:?}"))?;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -5015,7 +5004,8 @@ fn check(args: &[String]) -> ExitCode {
             let transport = HttpStream::new(parsed.for_chat());
             // As serve reaches it: over TLS, on the system's authorities too.
             let own = regimen_file.as_deref().is_some_and(|path| {
-                registered_regime(path, None, None).is_ok_and(|(regime, _)| on_own_server(&regime))
+                registered_regime(path, None, None, (None, false))
+                    .is_ok_and(|(regime, _)| on_own_server(&regime))
             });
             if own {
                 to_own_server(transport)
@@ -5062,14 +5052,14 @@ fn check(args: &[String]) -> ExitCode {
         "engine",
         match regimen_file.as_deref() {
             None => Ok("skipped: no regimen names a substrate to check".to_owned()),
-            Some(path) => {
-                registered_regime(path, max_output_tokens, None).and_then(|(regime, _)| {
+            Some(path) => registered_regime(path, max_output_tokens, None, (None, false)).and_then(
+                |(regime, _)| {
                     let id = regime.substrates[0].id.clone();
                     let transport = transport.as_ref().map_err(Clone::clone)?;
                     diet::drive::engine::check_served(transport, &id)
                         .map(|passed| format!("`{id}`: {}", passed.identity.tag()))
-                })
-            }
+                },
+            ),
         },
     );
     said("sandbox", sandbox_available(regimen_file.as_deref()));

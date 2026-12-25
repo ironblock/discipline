@@ -634,7 +634,7 @@ describe('HttpTransport: what a wrap has the server read again (#1035)', () => {
 });
 
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
-  const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const waiting = { request: 3, id: 'call_1', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/git/experiments/t1' };
   const watched = (transport: HttpTransport) => {
     const seen: unknown[] = [];
     transport.watchPrompt((prompt) => seen.push(prompt?.id));
@@ -647,6 +647,19 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     last().emit('waiting', waiting);
     last().emit('answered', { request: 3, id: 'call_1' });
     expect(seen).toEqual([undefined, 'call_1', undefined]);
+  });
+
+  it('has all that the event says of the call, and nothing that does not read', () => {
+    const { transport, last } = stand();
+    const seen: unknown[] = [];
+    transport.watchPrompt((prompt) => seen.push(prompt));
+    const write = { request: 4, id: 'call_2', name: 'write', arguments: '{"path":"a.ts","content":"x"}', cwd: '~/wt', replaces: { text: 'y' } };
+    const tool = { request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', server: 'notes', title: 'Write a note' };
+    const prompts = [waiting, write, { ...write, replaces: { text: 'z' }, again: 1 }, { ...write, id: 'call_4', replaces: {} }, tool];
+    for (const prompt of prompts) last().emit('waiting', prompt);
+    expect(seen).toEqual([undefined, ...prompts]);
+    last().emit('waiting', { ...tool, cwd: 1, server: null, replaces: 'y', again: true });
+    expect(seen.at(-1)).toEqual({ request: 5, id: 'call_3', name: 'mcp__notes__add', arguments: '{}', title: 'Write a note' });
   });
 
   it('clears it on the call’s tool_call line, found by request and id', () => {
@@ -670,6 +683,21 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     expect(seen).toEqual([undefined, 'call_1', undefined]);
   });
 
+  it('keeps the question that comes again, also where the stream has it before the reply to the yes', async () => {
+    const { transport, last } = stand({
+      commands: () => {
+        last().emit('answered', { request: 3, id: 'call_1' });
+        last().emit('waiting', { ...waiting, again: 1 });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const seen: unknown[] = [];
+    transport.watchPrompt((prompt) => seen.push(prompt?.again ?? prompt?.id));
+    last().emit('waiting', waiting);
+    await expect(transport.dispatch({ kind: 'approve', call: 'call_1', scope: 'once' })).resolves.toEqual({ ok: true });
+    expect(seen).toEqual([undefined, 'call_1', undefined, 1]);
+  });
+
   it('keeps the prompt when the answer is refused, and carries the refusal by its tag', async () => {
     const { transport, last } = stand({ commands: () => new Response('{"refused":"stale"}', { status: 409 }) });
     const seen = watched(transport);
@@ -682,6 +710,7 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     const { transport, last } = stand();
     const seen = watched(transport);
     last().emit('waiting', { id: 'call_1' });
+    last().emit('waiting', { ...waiting, arguments: {} });
     expect(seen).toEqual([undefined]);
   });
 });

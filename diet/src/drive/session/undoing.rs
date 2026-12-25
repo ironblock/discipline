@@ -23,7 +23,7 @@
 //!   a command that they ran. The line names each ([`staying`]).
 //! * The model and the level of effort, as they are now. Where the lines that
 //!   hold say another, the session says them again, in a line of its own.
-//! * The commands that they allowed.
+//! * Their yes to everything until the session ends.
 //!
 //! A phase goes back with the turn, and so does a tangent that was closed since:
 //! both say where the conversation stood. A call that the turn left running in the
@@ -332,14 +332,14 @@ impl<S> Drop for Runs<'_, S> {
 }
 
 /// The call `call` of `request` begins, which can change a file: a command, a tool
-/// of an MCP server, or an `edit` or a `write` that names the `one` that it writes.
-/// It begins once the state of the files before the turn is taken, or a stop has
-/// reached it, or it has waited too long. And it notes which files somebody changed
-/// since the last one.
+/// of an MCP server, or an `edit` or a `write` that names the `one` that it writes, and
+/// whether the operator has allowed it. It begins once the state of the files before
+/// the turn is taken, or a stop has reached it, or it has waited too long. And it notes
+/// which files somebody changed since the last one.
 pub(super) fn runs<'a, S>(
     shared: &'a Shared<S>,
     (request, call): (u64, &str),
-    one: Option<&str>,
+    one: Option<(&str, bool)>,
     cancel: &Cancel,
 ) -> Runs<'a, S> {
     let since = Instant::now();
@@ -395,7 +395,10 @@ pub(super) fn runs<'a, S>(
 /// its path from the project folder `worktree`, or whole where it is outside it.
 pub(super) fn held(worktree: &Path, named: &str) -> String {
     let keys = Keys::of(worktree);
-    keys.named(&keys.key(named))
+    // Through a link, and under the name that it has on the disk, as the write goes.
+    let at = std::fs::canonicalize(worktree.join(named));
+    let at = at.map_or_else(|_| named.to_owned(), |at| at.to_string_lossy().into_owned());
+    keys.named(&keys.key(&at))
 }
 
 /// An `edit` or a `write` of the turn has just written the file at `path` ([`held`])

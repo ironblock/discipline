@@ -9,23 +9,20 @@ This crate is its own Cargo workspace, outside the repository's, so CI's cargo n
 `exercise/src-tauri/build.sh` is this list. It looks for each tool first, and for each one that is missing it prints a sentence that says how to get it. Then it stops. It installs none of the tools.
 
 1. On a Mac, install Apple's command line tools: `xcode-select --install`.
-2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin.** When Homebrew's comes first on your `PATH`, the wasm step below fails, so the script puts rustup's folder first for itself.
-3. Add the wasm target, in the checkout: `rustup target add wasm32-unknown-unknown`.
-4. Install the `wasm-bindgen` command line at the exact version that `diet/wasm/Cargo.toml` pins: `cargo install wasm-bindgen-cli --version 0.2.100 --locked`.
-5. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
-6. Install [Node](https://nodejs.org) 24 or newer.
-7. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
+2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin,** so the script puts rustup's folder first on your `PATH` for itself.
+3. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
+4. Install [Node](https://nodejs.org) 24 or newer.
+5. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
 
    ```
    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npx --yes pnpm@11.20.0 --dir exercise install --frozen-lockfile
-   npx --yes pnpm@11.20.0 --dir exercise gate
    npx --yes pnpm@11.20.0 --dir exercise build:drive
    exercise/src-tauri/sidecar.sh
    cd exercise/src-tauri && cargo tauri build --bundles app
    ```
 
-   `gate` builds the shell gate to wasm for the page. `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
-8. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
+   `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
+6. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
 
 The app is signed ad hoc, and it is not notarized. A copy that you made on the same Mac opens at once, and so does one that you fetched with `gh run download`. macOS holds back a copy that a browser downloaded. To open that copy, try it once, then open System Settings, go to Privacy & Security, and choose **Open Anyway**.
 
@@ -157,7 +154,7 @@ The list of sessions gets the facts of each session from the shell, which has `d
 
 When the session begins to wait on the operator, the page asks the shell to tell them (`src/drive/notices.ts`), and the shell sends a system notification only while its window is not focused. The command, `notify`, is granted to the `main` window alone, and none of the notification plugin's own commands is. A click on a notification brings the window forward. The moments are those the page already shows:
 
-- a command waiting on approval: *a command waits on you*, with the command's first line;
+- a call that waits for a yes: *a command waits for you*, *a change to a file waits for you*, *a new file waits for you* or *a tool of NAME waits for you*, with the command's first line, the file or the tool;
 - a meditation held for the operator (#150's gate): *the meditation is held*;
 - the model's phase proposal (#651): *the model proposes a phase move*, with its from and to.
 

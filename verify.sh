@@ -359,7 +359,6 @@ check_exercise() {
     pnpm() { npx --yes "$pinned" "$@"; }
     pnpm --version &&
       pnpm install --frozen-lockfile &&
-      pnpm gate &&
       pnpm typecheck &&
       pnpm lint &&
       pnpm exec playwright install chromium &&

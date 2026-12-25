@@ -7,8 +7,6 @@ dist/
 # Vitest browser mode and Playwright leave these beside the run.
 test-results/
 .vitest/
-# The shell gate built for the page (scripts/build-gate.mjs): built every run, never committed.
-src/gate/wasm/
 # tsc -b writes its build cache beside the config: built every run, never committed.
 *.tsbuildinfo
 # What a failing browser test leaves (vitest's browser project): screenshots and attachments, never committed.

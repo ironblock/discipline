@@ -260,7 +260,7 @@ test('the second half of a double click is no press: it may land on something th
 test('a question takes no answer before it could be read, so a second click, fast or slow, allows no command unseen', async () => {
   const day = flag(4);
   const answered: string[] = [];
-  const asks = (id: string): Prompt => ({ request: 3, id, command: `rm ${id}`, cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'rm', verdict: 'prompt', why: 'not_approved' }] });
+  const asks = (id: string): Prompt => ({ request: 3, id, name: 'bash', arguments: JSON.stringify({ command: `rm ${id}` }), cwd: '~/projects/tally' });
   const approving = (id: string): NonNullable<SessionViewProps['approving']> => ({
     waiting: asks(id),
     decide: async (call) => {
@@ -270,7 +270,7 @@ test('a question takes no answer before it could be read, so a second click, fas
     },
   });
   await session(day.log, { approving: approving('first') });
-  const once = page.getByRole('button', { name: 'Run it once' });
+  const once = page.getByRole('button', { name: 'Yes', exact: true });
   await settle(CONFIRM_AFTER_MS);
   // The next question stands where this one stood, and the person clicks once more at that very moment.
   const clicked = new Promise<void>((resolve) => {
@@ -289,13 +289,73 @@ test('a question takes no answer before it could be read, so a second click, fas
   await expect.poll(() => answered).toEqual(['first', 'second']);
 });
 
+test('a question that comes again is another one, also where the page hears of the answer and of it at once: it says so, and takes an answer', async () => {
+  const day = flag(4);
+  const answered: number[] = [];
+  const asks = (again: number): Prompt => ({
+    request: 3,
+    id: 'write-1',
+    name: 'write',
+    arguments: '{"path":"plan.md","content":"new\\n"}',
+    cwd: '~/projects/tally',
+    replaces: { text: again === 0 ? 'old\n' : `mine, ${again}\n` },
+    ...(again === 0 ? {} : { again }),
+  });
+  const approving = (again: number): NonNullable<SessionViewProps['approving']> => ({
+    waiting: asks(again),
+    decide: async () => {
+      answered.push(again);
+      if (again < 2) setTimeout(() => void session(day.log, { approving: approving(again + 1) }));
+      return { ok: true };
+    },
+  });
+  await session(day.log, { approving: approving(0) });
+  const says = () => document.querySelector('.ex-question')?.textContent;
+  const yes = page.getByRole('button', { name: 'Yes', exact: true });
+  expect(says()).not.toContain('since you were asked');
+  for (const again of [1, 2]) {
+    await settle(CONFIRM_AFTER_MS);
+    await userEvent.click(yes);
+    await expect.poll(says).toContain(`mine, ${again}`);
+    expect(says()).toContain('The file has changed since you were asked. This is the change now.');
+  }
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(yes);
+  await expect.poll(() => answered).toEqual([0, 1, 2]);
+});
+
+test('a line tells how long a call ran, and not how long the person thought about it', async () => {
+  const day = new Day({ version: 61, levers: { approval: 'ask' } }).asks('Install it.').step({ calls: [{ name: 'bash', args: { command: 'npm install' } }] });
+  const request = day.log.findLast((line) => line.kind === 'request')!.seq;
+  const npm: Prompt = { request, id: 'call-1', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/projects/tally' };
+  const seconds = () => Number.parseInt(document.querySelector('.ex-line__time')?.textContent ?? '0', 10);
+  await session(day.log, { approving: { waiting: npm } });
+  await settle(3_100);
+  await session(day.log, { approving: { waiting: undefined } });
+  expect(document.querySelector('.ex-did')?.textContent).toContain('Running');
+  expect(seconds()).toBeLessThan(3);
+  // The same on the other page, and on this one again.
+  await userEvent.click(page.getByRole('button', { name: 'Details', exact: true }));
+  expect(document.querySelector('.ex-elapsed')?.textContent).toMatch(/^running · (\d+ ms|[0-2]\.\d s)$/);
+  await userEvent.click(page.getByRole('button', { name: 'close details' }));
+  expect(seconds()).toBeLessThan(3);
+  const ended = async (more: Record<string, unknown>) => {
+    const line = { kind: 'tool_call', request, turn: 1, id: 'call-1', name: 'bash', arguments: npm.arguments, ...more };
+    await session([...day.log, { seq: day.log.length, t: day.log.at(-1)!.t + 60_000, ...line } as unknown as LogLine]);
+    return document.querySelector('.ex-did')?.textContent;
+  };
+  expect(await ended({ outcome: 'refused', reason: 'declined' })).toMatch(/you said no$/);
+  expect(await ended({ outcome: 'cancelled' })).toMatch(/the turn was stopped$/);
+  expect(await ended({ outcome: 'ran', exit: 0, stdout: '', stderr: '', shown: '', approval: { scope: 'once', decided_at: day.log.at(-1)!.t + 50_000 } })).toMatch(/npm install10 s$/);
+}, 20_000);
+
 test('someone who presses an answer again and again gives it once, as soon as the question could be read', async () => {
   const answered: string[] = [];
   const at: number[] = [];
-  const npm: Prompt = { request: 3, id: 'first', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const npm: Prompt = { request: 3, id: 'first', name: 'bash', arguments: '{"command":"npm install"}', cwd: '~/projects/tally' };
   const came = performance.now();
   await session(flag(4).log, { approving: { waiting: npm, decide: async (call) => (answered.push(call), at.push(performance.now()), { ok: true }) } });
-  const once = page.getByRole('button', { name: 'Run it once' }).element();
+  const once = page.getByRole('button', { name: 'Yes', exact: true }).element();
   // Ten presses, four in a second. To the browser that is one double click which goes on and on.
   for (let press = 1; press <= 10; press += 1) {
     act(() => void once.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: press })));

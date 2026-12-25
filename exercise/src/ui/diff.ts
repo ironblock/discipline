@@ -38,13 +38,14 @@ function cut(text: string): string[] {
 }
 
 /**
- * What the two texts differ by when their lines are the same and only the closing newline is not, in words: no line
- * shows it, and a diff that shows nothing would read as no change. Absent otherwise.
+ * What becomes of the line break at the end, in words, where one text has it and the other has not: no line shows it, and
+ * a diff of the same lines would read as no change. Absent otherwise.
  */
-export function newlineOnly(before: string, after: string): string | undefined {
+export function lastBreak(before: string, after: string): string | undefined {
   if (before.endsWith('\n') === after.endsWith('\n') || before === '' || after === '') return undefined;
-  const same = cut(before).join('\n') === cut(after).join('\n');
-  return same ? (after.endsWith('\n') ? 'The only change is a newline added at the end.' : 'The only change is the newline at the end taken out.') : undefined;
+  const only = cut(before).join('\n') === cut(after).join('\n');
+  if (after.endsWith('\n')) return only ? 'The only change is a line break added at the end of this text.' : 'A line break is added at the end of this text too.';
+  return only ? 'The only change is that the line break at the end of this text goes.' : 'The line break at the end of this text goes too.';
 }
 
 /** What `+3 −1` says to someone who hears the page: 3 lines added, 1 line taken out. */

@@ -216,7 +216,7 @@ export const EditNewlineOnly: Story = {
   name: 'Edit · a change to the closing newline alone is said in words',
   render: () => <Call spec={{ tool: 'edit', args: { file_path: 'a.txt', old_string: 'one\ntwo', new_string: 'one\ntwo\n' }, output: updated('a.txt') }} />,
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.ex-diff__note')?.textContent).toBe('The only change is a newline added at the end.');
+    await expect(canvasElement.querySelector('.ex-diff__note')?.textContent).toBe('The only change is a line break added at the end of this text.');
     await expect(canvasElement.querySelector('.ex-diff__line[data-sign="add"]')).toBeNull();
   },
 };
