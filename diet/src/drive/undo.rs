@@ -31,9 +31,11 @@
 //! the file system keeps, and while no command of the person's own did. One
 //! that somebody changed between two calls stays too, whatever a later call wrote
 //! into it: each call that can change a file notes those as it begins
-//! ([`Copies::note`]). And where the turn left the project on another branch, and
-//! did not make that itself, every file stays, since what differs there is the
-//! branch's ([`NoState::Elsewhere`]).
+//! ([`Copies::note`]). But where a person was asked about an `edit` or a `write` and
+//! allowed it, what they had saved in its file goes back ([`Copies::saved`]). And
+//! where the turn left the project on another branch, and did not make that itself,
+//! every file stays, since what differs there is the branch's
+//! ([`NoState::Elsewhere`]).
 //!
 //! **What nobody can tell** is who wrote a file while a command ran, or a tool of an
 //! MCP server. A person may have saved it then. So the turn says which files these
@@ -72,7 +74,7 @@ use std::time::{Duration, SystemTime};
 
 use super::call_changes::{RACY, Stat, listed};
 use super::carry::SNAPSHOT_MAX_BYTES;
-use super::tool_loop::{GIT_FREE_CONFIG, git_reading};
+use super::tool_loop::{GIT_CONFIG, git_reading};
 use crate::isolation;
 
 /// The most files that a project may have for its states to be taken.
@@ -255,39 +257,22 @@ impl Looked {
 }
 
 /// A file's permission bits.
-#[cfg(unix)]
 fn permissions(meta: &std::fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
     meta.permissions().mode() & 0o7777
 }
 
 /// How many names lead to a file.
-#[cfg(unix)]
 fn links(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
     meta.nlink()
 }
 
-/// The same where there are none (the wasm build, which runs no turn).
-#[cfg(not(unix))]
-fn permissions(_: &std::fs::Metadata) -> u32 {
-    0
-}
-
-#[cfg(not(unix))]
-fn links(_: &std::fs::Metadata) -> u64 {
-    1
-}
-
 /// Gives the file at `at` these permission bits.
-#[cfg(unix)]
 fn permit(at: &Path, permissions: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::set_permissions(at, std::fs::Permissions::from_mode(permissions));
 }
-
-#[cfg(not(unix))]
-fn permit(_: &Path, _: u32) {}
 
 /// Where the project's repository stands.
 #[derive(Debug, Clone, Default)]
@@ -585,8 +570,13 @@ impl Copies {
     ///
     /// Of the `one`, two things are kept that nothing tells once the call has put
     /// another file in its place: where it came from ([`first`]), and whether something
-    /// else has changed it too.
-    pub(super) fn note(&mut self, calls: &[Span], wrote: &Wrote, one: Option<&str>) {
+    /// else has changed it too. Where a person has allowed the call, as it says beside
+    /// the path, the file is theirs as it is now ([`Self::saved`]).
+    pub(super) fn note(&mut self, calls: &[Span], wrote: &Wrote, one: Option<(&str, bool)>) {
+        if one.is_some_and(|(path, allowed)| allowed && self.saved(path, calls)) {
+            return;
+        }
+        let one = one.map(|(path, _)| path);
         let Some(Ok(began)) = &self.began else {
             return;
         };
@@ -623,6 +613,51 @@ impl Copies {
         self.noted.extend(noted);
     }
 
+    /// An `edit` or a `write` of the file at `path` begins, which a person has allowed.
+    /// They may have saved the file while they were asked. Then the state that the turn
+    /// began with has it as they saved it, and an undo gives them that back. Whether it
+    /// has it so now. `calls` says when the turn's calls ran until now: what one of them
+    /// left there is not theirs.
+    fn saved(&mut self, path: &str, calls: &[Span]) -> bool {
+        let Some(Ok(began)) = &self.began else {
+            return false;
+        };
+        let Some(is) = Looked::at(&self.project.join(path)) else {
+            return false;
+        };
+        let theirs = match began.files.get(path) {
+            Some(was) => was.stat.bytes() != is.stat.bytes(),
+            // The project has it under another spelling of its name.
+            None => !(began.files.values()).any(|file| file.stat.which() == is.stat.which()),
+        };
+        let called = |at| calls.iter().any(|(from, to)| ran(at, *from, *to));
+        if !theirs
+            || is.kind == Kind::Large
+            || is.stat.stamps().into_iter().any(called)
+            || Path::new(path).is_absolute()
+            || self.add(vec![path]).is_err()
+        {
+            return false;
+        }
+        // git takes no file of a `.git`, and `add` leaves out what it does not take.
+        let held = self.git(&["ls-files", "-z", "--"]).argument(path).run(b"");
+        if held.is_ok_and(|held| held.stdout.is_empty()) {
+            return false;
+        }
+        let Ok(tree) = self.tree(&self.index()) else {
+            return false;
+        };
+        self.store.kept += is.stat.len().max(BLOCK);
+        Arc::make_mut(&mut self.files).insert(path.to_owned(), is);
+        if let Some(Ok(began)) = &mut self.began {
+            (began.tree, began.files) = (tree, Arc::clone(&self.files));
+        }
+        self.noted.remove(path);
+        self.also.remove(path);
+        self.came.remove(path);
+        true
+    }
+
     /// What the turn changed that [`Self::begin`] saw begin: `calls` says when
     /// each of its calls ran, and `wrote` what the `edit`s and `write`s of them left.
     /// `theirs` says when a command of the person's did, and is asked once the state
@@ -644,15 +679,15 @@ impl Copies {
         let theirs = theirs();
         let elsewhere = elsewhere(&self.project, &began, &ended.head);
         let mut changes = self.differences(&began, &ended)?;
-        let before: BTreeMap<(u64, u64), (&String, Stat)> = began
+        let before: BTreeMap<_, (&String, Stat)> = began
             .files
             .iter()
-            .map(|(path, file)| (file.stat.inode(), (path, file.stat)))
+            .map(|(path, file)| (file.stat.which(), (path, file.stat)))
             .collect();
         for change in &mut changes {
             let came = (change.is.as_ref().filter(|_| change.was.is_none()))
                 .map(|is| first((&change.path, &is.looked), (&began, &self.came), wrote));
-            let known = (came.as_ref()).and_then(|came| before.get(&came.stat.inode()));
+            let known = (came.as_ref()).and_then(|came| before.get(&came.stat.which()));
             change.moved_from = known
                 .filter(|(path, _)| !ended.files.contains_key(*path))
                 .map(|(path, _)| (*path).clone());
@@ -686,7 +721,7 @@ impl Copies {
         // It may be one of theirs under another spelling of its name.
         let has = |state: &State, path: &str, is: &Looked| {
             state.files.contains_key(path)
-                || (state.files.values()).any(|file| file.stat.inode() == is.stat.inode())
+                || (state.files.values()).any(|file| file.stat.which() == is.stat.which())
         };
         let mut out = Vec::new();
         for path in wrote.keys() {
@@ -1512,7 +1547,7 @@ impl Copies {
             .env("GIT_DIR", &self.store.at)
             .env("GIT_INDEX_FILE", self.index())
             .current_dir(&self.project)
-            .args(GIT_FREE_CONFIG)
+            .args(GIT_CONFIG)
             .args(["-c", "core.compression=1"]);
         if arguments.first() != Some(&"init") {
             command.env("GIT_WORK_TREE", &self.project);
@@ -1674,7 +1709,7 @@ fn first(
     (began, came): (&State, &BTreeMap<String, Looked>),
     wrote: &Wrote,
 ) -> Looked {
-    let same = |(_, left): &(&String, &Stat)| left.inode() == is.stat.inode();
+    let same = |(_, left): &(&String, &Stat)| left.which() == is.stat.which();
     let named = wrote.iter().find(same).map_or(path, |(named, _)| named);
     let first = came.get(named).or_else(|| began.files.get(named));
     first.unwrap_or(is).clone()
@@ -1796,10 +1831,10 @@ fn kept_as_is(from: &Path, to: &Path) -> std::io::Result<()> {
 /// another: where the file system holds two spellings of a name for one, the
 /// listing can have both. The one on the disk is no second name.
 fn second_names(project: &Path, files: &BTreeMap<String, Looked>) -> Vec<String> {
-    let mut names: BTreeMap<(u64, u64), Vec<&String>> = BTreeMap::new();
+    let mut names: BTreeMap<_, Vec<&String>> = BTreeMap::new();
     for (path, file) in files {
         if !file.linked {
-            names.entry(file.stat.inode()).or_default().push(path);
+            names.entry(file.stat.which()).or_default().push(path);
         }
     }
     let whole = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
@@ -2023,6 +2058,9 @@ mod tests {
             let now = format!("{} +0000", now.expect("a time").as_secs());
             let done = Command::new("git")
                 .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+                // Its own upkeep goes on after a commit has ended, and changes the
+                // repository while a test looks at it.
+                .args(["-c", "maintenance.auto=false"])
                 .args(arguments)
                 .env("GIT_COMMITTER_DATE", now)
                 .current_dir(self.project())
@@ -2154,7 +2192,7 @@ mod tests {
             }
         }
 
-        fn call(&mut self, one: Option<&str>, does: impl FnOnce()) {
+        fn call(&mut self, one: Option<(&str, bool)>, does: impl FnOnce()) {
             std::thread::sleep(BEFORE * 2);
             self.copies.note(&self.spans, &self.wrote, one);
             let from = SystemTime::now();
@@ -2171,8 +2209,22 @@ mod tests {
         /// An `edit` or a `write` gives the file at `path` this text. A copy of it with
         /// the new text takes its place ([`super::super::standard`]).
         fn writes(&mut self, path: &str, text: &str) {
+            self.writes_as((path, false), text);
+        }
+
+        /// The same, of a call that a person has allowed. While they were asked they
+        /// saved the file with a text of theirs, or left it.
+        fn may_write(&mut self, path: &str, theirs: Option<&str>, text: &str) {
+            if let Some(theirs) = theirs {
+                std::thread::sleep(BEFORE * 2);
+                fs::write(self.place.project().join(path), theirs).expect("a file");
+            }
+            self.writes_as((path, true), text);
+        }
+
+        fn writes_as(&mut self, (path, allowed): (&str, bool), text: &str) {
             let place = self.place;
-            self.call(Some(path), || {
+            self.call(Some((path, allowed)), || {
                 let at = |path: &str| place.project().join(path);
                 let beside = at(".diet-0123456789ab~");
                 if at(path).exists() {
@@ -3148,6 +3200,117 @@ mod tests {
         }
         assert_eq!(there(), left);
         sweep(&place.0.join("no such folder"));
+    }
+
+    /// A person was asked about a call that writes a file, and saved that file
+    /// meanwhile. An undo gives them back what they saved: over a file that was there,
+    /// in a new one, in one that git ignores, and where the turn had written it before.
+    /// Then it holds that text too, as they saved it. Where they saved nothing, the file
+    /// is as it was before the turn. Without their yes it stays, as it always has.
+    #[test]
+    fn what_a_person_saved_while_they_were_asked_goes_back() {
+        let place = Place::repository("asked");
+        place.write(".gitignore", "env\n");
+        for path in ["there", "twice", "left", "unasked", "env"] {
+            place.write(path, "before\n");
+        }
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.may_write("there", Some("mine\n"), "the model's\n");
+        calls.may_write("new", Some("mine\n"), "the model's\n");
+        calls.may_write("env", Some("mine\n"), "the model's\n");
+        calls.writes("twice", "the model's\n");
+        calls.may_write("twice", Some("the model's\nmine\n"), "the model's, again\n");
+        calls.writes("left", "the model's\n");
+        calls.may_write("left", None, "the model's, again\n");
+        place.write("unasked", "mine\n");
+        calls.writes("unasked", "the model's\n");
+        let done = calls.ends();
+        // Their own lines are not the turn's.
+        let lines = |path: &str| {
+            let mut changes = done.changes.iter();
+            changes.find(|change| change.path == path)?.lines
+        };
+        assert_eq!(
+            [lines("there"), lines("twice")],
+            [Some((1, 1)), Some((1, 2))]
+        );
+        let back = undo(&place, &mut copies, &done);
+        assert_eq!(back.back, named(&["env", "left", "new", "there", "twice"]));
+        let meanwhile = ("unasked".to_owned(), Stays::ChangedMeanwhile);
+        assert_eq!(back.left, [meanwhile]);
+        let holds =
+            |path: &str| fs::read_to_string(place.project().join(path)).expect("it is there");
+        for path in ["there", "new", "env"] {
+            assert_eq!(holds(path), "mine\n", "{path}");
+        }
+        assert_eq!(holds("twice"), "the model's\nmine\n");
+        assert_eq!(holds("left"), "before\n");
+        assert_eq!(holds("unasked"), "the model's\n");
+    }
+
+    /// Linux can give the number of a file that is gone to a new one. What a person made
+    /// while they were asked goes back all the same, though the state has two files with
+    /// one number then, and a command gives the old one another name.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_new_file_with_the_number_of_an_old_one_is_another() {
+        let place = Place::repository("number");
+        place.write("old", "once\n");
+        std::thread::sleep(BEFORE * 4);
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.writes("old", "the model's\n");
+        std::thread::sleep(BEFORE * 2);
+        place.write("yours", "mine\n");
+        let at = |path: &str| place.project().join(path);
+        let yours = Looked::at(&at("yours")).expect("a file").stat;
+        let one_number = |calls: &mut Calls| {
+            let Some(Ok(began)) = &mut calls.copies.began else {
+                panic!("no state");
+            };
+            let old = Arc::make_mut(&mut began.files).get_mut("old");
+            let old = &mut old.expect("a file").stat;
+            *old = old.numbered_as(yours);
+        };
+        one_number(&mut calls);
+        calls.may_write("yours", None, "the model's\n");
+        one_number(&mut calls);
+        calls.runs(|| fs::rename(at("old"), at("renamed")).expect("renamed"));
+        let done = calls.ends();
+        let back = undo(&place, &mut copies, &done);
+        let all = named(&["old", "renamed", "yours"]);
+        assert_eq!((back.back, back.left), (all, Vec::new()));
+        assert_eq!(place.all("project")["yours"].1, b"mine\n");
+    }
+
+    /// Nor is a person's new file the one that an edit had left, once a command has put
+    /// another in the place of that one.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_new_file_with_the_number_that_an_edit_left_is_another() {
+        let place = Place::repository("number-left");
+        place.write("ours", "before\n");
+        let mut copies = place.copies();
+        let mut calls = Calls::begin(&place, &mut copies);
+        calls.writes("ours", "the model's\n");
+        let at = |path: &str| place.project().join(path);
+        calls.runs(|| {
+            place.write("beside", "the model's, and a command's\n");
+            fs::rename(at("beside"), at("ours")).expect("renamed");
+        });
+        std::thread::sleep(BEFORE * 2);
+        place.write("yours", "mine\n");
+        let yours = Looked::at(&at("yours")).expect("a file").stat;
+        let left = calls.wrote.get_mut("ours").expect("an edit wrote it");
+        *left = left.numbered_as(yours);
+        std::thread::sleep(BEFORE * 2);
+        calls.runs(|| place.write("yours", "mine\nand a command's\n"));
+        let done = calls.ends();
+        let back = undo(&place, &mut copies, &done);
+        assert_eq!(back.back, named(&["ours"]));
+        let meanwhile = ("yours".to_owned(), Stays::ChangedMeanwhile);
+        assert_eq!(back.left, [meanwhile]);
     }
 
     /// A file that the turn moved into the project from somewhere else is not

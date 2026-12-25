@@ -123,7 +123,7 @@ impl Streaming for Told {
 const LOGS: usize = 9;
 
 /// A project folder with some files in it.
-fn furnished(tree: &Path) {
+pub(super) fn furnished(tree: &Path) {
     emptied(tree);
     for n in 0..LOGS {
         std::fs::write(tree.join(format!("log-{n}.txt")), log_of(n)).expect("written");
@@ -158,7 +158,7 @@ fn as_whole(sent: &[RequestShape]) -> Vec<RequestShape> {
 }
 
 /// Each file in `tree`, with what it holds.
-fn files_in(tree: &Path) -> BTreeMap<String, String> {
+pub(super) fn files_in(tree: &Path) -> BTreeMap<String, String> {
     let entries = std::fs::read_dir(tree).expect("the folder").flatten();
     entries
         .map(|entry| {
@@ -351,7 +351,7 @@ impl Drop for Person {
 }
 
 /// `session` has nothing left to do, and nothing to look at.
-fn rested<S: Streaming + 'static>(session: &Session<S>) {
+pub(super) fn rested<S: Streaming + 'static>(session: &Session<S>) {
     let give_up = Instant::now() + Duration::from_secs(60);
     let mut state = session.shared.lock();
     while !(state.idle() && state.files.as_ref().is_none_or(Files::rests)) {
@@ -385,6 +385,17 @@ fn waits_for(at: &Path) -> String {
 /// (`tests/fixtures/mcp-server.py`), which adds each message that it reads to the file
 /// `heard`. Its model plays `acts`.
 fn beside_a_server(
+    at: (&Path, &Path),
+    heard: &Path,
+    acts: impl IntoIterator<Item = Vec<Step>>,
+) -> Session<Canned> {
+    beside_a_server_as(|_, _, _| {}, at, heard, acts)
+}
+
+/// [`beside_a_server`], with what `set` sets of its requests, its tools and its
+/// working memory.
+pub(super) fn beside_a_server_as(
+    set: impl FnOnce(&mut RequestShape, &mut Tools, &mut Interview),
     (tree, dir): (&Path, &Path),
     heard: &Path,
     acts: impl IntoIterator<Item = Vec<Step>>,
@@ -397,7 +408,8 @@ fn beside_a_server(
     let block = serde_json::json!({"mcpServers": {"notes": notes}}).to_string();
     let guard = || std::process::Command::new("/usr/bin/env");
     let servers = Servers::start(&named(&block).expect("a block"), &guard, (tree, dir));
-    let (mut shape, tools, interview) = fitted((tree, dir));
+    let (mut shape, mut tools, mut interview) = fitted((tree, dir));
+    set(&mut shape, &mut tools, &mut interview);
     shape.tools.extend(servers.definitions());
     let (model, tools, interview) = (Canned::new(acts), Some(tools), Some(interview));
     let session = Session::open_with(model, shape, None, tools, None, interview);
@@ -413,7 +425,7 @@ fn asks_a_server(id: &str, tool: &str) -> Step {
 
 /// `session` keeps copies of the files. Its calls wait for them, however slow the disk
 /// is that the test runs on.
-fn keeps_copies<S: Streaming + 'static>(session: &Session<S>) {
+pub(super) fn keeps_copies<S: Streaming + 'static>(session: &Session<S>) {
     session.keep_copies();
     let mut state = session.shared.lock();
     state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(600);
@@ -755,7 +767,7 @@ fn asks(session: &Session<Told>, turn: usize, steps: &str) {
 }
 
 /// What the last undo of `session` did to the files.
-fn undone<S: Streaming + 'static>(session: &Session<S>) -> log::UndoneFiles {
+pub(super) fn undone<S: Streaming + 'static>(session: &Session<S>) -> log::UndoneFiles {
     let log = session.events_from(0);
     let last = log.iter().rev().find_map(|logged| match &logged.event {
         Event::TurnUndone { files, .. } => Some(files.as_ref().clone()),
@@ -765,7 +777,7 @@ fn undone<S: Streaming + 'static>(session: &Session<S>) -> log::UndoneFiles {
 }
 
 /// Why an undo was refused, and what it says of that.
-fn refused_undo<S: Streaming + 'static>(
+pub(super) fn refused_undo<S: Streaming + 'static>(
     session: &Session<S>,
     turn: u32,
 ) -> (Refusal, Option<InTheWay>) {

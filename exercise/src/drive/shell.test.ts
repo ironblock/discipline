@@ -11,7 +11,8 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     await shell.chooseFolder();
     await shell.listModels('http://localhost:8000/v1', null);
     await shell.tryServers('{}', ['notes'], '131072');
-    await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}', removed: ['notes'] });
+    await shell.stopTrying();
+    await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '{}', removed: ['notes'] });
     await shell.openSettings();
     await shell.tryAgain();
     await shell.goBack();
@@ -29,7 +30,8 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
       ['choose_folder'],
       ['list_models', { endpoint: 'http://localhost:8000/v1', key: null }],
       ['try_servers', { servers: '{}', removed: ['notes'], contextWindow: '131072' }],
-      ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}', removed: ['notes'] }],
+      ['stop_trying'],
+      ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '{}', removed: ['notes'] }],
       ['open_settings'],
       ['try_again'],
       ['go_back'],
@@ -58,7 +60,7 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
   it('says in a sentence that a browser has no shell, and passes the shell’s own sentence on', async () => {
     await expect(nativeShell({}).kept()).rejects.toThrow('This page works in the desktop app alone.');
     const refusing = nativeShell({ __TAURI_INTERNALS__: { invoke: async () => Promise.reject('Choose a project folder.') } });
-    const why = await refusing.start({ endpoint: '', key: '', model: '', contextWindow: '', effort: '', servers: '', removed: [] }).catch(sentenceOf);
+    const why = await refusing.start({ endpoint: '', key: '', model: '', contextWindow: '', effort: '', askFirst: false, servers: '', removed: [] }).catch(sentenceOf);
     expect(why).toBe('Choose a project folder.');
   });
 });

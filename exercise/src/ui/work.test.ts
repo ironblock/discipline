@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../session/fold.ts';
 import { diffLines } from './diff.ts';
-import { changesOf, editOf, landing, leavesOut, overwrote, pathOf, samePath, unnamedIn, writeOf } from './work.ts';
+import { changesOf, edited, editOf, landing, leavesOut, overwrote, pathOf, samePath, unnamedIn, writeOf } from './work.ts';
 
 vi.mock(import('./diff.ts'), { spy: true });
 
@@ -37,6 +37,20 @@ describe('what an edit or write call names', () => {
     expect(samePath('/elsewhere/a.ts', '/work/p')).toBe('/elsewhere/a.ts');
     expect(samePath('/work/p/src/a.ts')).toBe('/work/p/src/a.ts');
     expect(samePath('~/p/src/a.ts', '/work/p')).toBe('~/p/src/a.ts');
+  });
+});
+
+describe('the lines of a file once an edit is made', () => {
+  const edit = (before: string, after: string, replaceAll = false) => ({ path: 'a.ts', before, after, replaceAll });
+
+  it('changes the one place, or each place where the call says so', () => {
+    expect(edited('a b a', edit('a', 'c'))).toBe('c b a');
+    expect(edited('a b a', edit('a', 'c', true))).toBe('c b c');
+  });
+
+  it('joins two lines where the new text lacks the line break of the old one, and takes a $ as it is', () => {
+    expect(edited('line 1\nline 2\nline 3\n', edit('line 2\n', 'second line'))).toBe('line 1\nsecond lineline 3\n');
+    expect(edited('pay', edit('pay', "$& $' $$"))).toBe("$& $' $$");
   });
 });
 

@@ -75,7 +75,8 @@
 //! termination signal, it ends the session and leaves `serve` to write its
 //! record ([`quit`]). A person who quits, or closes the window, is asked first when
 //! the session is at something ([`may_quit`]). Nobody is asked for a signal, or when the
-//! system ends the app.
+//! system ends the app. When the app is gone without an exit, `serve` ends the session
+//! by itself, because the input that the app held open for it has ended ([`Held::of`]).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -120,12 +121,13 @@ const PAGE_HEADER: &str = "Exercise-Page";
 
 /// The commands that count from the setup page alone: what is kept, the system's
 /// folder panel, the models of a server at any address, a try of the MCP servers
-/// of a block, which are programs that it names, and a start.
-const OF_THE_SETUP_PAGE: [&str; 5] = [
+/// of a block, which are programs that it names, the end of that, and a start.
+const OF_THE_SETUP_PAGE: [&str; 6] = [
     "kept_setup",
     "choose_folder",
     "list_models",
     "try_servers",
+    "stop_trying",
     "start_session",
 ];
 
@@ -203,6 +205,10 @@ struct Now {
     again: bool,
     /// The project folder that the setup page shows.
     picked: Option<String>,
+    /// The try of the MCP servers that it asked for last, with its program once that
+    /// is started. The program goes on for as long as its input is open. So it ends
+    /// the servers when this is dropped, and also when the app is gone.
+    trying: Option<Option<CommandChild>>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
     titlebar: Option<f64>,
     /// The page that the shell shows now ([`Now::address`]).
@@ -218,8 +224,10 @@ struct Now {
 impl Now {
     /// The address of PAGE, which the shell shows now, with a token that no page
     /// before it has. That page's own is worth nothing from here on, so this comes
-    /// with whatever PAGE may ask for, and before the window is sent there.
+    /// with whatever PAGE may ask for, and before the window is sent there. What the
+    /// page before it still tries ends.
     fn address(&mut self, page: &str) -> String {
+        self.trying = None;
         self.shown = Some(page.to_owned());
         self.token = setup::token().ok();
         self.way = Way::Sent;
@@ -377,6 +385,14 @@ impl Now {
             Ok(())
         } else {
             Err("The settings are not open.".to_owned())
+        }
+    }
+
+    /// PROGRAM makes the try that the setup page has asked for. When the page waits
+    /// for none any more, its input ends here.
+    fn tries(&mut self, program: CommandChild) {
+        if let Some(trying) = &mut self.trying {
+            *trying = Some(program);
         }
     }
 
@@ -541,6 +557,9 @@ struct Shell {
     /// so that no sidecar is left without a holder. The app's exit waits for
     /// it on the main thread, so nobody asks that thread for anything here.
     handover: Mutex<()>,
+    /// Held while MCP servers are tried, until they are gone. The next try and the
+    /// next session wait for that, since a server may want the same port again.
+    tried: tauri::async_runtime::Mutex<()>,
 }
 
 /// The state's lock, whatever a thread that held it came to.
@@ -608,6 +627,33 @@ struct Held {
     start: u64,
     listening: Option<String>,
     authorization: Option<String>,
+}
+
+impl Held {
+    /// CHILD, the sidecar of START, given the credential PAIR on its stdin when it reads
+    /// one there. `serve` then ends the session when that input ends (#1252), and it is
+    /// open for as long as this is held. So the session ends with the app, however that
+    /// ends. A profile's `serve` that has its credential from a file, or has none, reads
+    /// nothing there, and it runs on when the app is killed.
+    fn of(
+        mut child: CommandChild,
+        start: u64,
+        pair: Option<&str>,
+        authorization: Option<String>,
+    ) -> Self {
+        // One line, whose end an item of the keychain may hold. Every command serve runs is
+        // given a null stdin, so none reads there. A sidecar that is gone already says why
+        // in what it printed.
+        if let Some(pair) = pair.and_then(|pair| pair.lines().next()) {
+            let _ = child.write(&setup::held_open(pair));
+        }
+        Self {
+            child,
+            start,
+            listening: None,
+            authorization,
+        }
+    }
 }
 
 /// How long a quit waits for serve to end its session before it is killed (the
@@ -697,6 +743,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "model": kept.as_ref().map(|kept| &kept.model),
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
         "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
+        "askFirst": kept.as_ref().is_some_and(|kept| kept.ask_first),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
         "servers": servers,
         "back": back,
@@ -762,7 +809,9 @@ async fn ask_models(
 
 /// What the MCP servers of a block offer, or why one does not start, as
 /// `diet-drive mcp-tools` says it: it starts each of them for the project folder
-/// that the page shows, and ends them. The block is the one that a start would keep:
+/// that the page shows, and ends them. It waits until each has listed its tools or
+/// has ended, for ten minutes at most, or until the page waits no longer
+/// ([`stop_trying`]) or is gone. The block is the one that a start would keep:
 /// SERVERS is what the page's field holds, and REMOVED names the kept servers that go.
 /// `CONTEXT_WINDOW` is the one that the page shows, which their tools take a part of.
 #[tauri::command]
@@ -781,6 +830,14 @@ async fn try_servers(
         .unwrap_or_else(|why| setup::not_tried(&why))
 }
 
+/// The setup page waits no longer for the MCP servers that it tries. [`try_servers`]
+/// says what came of them by then, once they are gone.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn stop_trying(app: AppHandle) {
+    now(&app).trying = None;
+}
+
 /// [`try_servers`]. The block is in no file yet, so `diet-drive` reads it from its
 /// stdin.
 async fn ask_servers(
@@ -788,14 +845,20 @@ async fn ask_servers(
     page: &Page,
     (block, window): (&str, Option<u64>),
 ) -> Result<serde_json::Value, String> {
-    let folder = page.now(app)?.picked.clone();
+    let folder = {
+        let mut now = page.now(app)?;
+        now.trying = Some(None);
+        now.picked.clone()
+    };
     // The person's shell is asked first, away from the thread that others await on.
     let _ = spawn_blocking(login_shell::env).await;
+    let shell = app.state::<Shell>();
+    let _alone = shell.tried.lock().await;
     let args = setup::servers_args(folder.as_deref(), window);
     let (events, mut child) = diet_drive(app, args)?;
-    let _ = child.write(block.as_bytes());
-    // The block ends where the pipe closes.
-    drop(child);
+    let _ = child.write(&setup::held_open(block));
+    // The page may be gone by now, and the input ends here then.
+    let _ = page.now(app).map(|mut now| now.tries(child));
     let printed = printed(events).await;
     Ok(setup::servers_answer(
         printed.first().map_or(&[], Vec::as_slice),
@@ -835,6 +898,7 @@ async fn start_session(
     model: String,
     context_window: String,
     effort: String,
+    ask_first: bool,
     servers: String,
     removed: Vec<String>,
     without: Option<Vec<String>>,
@@ -848,6 +912,7 @@ async fn start_session(
         &model,
         &context_window,
         &effort,
+        ask_first,
     )?;
     let setup = Setup {
         without: without.unwrap_or_default(),
@@ -1136,6 +1201,7 @@ fn main() {
             choose_folder,
             list_models,
             try_servers,
+            stop_trying,
             start_session,
             open_settings,
             try_again,
@@ -1366,7 +1432,8 @@ fn question(work: Work) -> [&'static str; 3] {
     match work {
         Work::Turn => [
             "End the running turn?",
-            "The model is still working. Its turn stops, and what it changed in your files stays.",
+            // It works, or it waits for an answer of theirs.
+            "The model has not finished. Its turn stops, and what it changed in your files stays.",
             "End the Turn",
         ],
         Work::Command => [
@@ -1434,7 +1501,7 @@ fn to_settings(app: &AppHandle) {
 fn start(app: &mut tauri::App) -> Result<(), String> {
     let handle = app.handle().clone();
     // A SIGTERM, SIGINT or SIGHUP exits as a quit does, so the session is
-    // ended then too; only a SIGKILL leaves it running.
+    // ended then too. After a SIGKILL, serve ends it by itself ([`Held::of`]).
     let quit = handle.clone();
     ctrlc::set_handler(move || quit.exit(0)).map_err(|why| why.to_string())?;
     #[cfg(target_os = "macos")]
@@ -1587,9 +1654,11 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
     let titlebar = now(app).titlebar;
     let earlier = look_for_earlier(app);
     let has_earlier = || earlier.recv_timeout(EARLIER_WAIT).unwrap_or(false);
-    // Before the handover, since the person's shell may take a while to answer.
+    // Before the handover, since the person's shell may take a while to answer, and
+    // the servers that the last page tried a while to end.
     if !matches!(drive, Drive::Remote(_)) {
         login_shell::env();
+        drop(app.state::<Shell>().tried.blocking_lock());
     }
     let events = {
         let shell = app.state::<Shell>();
@@ -1930,8 +1999,8 @@ fn diet_drive(
         .map_err(|why| format!("diet-drive could not be started: {why}"))
 }
 
-/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN its first line
-/// there; what it will say. It is held from here on, so that a quit or another
+/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN the credential that it
+/// reads there; what it will say. It is held from here on, so that a quit or another
 /// start ends it whatever it is at. The caller holds the handover.
 fn spawn(
     app: &AppHandle,
@@ -1940,19 +2009,9 @@ fn spawn(
     stdin: Option<&str>,
     authorization: Option<String>,
 ) -> Result<Receiver<CommandEvent>, String> {
-    let (events, mut child) = diet_drive(app, args)?;
-    if let Some(pair) = stdin {
-        // One line, as `--auth-stdin` reads it; every command serve runs is
-        // given a null stdin, so none reads what is left on the pipe. A sidecar
-        // that is gone already says why below, in what it printed.
-        let _ = child.write(format!("{pair}\n").as_bytes());
-    }
-    *locked(&app.state::<Sidecar>().inner().0) = Some(Held {
-        child,
-        start: mine,
-        listening: None,
-        authorization,
-    });
+    let (events, child) = diet_drive(app, args)?;
+    let held = Held::of(child, mine, stdin, authorization);
+    *locked(&app.state::<Sidecar>().inner().0) = Some(held);
     Ok(events)
 }
 
@@ -2269,6 +2328,7 @@ mod tests {
             model: "my-model".to_owned(),
             context_window: None,
             effort: None,
+            ask_first: false,
             header_file: None,
             without: Vec::new(),
         }
@@ -2997,6 +3057,47 @@ mod tests {
         assert_eq!(now.page.as_deref(), Some("second"));
     }
 
+    /// What the setup page tries goes on until the page waits no longer, whether its
+    /// program has started by then or not. It also ends when the shell shows another
+    /// page. The program is told by the end of its input, here `sh` in its place.
+    #[test]
+    fn a_try_ends_when_the_setup_page_waits_no_longer_or_is_gone() {
+        let program = || {
+            let nowhere = Path::new("none");
+            let (held, events) = sidecar_of(String::new(), "cat > /dev/null; exit 7", nowhere);
+            (held.child, events)
+        };
+        let ended = |mut events: Receiver<CommandEvent>| {
+            let given_up = later();
+            while Instant::now() < given_up {
+                if let Ok(CommandEvent::Terminated(exited)) = events.try_recv() {
+                    return exited.code;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+        let mut now = Now::default();
+        now.open_settings(None);
+        let stop: fn(&mut Now) = |now| now.trying = None;
+        let leave: fn(&mut Now) = |now| drop(now.address("index.html?shell=sessions"));
+        for ends in [stop, leave] {
+            let (child, mut events) = program();
+            now.trying = Some(None);
+            now.tries(child);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(events.try_recv().is_err(), "it goes on");
+            ends(&mut now);
+            assert_eq!(ended(events), Some(7));
+        }
+        // The person stopped before it was there.
+        let (child, events) = program();
+        now.trying = Some(None);
+        stop(&mut now);
+        now.tries(child);
+        assert_eq!(ended(events), Some(7));
+    }
+
     /// The setup page is left by its own buttons alone: a start that ends
     /// meanwhile waits behind it, and asking for it again does not empty it.
     #[test]
@@ -3132,13 +3233,33 @@ mod tests {
         let file = file.to_string_lossy().into_owned();
         let sh = app.shell().command("sh").args(["-c", script, &file]);
         let (events, child) = sh.spawn().expect("started");
-        let held = Held {
-            child,
-            start: 1,
-            listening: Some(at),
-            authorization: None,
-        };
+        let mut held = Held::of(child, 1, None, None);
+        held.listening = Some(at);
         (held, events)
+    }
+
+    /// The sidecar is given its credential with a NUL after it, which says that the app
+    /// holds its input open, and the input is open until the app lets go of it (#1252).
+    /// Here `sh` stands for `serve`: it writes down what it is given, and exits when its
+    /// input ends.
+    #[test]
+    fn the_sidecar_is_given_the_credential_on_an_input_that_stays_open() {
+        let given = std::env::temp_dir().join(format!("exercise-given-{}", std::process::id()));
+        for pair in ["user:pass", "user:pass\n", "user:pass\r\n"] {
+            let _ = std::fs::remove_file(&given);
+            let (held, mut events) = sidecar_of(String::new(), "cat > \"$0\"; exit 7", &given);
+            let held = Held::of(held.child, 1, Some(pair), None);
+            let give_up = later();
+            while std::fs::read(&given).ok().as_deref() != Some(b"user:pass\0") {
+                assert!(Instant::now() < give_up, "{:?}", std::fs::read(&given));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(events.try_recv().is_err(), "it goes on");
+            drop(held);
+            assert_eq!(exit_code(events), Some(7), "its input has ended");
+        }
+        std::fs::remove_file(&given).expect("removed");
     }
 
     /// The code that a sidecar exits with, and none when it is killed.
@@ -3198,7 +3319,7 @@ mod tests {
             question(Work::Turn),
             [
                 "End the running turn?",
-                "The model is still working. Its turn stops, and what it changed in your files \
+                "The model has not finished. Its turn stops, and what it changed in your files \
                  stays.",
                 "End the Turn",
             ]
@@ -3405,6 +3526,7 @@ mod tests {
                 "allow-choose-folder",
                 "allow-list-models",
                 "allow-try-servers",
+                "allow-stop-trying",
                 "allow-start-session",
                 "allow-open-settings",
                 "allow-try-again",

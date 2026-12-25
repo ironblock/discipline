@@ -4,6 +4,67 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+You can now have the app ask you before the model does something. One switch on the setup page turns that on, and it is off at first.
+
+This version also mends five faults. The worst of them left the model at work on your files after the app had crashed.
+
+The app runs on a Mac with macOS 14 or newer. Before the release it was tried on macOS 26 with an Intel processor alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+
+### Open the app
+
+1. Download `exercise-0.6.0-apple-silicon.tar.gz` or `exercise-0.6.0-intel.tar.gz`, whichever fits your Mac.
+2. Open the file, and move `exercise` to your Applications folder. If you have an older version, quit it first, and let the new one take its place. Your settings and your sessions stay.
+3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
+4. Fill in the setup page, if this is your first version. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
+
+The model's commands run in a sandbox. The app asks before each one only when you turn on the switch for that.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
+- An MCP server runs outside the sandbox, with your own rights. The app starts only the servers that you add.
+
+### Added
+
+- **A switch to be asked first.** Turn on **Ask me before the model does something** on the setup page. Each command, each change to a file and each tool of an MCP server then waits for your yes. ([#1251](https://github.com/ironblock/discipline/issues/1251))
+  - The page shows what would happen. You say yes, yes to everything in this session, or no.
+  - When you save a file while a change to it waits, your yes does not write over what you saved. Where the question is not true any more, the page asks again, and shows the change as it is now.
+  - The model still reads and searches files without asking. A command always waits, also one that only reads, such as `ls`.
+  - The switch is off at first. It counts once you start a session from that page.
+
+### Changed
+
+- **`serve` asks before the model does something, or it does not.** It asks with `approval = "ask"` in a regimen, or with `serve --approval ask`, as the switch in the app has it. Before, a regimen could have it ask about commands alone, and it judged each one by a list. ([#1251](https://github.com/ironblock/discipline/issues/1251))
+  - A regimen of your own that has `allowed_commands` and does not say `approval` asks before nothing now. Its commands still run in the sandbox, unless it says `isolation = "none"`. Write `approval = "ask"` in it to be asked. `serve` reads neither `allowed_commands` nor `approval_policy` any more.
+  - No list refuses a command any more. Before, a session that asked always refused `sudo`, `docker`, `git push`, `git reset --hard` and a few others. Now each of them runs like any other command.
+  - A yes for the session is a yes to everything, also with `POST /approve`. Before, it covered the commands of one kind.
+  - A yes for a whole project is gone. You can delete the folder `~/.local/state/discipline/approvals`. If you set `XDG_STATE_HOME`, it is in that folder.
+  - A program of your own that answers the questions gets other fields. `event: waiting` has the `name` and the `arguments` of the call, in place of `command`, `reason` and `segments`.
+
+### Fixed
+
+- When an MCP server asks you to sign in, the setup page waits while you do that in your browser, for ten minutes at most. **Stop waiting** ends it sooner. Before, the app gave up after 30 seconds, and the next try began from the start. ([#1249](https://github.com/ironblock/discipline/issues/1249))
+  - `diet-drive mcp-tools` waits as long.
+- When the app crashes, or when you force it to quit, its session ends too. You can go on with that session at the next start. Before, the model worked on where nobody could reach it, and it could still change your files. ([#1252](https://github.com/ironblock/discipline/issues/1252))
+  - The session of a `serve` profile still runs on, if the profile has its credential in a file or has none.
+- After a rebuild of the context, a side question is taken only once the model has answered again. Until then it is refused, and the page says why. Before, it was asked, and you could not go on with that session later. ([#1254](https://github.com/ironblock/discipline/issues/1254))
+  - A question about a step from before the rebuild stays refused.
+  - An older session that has such a question can still only be read.
+- With `interview_timing = "during_turn"` in a regimen, a session could stay busy for good after a turn, and what you said next never reached the model. That happened when the context window was nearly full, and when a summary of the context failed. ([#1256](https://github.com/ironblock/discipline/issues/1256))
+- On Linux, an undo leaves a new file of yours alone. Before, it could in rare cases take that file for an older one and remove it. It asked you first then, and it kept a copy. ([#1263](https://github.com/ironblock/discipline/pull/1263))
+
+### Not there yet
+
+- The switch cannot be changed while a session runs, and a yes to everything cannot be taken back. To change either, start a session from the setup page. You can then go on with the old one from the list.
+- When a session ends in the middle of a turn, the page often does not name the files that a command changed in that turn. ([#1261](https://github.com/ironblock/discipline/issues/1261))
+- Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- A session itself gives an MCP server 30 seconds to start, and goes on without one that needs longer. **Try the servers** on the setup page has more time, for example to sign in again.
+- The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
+- The app is not notarized, and it does not update itself.
+
 ## [0.5.0] - 2026-12-24
 
 The app now opens as a plain page, and it has most of what 0.4.0 still lacked. You can go on with an old session, take a turn back, choose how much the model thinks, and give it tools from MCP servers.
@@ -109,7 +170,7 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 ### Not there yet
 
 - Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
-- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block. Where it asks you to sign in, the app waits only 30 seconds for that. Sign in from Terminal first, with `npx -y mcp-remote` and the address. ([#1249](https://github.com/ironblock/discipline/issues/1249))
 - The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
 - The app is not notarized, and it does not update itself.
 

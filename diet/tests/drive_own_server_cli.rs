@@ -605,9 +605,14 @@ impl Served {
     }
 
     /// End the session: its exit code, once its record is written.
-    fn end(mut self) -> Option<i32> {
+    fn end(self) -> Option<i32> {
         let reply = self.command(&json!({"kind": "end"}));
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        self.ends()
+    }
+
+    /// Its exit code, once it has exited by itself.
+    fn ends(mut self) -> Option<i32> {
         let give_up = Instant::now() + PATIENCE;
         while Instant::now() < give_up {
             if let Some(exited) = self.child.try_wait().expect("the child is waited on") {
@@ -4192,6 +4197,188 @@ fn a_drive_servers_mcp_servers_end_with_it_and_what_they_started_too() {
     }
 }
 
+/// `serve` with its credential on `input`, as the desktop app starts it, and in no file.
+fn by_input(desk: &Desk, endpoint: &str, more: &[&str], input: impl Into<Stdio>) -> Command {
+    let mut flags = desk.flags(endpoint, more);
+    let file = flags.iter().position(|flag| flag == "--auth-file");
+    let file = file.expect("the credential's file");
+    flags.splice(file..file + 2, ["--auth-stdin".to_owned()]);
+    let mut command = desk.command(&flags);
+    command.stdin(input);
+    command
+}
+
+/// An input that begins with `given`. It ends once the second of these is dropped, as
+/// it does when the program that has it is gone.
+fn an_input(given: &str) -> (std::io::PipeReader, std::io::PipeWriter) {
+    let (input, mut open) = std::io::pipe().expect("a pipe");
+    open.write_all(given.as_bytes()).expect("it takes it");
+    (input, open)
+}
+
+/// The credential of one who holds the input open for as long as they want the session.
+const HELD: &str = "author:s3cret\0";
+
+/// A command that writes into `file` ten times a second, for a minute at most.
+fn ticks(file: &str) -> String {
+    format!("for n in $(seq 600); do echo . >> {file}; sleep 0.1; done")
+}
+
+/// When the program that started `serve` is gone, the session ends as a person ends it
+/// (#1252). Here the model works at that time. Its command stops, and so do what that
+/// command started, a command in the background, and an MCP server and its child, which
+/// both ignore the wish that they end. The log is whole and the record is written, and
+/// another session goes on from there. That one is at rest when its own input ends.
+#[test]
+fn a_drive_server_ends_its_session_with_the_program_that_holds_its_input() {
+    if !sandboxed() {
+        return;
+    }
+    let desk = Desk::new();
+    let behind = json!({"command": ticks("behind"), "is_background": true});
+    let two = json!({"command": format!("({}) & {}", ticks("beside"), ticks("before"))});
+    let server = giving(vec![
+        calling("call-1", "bash", &behind.to_string()),
+        calling("call-2", "bash", &two.to_string()),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let started = desk.kept.at("started");
+    let notes = mcp_stand_in(&[], &json!({"CHILD": started}));
+    let block = mcp_block(&desk, &json!({"notes": notes}));
+    let (log, record) = kept_in(&desk, "1");
+    let more = ["--mcp", &block, "--log", &log, "--record", &record];
+    let (input, held) = an_input(HELD);
+    let session = Served::announced_by(by_input(&desk, &endpoint, &more, input));
+    let written = || {
+        ["behind", "beside", "before"].map(|file| {
+            let file = std::fs::metadata(desk.tree.0.join(file));
+            file.map_or(0, |file| file.len())
+        })
+    };
+    let reply = session.command(&json!({"kind": "ask", "text": "go"}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let give_up = Instant::now() + PATIENCE;
+    while written().contains(&0) {
+        assert!(Instant::now() < give_up, "{:#?}", logged(&log));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pids = pids(&started);
+    assert!(pids.iter().all(|pid| runs(pid)), "{pids:?}");
+
+    drop(held);
+    assert_eq!(session.ends(), Some(0));
+    gone(&pids);
+    let stopped = written();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(written(), stopped, "a command still runs");
+    let lines = logged(&log);
+    let settled = lines.iter().find(|line| line["kind"] == "turn.settled");
+    assert_eq!(settled.expect("the turn's end")["reason"], "cancelled");
+    assert_eq!(lines.last().expect("a line")["to"], "ended", "{lines:#?}");
+    can_be_gone_on_from(&desk, (&log, &record));
+
+    let (next, _) = kept_in(&desk, "2");
+    let (input, held) = an_input(HELD);
+    let more = ["--resume", &log, "--log", &next];
+    let session = Served::announced_by(by_input(&desk, &endpoint, &more, input));
+    session.ask("go on", &next);
+    let sent = messages(server.chats().last().expect("a request"));
+    let earlier = |message: &Value| message["tool_call_id"] == "call-2";
+    assert!(sent.iter().any(earlier), "{sent:#?}");
+    drop(held);
+    assert_eq!(session.ends(), Some(0));
+    assert_eq!(logged(&next).last().expect("a line")["to"], "ended");
+}
+
+/// One who only gives the credential closes the input at once, or leaves it open and
+/// says nothing of it. Then its end means nothing, and the session goes on (#1252).
+#[test]
+fn a_drive_servers_session_goes_on_after_an_input_that_only_gave_the_credential() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(Vec::new());
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    for (name, given, left_open) in [
+        ("echo", "author:s3cret\n", false),
+        ("printf", "author:s3cret", false),
+        ("left-open", "author:s3cret\n", true),
+    ] {
+        let (log, _) = kept_in(&desk, name);
+        let (input, open) = an_input(given);
+        let open = Some(open).filter(|_| left_open);
+        let session = Served::announced_by(by_input(&desk, &endpoint, &["--log", &log], input));
+        drop(open);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(session.get("/state")["session"], "running", "{name}");
+        session.ask("hello", &log);
+        assert_eq!(session.end(), Some(0), "{name}");
+    }
+}
+
+/// The desktop app ends a session and lets go of `serve`, which writes the record then.
+/// The input has ended too, and that cuts nothing short (#1252): the record is whole,
+/// and `serve` exits by itself. So it is in a session that goes on from another one.
+#[test]
+fn a_drive_servers_record_is_whole_when_the_input_ends_after_the_session() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let mut earlier: Option<String> = None;
+    for name in ["1", "2"] {
+        let (log, record) = kept_in(&desk, name);
+        let mut more = vec!["--log", &log, "--record", &record];
+        more.extend(earlier.iter().flat_map(|log| ["--resume", log]));
+        let (input, held) = an_input(HELD);
+        let session = Served::announced_by(by_input(&desk, &endpoint, &more, input));
+        session.ask("make the files", &log);
+        let reply = session.command(&json!({"kind": "end"}));
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        let lines = logged(&log);
+        drop(held);
+        assert_eq!(session.ends(), Some(0), "{name}");
+        assert_eq!(logged(&log), lines, "nothing comes after the end");
+        can_be_gone_on_from(&desk, (&log, &record));
+        earlier = Some(log);
+    }
+}
+
+/// The program that started `serve` may be gone before the session is there, and with
+/// it whoever would read what `serve` says. The session ends as it begins then (#1252),
+/// and its MCP servers with it.
+#[test]
+fn a_drive_server_that_nobody_waits_for_ends_as_it_begins() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(Vec::new());
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let started = desk.kept.at("started");
+    let notes = mcp_stand_in(&[], &json!({"CHILD": started}));
+    let block = mcp_block(&desk, &json!({"notes": notes}));
+    let (log, record) = kept_in(&desk, "1");
+    let more = ["--mcp", &block, "--log", &log, "--record", &record];
+    let (input, held) = an_input(HELD);
+    let mut child = by_input(&desk, &endpoint, &more, input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("diet-drive starts");
+    drop((held, child.stdout.take(), child.stderr.take()));
+    let announced = Value::Null;
+    assert_eq!(Served { child, announced }.ends(), Some(0));
+    gone(&pids(&started));
+    let lines = logged(&log);
+    assert_eq!(lines.last().expect("a line")["to"], "ended", "{lines:#?}");
+    let (said, code) = ran(DIET, &["check-record", &record]);
+    assert_eq!(code, Some(0), "{said}");
+}
+
 /// Every file below `folder`, with what it holds.
 fn all_in(folder: &Path) -> Vec<(PathBuf, String)> {
     let entries = std::fs::read_dir(folder).expect("a folder").flatten();
@@ -4447,9 +4634,80 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     assert_eq!(given(&logged[0]), given(&servers[0]));
 }
 
-/// A server that says nothing is named as late by a try, after the thirty seconds
-/// that it has. So a session can be started without it, and need not wait for it
-/// again. The log says so. A name that the block does not have is refused.
+/// A try of `servers` that goes on for as long as its input is open, as the desktop
+/// app starts one.
+fn a_try(desk: &Desk, servers: &Value) -> Child {
+    let mut child = desk
+        .command(&["mcp-tools", "--mcp", "/dev/stdin"].map(str::to_owned))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("diet-drive runs");
+    let block = json!({"mcpServers": servers}).to_string() + "\0";
+    let stdin = child.stdin.as_mut().expect("stdin is piped");
+    stdin.write_all(block.as_bytes()).expect("it takes it");
+    child
+}
+
+/// The exit code and the line of `tried`, once it has ended. It would go on for ten
+/// minutes by itself.
+fn ended(mut tried: Child) -> (Option<i32>, Value) {
+    let give_up = Instant::now() + PATIENCE;
+    while tried.try_wait().expect("asked").is_none() {
+        if Instant::now() >= give_up {
+            let _ = tried.kill();
+            panic!("it goes on");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = tried.wait_with_output().expect("it has ended");
+    let line = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    (out.status.code(), line)
+}
+
+/// However a try ends, no server runs on, nor what one started: here one that says
+/// nothing and its child, which both ignore the wish that they end. The person may
+/// stop waiting, and the try prints its line once they are gone. Or it is killed.
+#[test]
+fn a_drives_try_of_mcp_servers_leaves_none_of_them_running() {
+    let desk = Desk::new();
+    let (started, heard) = (desk.kept.at("started"), desk.kept.at("heard"));
+    let given = json!({"CHILD": started, "HEARD": heard});
+    let servers = json!({"mute": mcp_stand_in(&["silent"], &given)});
+    for way in ["stopped", "killed"] {
+        let _ = std::fs::remove_file(&heard);
+        let mut tried = a_try(&desk, &servers);
+        logged_once(&heard, |lines| !lines.is_empty());
+        let pids = pids(&started);
+        assert!(pids.iter().all(|pid| runs(pid)), "{pids:?}");
+        if way == "stopped" {
+            drop(tried.stdin.take());
+        } else {
+            tried.kill().expect("it is killed");
+        }
+        let (code, line) = ended(tried);
+        if way != "killed" {
+            assert!(!pids.iter().any(|pid| runs(pid)), "{pids:?} still run");
+            assert_eq!((code, &line["ok"]), (Some(0), &json!(true)), "{way}");
+            assert_eq!(line["late"], json!(["mute"]), "{line}");
+        }
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while pids.iter().any(|pid| runs(pid)) {
+            assert!(Instant::now() < give_up, "{way}: {pids:?} still run");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    // One that is stopped before it has begun says the same.
+    let mut tried = a_try(&desk, &servers);
+    drop(tried.stdin.take());
+    assert_eq!(ended(tried).1["late"], json!(["mute"]));
+}
+
+/// A try waits longer for a server than a session does, since the server may wait
+/// until the person has signed in. They stop waiting for one that says nothing, and
+/// the try names it as late. So a session can be started without it, and need not
+/// wait for it again. The log says so. A name that the block does not have is
+/// refused.
 #[test]
 fn a_drive_server_starts_without_an_mcp_server_that_was_silent() {
     if !sandboxed() {
@@ -4461,9 +4719,11 @@ fn a_drive_server_starts_without_an_mcp_server_that_was_silent() {
     let servers = json!({"mute": mcp_stand_in(&["silent"], &json!({})),
         "notes": mcp_stand_in(&[], &json!({}))});
     let block = mcp_block(&desk, &servers);
-    let tried = desk.command(&["mcp-tools", "--mcp", &block].map(str::to_owned));
-    let tried = { tried }.output().expect("diet-drive runs");
-    let line: Value = serde_json::from_slice(&tried.stdout).expect("JSON");
+    let mut tried = a_try(&desk, &servers);
+    std::thread::sleep(Duration::from_secs(31));
+    assert!(tried.try_wait().expect("asked").is_none(), "it gave up");
+    drop(tried.stdin.take());
+    let (_, line) = ended(tried);
     assert_eq!(line["late"], json!(["mute"]), "{line}");
 
     let (log, _) = kept_in(&desk, "1");

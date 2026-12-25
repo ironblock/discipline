@@ -143,22 +143,14 @@ export const callRefusalOf = registry<ToolRefusal>({
   declined: { label: 'declined by the operator', level: 'warn' },
 });
 
-/** What a call ran under (log v4's `approval`, #388): the operator's scope, or the pre-seeded set. */
-/** Why the gate held a command (`diet`'s `Why`, `shell_gate.rs`): the waiting event's `reason`, a segment's `why`. */
+/** Why a command was held for the operator, in a log up to v60 (its approval's `why`). */
 export const heldOf = registry<string>({
   not_approved: { label: 'no approval covers it yet', level: 'warn' },
   dynamic: { label: 'what it runs is decided as it runs: only once can answer it', level: 'warn' },
   unparsable: { label: 'the gate cannot read it', level: 'warn' },
 });
 
-/** What the gate made of one segment of a command. */
-export const verdictOf = registry<string>({
-  prompt: { label: 'asks you', level: 'warn' },
-  free: { label: 'free', level: 'quiet' },
-  approved: { label: 'approved', level: 'ok' },
-  refused: { label: 'refused', level: 'bad' },
-});
-
+/** What a call ran under (log v4's `approval`, #388). */
 export const approvalOf = registry<ApprovalScope>({
   once: { label: 'approved once', level: 'ok' },
   session: { label: 'approved for this session', level: 'ok' },
@@ -316,10 +308,10 @@ export const refusalOf = registry<Refusal>({
   'already-asked': { label: 'not taken: the session has asked, so its starting phase is settled', level: 'quiet' },
   'proposal-pending': { label: 'not taken: the model’s own proposal waits on your ruling first', level: 'warn' },
   // The operator's keep and fork (#1021).
-  'not-a-source': { label: 'not taken: that line holds no text to keep or fork at', level: 'warn' },
+  'not-a-source': { label: 'not taken: there is no text there to keep or fork at', level: 'warn' },
   'not-in-source': { label: 'not taken: the span is not in that line exactly as logged', level: 'warn' },
   'no-working-memory': { label: 'not taken: this session keeps no working memory', level: 'quiet' },
-  'not-on-the-trunk': { label: 'not taken: a meditation has replaced that part of the trunk', level: 'quiet' },
+  'not-on-the-trunk': { label: 'not taken: that point is no longer on the trunk, or a meditation has come after it', level: 'quiet' },
   'not-a-pinned-ask': { label: 'not taken: no pinned fork ask has that name', level: 'warn' },
   restates: { label: 'not taken: working memory already holds that text', level: 'quiet' },
   // A shadow's suggestion (#1031).

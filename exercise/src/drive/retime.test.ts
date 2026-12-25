@@ -91,6 +91,26 @@ describe('what a person does while the model works, and a wait', () => {
     expect(posted!.t).not.toBe(41);
   });
 
+  it('has a moment for each answer to a question, before the call runs, and says a yes to everything again as it was', () => {
+    const call = (seq: number, t: number, more: object) => ({ seq, t, kind: 'tool_call', request: 2, turn: 1, id: `c${seq}`, name: 'bash', arguments: '{}', outcome: 'ran', ...more });
+    const answered = [
+      ...WORKED.slice(0, 3),
+      call(3, 1041, { outcome: 'refused', reason: 'declined' }),
+      call(4, 2077, { approval: { scope: 'once', decided_at: 2070 } }),
+      call(5, 3099, { approval: { scope: 'session', decided_at: 3080 } }),
+      call(6, 3120, { approval: { scope: 'session', decided_at: 3080 } }),
+    ] as unknown as LogLine[];
+    const lines = retime(answered).slice(2) as unknown as readonly { readonly t: number; readonly approval?: { readonly scope: string; readonly decided_at: number } }[];
+    const [, declined, once, all, after] = lines;
+    expect(declined!.t - lines[0]!.t).toBeGreaterThanOrEqual(500);
+    expect(once!.approval!.decided_at - declined!.t).toBe(500);
+    expect(once!.t).toBeGreaterThan(once!.approval!.decided_at);
+    expect(all!.approval!.decided_at - once!.t).toBe(500);
+    expect(after!.approval).toEqual(all!.approval);
+    // The one that nobody was asked about begins at once.
+    expect(after!.t - all!.t).toBeLessThan(500);
+  });
+
   it('waits for the server as long as the line says', () => {
     expect(t(12) - t(11)).toBeGreaterThanOrEqual(1000);
   });

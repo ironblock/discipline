@@ -1865,7 +1865,7 @@ mod tests {
         let group = ended.id();
         let left = tree.join(format!("diet-output-{group}-0"));
         fs::write(&left, "").expect("a file");
-        let places: [(&str, &dyn Fn()); 11] = [
+        let places: [(&str, &dyn Fn()); 10] = [
             // The next one waits for its pipes already, whether this waits or not.
             ("a command's start", &|| {
                 let mut leads = process::Command::new("true");
@@ -1878,9 +1878,6 @@ mod tests {
             }),
             ("a git", &|| {
                 assert!(tool_loop::git_reading(tree, &["--version"]).is_some());
-            }),
-            ("an alias", &|| {
-                assert_eq!(tool_loop::git_alias(tree, "none"), None);
             }),
             ("a reference", &|| {
                 assert!(tool_loop::porcelain(tree).starts_with("git status failed"));
@@ -4221,8 +4218,7 @@ for _ in range(20000):
     /// T1's regimen lines as ratified (#301 5981771715, shape at 5981651636),
     /// with placeholder values: what this module's keys must read them as.
     /// The cwd, the dev server's port and the source's location are the
-    /// maintainer's and are not this module's keys; the allowlist and the
-    /// pre-seeded set are #298's.
+    /// maintainer's and are not this module's keys.
     #[test]
     fn t1s_ratified_regimen_lines_read_as_the_intended_policy() {
         // The maintainer's lines (#301 5981929426): tilde paths written

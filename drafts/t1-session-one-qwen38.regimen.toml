@@ -19,7 +19,7 @@ sandbox_reads = "all"
 # maintainer, 2026-10-12; docs/trajectories/t1.md). The receipt's `reference_modified` still checks it.
 
 # T1 runs bash with approvals off (the maintainer, 2026-10-09; #544): every command runs with no
-# gate and no prompt, and the log says approvals were off. Seatbelt is unchanged: writes stay
+# prompt, and the log says approvals were off. Seatbelt is unchanged: writes stay
 # confined to the worktree.
 approval = "none"
 
@@ -31,8 +31,6 @@ env_passthrough = ["npm_config_cache", "pnpm_config_store_dir", "CD4A_INTERNAL_D
 # The run's daemon's socket, filled by the operator per run: its session id (lowercase hex), and
 # the operator's uid. A literal path, never a pattern, at most 103 bytes resolved.
 # sandbox_unix_sockets = ["/private/tmp/chrome-devtools-mcp-<session id>-<uid>.sock"]
-
-approval_policy = "approvals are off: every command runs without a gate decision or a prompt; Seatbelt confines writes to the worktree"
 
 interview_warrant = ["scoping"]
 

@@ -130,7 +130,6 @@ pub mod services;
 pub mod session;
 pub mod sessions;
 pub mod shell;
-pub mod shell_gate;
 pub mod shown;
 pub mod shown_files;
 pub mod slash;

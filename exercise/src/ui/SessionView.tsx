@@ -24,7 +24,7 @@ import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
 import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
-import { roomMade, serversThere, undoableIn } from './plain.ts';
+import { roomMade, serversThere, TRY_THEM, undoableIn } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
@@ -32,7 +32,7 @@ import { AssistantMessage, EffortChange, ModelChange, ServerEnd, SystemMessage, 
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
-import { callOf, laneStyle } from './sets.ts';
+import { callOf, laneStyle, refusalOf } from './sets.ts';
 import { ClockContext, HotEntriesContext, SurfaceContext, TargetContext } from './surface.tsx';
 import type { Room, Surface } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
@@ -270,6 +270,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     return () => clearInterval(id);
   }, [follow, running, plain]);
   const now = follow && running ? session.now + (performance.now() - receivedAt) : session.now;
+  const seen = useRef(0);
+  if (approving.waiting) seen.current = now;
+  const approval = useMemo(() => ({ ...approving, seen }), [approving]);
 
   // The operator's fork queued for the turn's next step (N4), as the log carries it (audit 7): every window, and one
   // reloaded, shows it until it fires.
@@ -667,7 +670,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
 
   return (
     <SurfaceContext.Provider value={surface}>
-    <ApprovalContext.Provider value={approving}>
+    <ApprovalContext.Provider value={approval}>
     <FilesContext.Provider value={files}>
       <TargetContext.Provider value={target}>
       {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
@@ -733,7 +736,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 {session.servers.map((server) => {
                   if (server.failed === undefined) return null;
                   const missing = { ...server, failed: server.failed };
-                  return plain ? <ServerGone key={server.name} server={missing} /> : <ServerEnd key={server.name} server={missing} />;
+                  // The desktop app alone has a page that tries them, and it alone reads the earlier session.
+                  return plain ? <ServerGone key={server.name} server={missing} {...(onReadEarlier ? { helps: TRY_THEM } : {})} /> : <ServerEnd key={server.name} server={missing} />;
                 })}
                 {hidden > 0 ? (
                   <button type="button" className={plain ? 'ex-push ex-earlier' : 'ex-trunk__earlier'} onClick={() => setPages((n) => n + 1)}>
@@ -890,11 +894,16 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
               {plain ? <Status session={session} link={link} {...(linkWhy !== undefined ? { why: linkWhy } : {})} asks={approving.waiting !== undefined} now={now} playing={playing} {...(onReconnect ? { onReconnect } : {})} /> : null}
-              {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
+              {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}/${approving.waiting.again ?? 0}`} prompt={approving.waiting} decide={approving.decide} /> : null}
               {/* The fork the operator queued during the turn (N4), until it fires. */}
               {waiting && !plain ? (
                 <p className="ex-session__queued" role="status">
                   fork queued for the next step: {waiting.question}
+                </p>
+              ) : null}
+              {session.refusedFork && !plain ? (
+                <p className="ex-session__queued" role="status">
+                  the fork “{session.refusedFork.question}” was {refusalOf(session.refusedFork.because).label}
                 </p>
               ) : null}
               <Composer

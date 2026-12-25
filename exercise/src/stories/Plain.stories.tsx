@@ -32,6 +32,7 @@ import type { SessionViewProps } from '../ui/SessionView.tsx';
 import { Titlebar } from '../ui/titlebar.ts';
 import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
 import { Day, flag, muchPrinted, NO_PICTURES, olderPicturesRefused, picturesRefused } from './day.ts';
+import type { Call } from './day.ts';
 import { plainly } from './plainly.ts';
 
 /** What the page asked the drive for, in order. */
@@ -415,25 +416,42 @@ export const FilesChanged: Story = {
   },
 };
 
-const NPM: Prompt = { request: 4, id: 'call-1', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
-const asking = (prompt: Prompt): Pick<Story, 'args'> => ({
+/** Two MCP servers, one of which names its tools for a person. */
+const SERVERS = {
+  version: 60,
+  tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob', 'mcp__notes__find', 'mcp__tickets__create_ticket', 'mcp__tickets__search'],
+  mcp_servers: [
+    { name: 'notes', tools: ['mcp__notes__find'], titles: ['find'], tools_sha256: 'a'.repeat(64), tools_tokens: 96 },
+    { name: 'tickets', program: 'tickets-mcp', program_version: '1.4.0', tools: ['mcp__tickets__create_ticket', 'mcp__tickets__search'], titles: ['Create a ticket', 'search'], tools_sha256: 'b'.repeat(64), tools_tokens: 1_240 },
+  ],
+};
+
+/** A session whose model waits for a yes to CALL. The question says MORE of it. */
+const asking = (call: Call, more: Partial<Prompt>): Pick<Story, 'args'> => ({
   args: {
-    session: () => {
-      const day = new Day().asks('Install the dependencies.').step({ says: 'I install them first.', calls: [{ name: 'bash', args: { command: prompt.command } }] });
-      return fold(day.log);
+    session: () => new Day({ levers: { approval: 'ask' }, ...SERVERS }).asks('Set the project up.').step({ says: 'I set it up.', calls: [call] }).session(),
+    approving: {
+      waiting: { request: 3, id: 'call-1', name: call.name, arguments: JSON.stringify(call.args), ...more },
+      decide: async (_call, scope) => (answered.push(scope), { ok: true }),
     },
-    approving: { waiting: { ...prompt, request: 3 }, decide: async (_call, scope) => (answered.push(scope), { ok: true }) },
   },
 });
 const answered: string[] = [];
+const HERE = { cwd: '~/projects/tally' };
+/** The question, as someone who hears the page is told of it. */
+const questionOf = (root: HTMLElement, name: string) => within(root).getByRole('alertdialog', { name });
+/** The lines of a change, each with its sign. */
+const changedIn = (question: HTMLElement) => [...question.querySelectorAll('.ex-diff__line')].map((row) => `${row.querySelector('.ex-diff__sign')?.textContent}${row.lastChild?.textContent}`);
 
 /** A command waits for a yes: that is the one thing that the page asks, and it says so. */
 export const Asks: Story = {
-  ...asking(NPM),
+  ...asking({ name: 'bash', args: { command: 'npm install' } }, HERE),
   name: 'a command waits for your yes',
   play: async ({ canvasElement }) => {
-    const question = within(canvasElement).getByRole('alertdialog', { name: 'a command waits for you' });
-    await expect([...question.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Run it once', 'Always in this session', 'Always in this project', 'Do not run it']);
+    const question = questionOf(canvasElement, 'a command waits for you');
+    await expect(question.querySelector('h2')?.textContent).toBe('Run this command?');
+    await expect([...question.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Yes', 'Yes to everything in this session', 'No']);
+    await expect(question.querySelector('pre')?.textContent).toBe('npm install');
     await expect(question.textContent).toContain('It runs in ~/projects/tally.');
     await expect(status(canvasElement)).toBe('Waiting for you');
     await expect(line(canvasElement, 'npm install').textContent).toBe('Wants to runnpm install');
@@ -442,28 +460,144 @@ export const Asks: Story = {
     await plainly(canvasElement);
     answered.length = 0;
     await read();
-    await userEvent.click(within(question).getByRole('button', { name: 'Always in this project' }));
-    await expect(answered).toEqual(['workspace']);
+    await userEvent.click(within(question).getByRole('button', { name: 'Yes to everything in this session' }));
+    await expect(answered).toEqual(['session']);
   },
 };
 
-/** A yes that holds for longer says what it covers; and where the gate cannot say that, it is not offered. */
-export const AsksOnce: Story = {
-  ...asking({ ...NPM, command: 'npm install && $(cat next.sh)', reason: 'dynamic', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }, { verdict: 'prompt', why: 'dynamic' }] }),
-  name: 'a command that can be allowed only once',
+/** The part of a question that scrolls, and what is said of it where not all of it is in view. */
+const partOf = (question: HTMLElement) => question.querySelector<HTMLElement>('.ex-question__whole')!;
+const CUT = 'Scroll to see the rest.';
+
+/** All of a long command can be read: the page says that there is more of it, and the keyboard scrolls it. A long line breaks. */
+export const AsksLong: Story = {
+  ...asking({ name: 'bash', args: { command: `${Array.from({ length: 40 }, (_, i) => `echo step ${i + 1}`).join('\n')} ${'and-on'.repeat(60)}` } }, HERE),
+  name: 'a long command waits for your yes',
   play: async ({ canvasElement }) => {
-    const question = within(canvasElement).getByRole('alertdialog');
-    await expect([...question.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Run it once', 'Do not run it']);
-    await expect(question.textContent).toContain('so a yes holds for this once');
+    const question = questionOf(canvasElement, 'a command waits for you');
+    const part = partOf(question);
+    await waitFor(async () => expect(question.textContent).toContain(`Only a part of these 40 lines is in view. ${CUT}`));
+    await expect(part.scrollWidth).toBe(part.clientWidth);
+    await expect(within(question).getByRole('group', { name: 'the command' }).tabIndex).toBe(0);
+    await expect(within(question).getByRole('button', { name: 'No' }).getBoundingClientRect().bottom).toBeLessThan(innerHeight);
     await plainly(canvasElement);
   },
 };
 
-export const AsksForMore: Story = {
-  ...asking({ ...NPM, command: 'npm install && npm run build -- --watch', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }, { shape: 'npm run build', verdict: 'prompt', why: 'not_approved' }] }),
-  name: 'a yes that holds for longer says what it covers',
+/** An edit waits with the file, and the lines that go and come. */
+export const AsksToEdit: Story = {
+  ...asking(
+    { name: 'edit', args: { file_path: 'src/tally.ts', old_string: 'sum = 0;\nfor (const n of all) sum += n;', new_string: 'sum = 0n;\nfor (const n of all) sum += BigInt(n);' } },
+    { ...HERE, replaces: { text: 'export function tally(all: readonly number[]) {\n  let sum = 0;\nfor (const n of all) sum += n;\n  return sum;\n' } },
+  ),
+  name: 'a change to a file waits for your yes',
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole('alertdialog').textContent).toContain('A yes for longer covers npm install, npm run build.');
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(question.querySelector('h2')?.textContent).toBe('Change this file?');
+    await expect(question.textContent).toContain('src/tally.ts in ~/projects/tally');
+    await expect(changedIn(question)).toEqual([' export function tally(all: readonly number[]) {', '-  let sum = 0;', '-for (const n of all) sum += n;', '+  let sum = 0n;', '+for (const n of all) sum += BigInt(n);', '   return sum;']);
+    await expect(question.textContent).not.toContain(CUT);
+    await expect(line(canvasElement, 'src/tally.ts').textContent).toBe('Wants to editsrc/tally.ts');
+    await plainly(canvasElement);
+  },
+};
+
+/** The words of an edit need not be whole lines. The question shows the lines of the file, so a line break that goes is seen. */
+export const AsksToJoinLines: Story = {
+  ...asking({ name: 'edit', args: { file_path: 'notes.md', old_string: 'line 2\n', new_string: 'second line' } }, { ...HERE, replaces: { text: 'line 1\nline 2\nline 3\n' } }),
+  name: 'a change that makes one line of two waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual([' line 1', '-line 2', '-line 3', '+second lineline 3']);
+    await plainly(canvasElement);
+  },
+};
+
+/** A line break at the end is no line of its own, so the question says what becomes of it. */
+export const AsksToTakeTheLastBreak: Story = {
+  ...asking({ name: 'write', args: { path: '.env', content: 'PORT=3' } }, { ...HERE, replaces: { text: 'PORT=2\n' } }),
+  name: 'a change to a line and to the line break after it waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual(['-PORT=2', '+PORT=3']);
+    await expect(question.textContent).toContain('The line break at the end of this text goes too.');
+    await plainly(canvasElement);
+  },
+};
+
+/** Where the file's own lines cannot be shown, the question has the words of the call, and says so. */
+export const AsksToEditUnseen: Story = {
+  ...asking({ name: 'edit', args: { file_path: 'data.txt', old_string: 'line 2\n', new_string: 'second line' } }, { ...HERE, replaces: {} }),
+  name: 'a change to a file whose lines cannot be shown',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual(['-line 2', '+second line']);
+    await expect(question.textContent).toContain('The file’s own lines cannot be shown here. A line may begin before this text, or go on after it.');
+    await plainly(canvasElement);
+  },
+};
+
+const LINES = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+const file = (lines: readonly string[]) => `${lines.join('\n')}\n`;
+
+/** A file that is written anew waits with the lines that go too, which only the drive has seen. */
+export const AsksToReplace: Story = {
+  ...asking({ name: 'write', args: { path: 'notes.md', content: file(LINES.map((text, i) => (i === 29 ? 'the thirtieth line' : text))) } }, { ...HERE, replaces: { text: file(LINES) } }),
+  name: 'a file that is there already, to be written anew',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(changedIn(question)).toEqual([' line 27', ' line 28', ' line 29', '-line 30', '+the thirtieth line', ' line 31', ' line 32', ' line 33']);
+    await expect(question.textContent).toContain('… 26 unchanged lines');
+    await plainly(canvasElement);
+  },
+};
+
+/** Where that text cannot be shown, the question says so. */
+export const AsksToReplaceUnseen: Story = {
+  ...asking({ name: 'write', args: { path: '/etc/tally.conf', content: 'colour = 1\n' } }, { ...HERE, replaces: {} }),
+  name: 'a file to be written anew, whose text cannot be shown',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a change to a file waits for you');
+    await expect(question.querySelector('.ex-written')?.textContent).toBe('colour = 1');
+    await expect(question.querySelector('p')?.textContent).toBe('/etc/tally.conf');
+    await expect(question.textContent).toContain('It takes the place of all that the file holds now, which cannot be shown here.');
+    await plainly(canvasElement);
+  },
+};
+
+export const AsksToMake: Story = {
+  ...asking({ name: 'write', args: { path: 'docs/plan.md', content: file(LINES) } }, HERE),
+  name: 'a new file waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a new file waits for you');
+    await expect(question.querySelector('h2')?.textContent).toBe('Make this file?');
+    await expect(within(question).getByRole('group', { name: 'the text for docs/plan.md' }).textContent).toBe(LINES.join('\n'));
+    await waitFor(async () => expect(question.textContent).toContain(`Only a part of these 60 lines is in view. ${CUT}`));
+    // However long the text is, the answers stay in sight.
+    await expect(within(question).getByRole('button', { name: 'No' }).getBoundingClientRect().bottom).toBeLessThan(innerHeight);
+    await plainly(canvasElement);
+  },
+};
+
+export const AsksToMakeEmpty: Story = {
+  ...asking({ name: 'write', args: { path: 'src/__init__.py', content: '' } }, HERE),
+  name: 'a new file with nothing in it waits for your yes',
+  play: async ({ canvasElement }) => {
+    await expect(questionOf(canvasElement, 'a new file waits for you').textContent).toContain('The file will be empty.');
+    await plainly(canvasElement);
+  },
+};
+
+/** A tool of an MCP server waits with what the server calls it, and with what it is given. */
+export const AsksForATool: Story = {
+  ...asking({ name: 'mcp__tickets__create_ticket', args: { title: 'Totals are wrong', labels: ['bug'] } }, { server: 'tickets', title: 'Create a ticket' }),
+  name: 'a tool of an MCP server waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = questionOf(canvasElement, 'a tool of tickets waits for you');
+    await expect(question.querySelector('h2')?.textContent).toBe('Use this tool of tickets?');
+    await expect(question.querySelector('p')?.textContent).toBe('Create a ticket');
+    await expect(question.querySelector('pre')?.textContent).toBe('title: Totals are wrong\nlabels: [\n  "bug"\n]');
+    await expect(line(canvasElement, 'Create a ticket').textContent).toBe('Wants to useCreate a ticketin ticketsTotals are wrong');
     await plainly(canvasElement);
   },
 };
@@ -482,16 +616,7 @@ export const FailedCommand: Story = {
 };
 
 /** A session with two MCP servers, one of which names its tools for a person. */
-const served = (more: Record<string, unknown> = {}) =>
-  new Day({
-    version: 60,
-    tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob', 'mcp__notes__find', 'mcp__tickets__create_ticket', 'mcp__tickets__search'],
-    mcp_servers: [
-      { name: 'notes', tools: ['mcp__notes__find'], titles: ['find'], tools_sha256: 'a'.repeat(64), tools_tokens: 96 },
-      { name: 'tickets', program: 'tickets-mcp', program_version: '1.4.0', tools: ['mcp__tickets__create_ticket', 'mcp__tickets__search'], titles: ['Create a ticket', 'search'], tools_sha256: 'b'.repeat(64), tools_tokens: 1_240 },
-    ],
-    ...more,
-  });
+const served = (more: Record<string, unknown> = {}) => new Day({ ...SERVERS, ...more });
 const FOUND = Array.from({ length: 14 }, (_, i) => `TALLY-${i + 101}: ${i === 0 ? 'The totals are wrong for an empty file' : `an older ticket, number ${i}`}`).join('\n');
 
 /** A tool of an MCP server is one thing that the model did, as every other is: the tool, as its server calls it, the server, and what it was about. */
@@ -567,6 +692,24 @@ export const ServerMissing: Story = {
     await expect(note.querySelector('pre')?.textContent).toMatch(/^Warning: an old setting is ignored\.\nError: /);
     // The page is still at its first moment, and there is no tool to speak of.
     await expect(canvasElement.querySelector('.ex-first')?.textContent).not.toContain('The model can also use');
+    await plainly(canvasElement);
+  },
+};
+
+/** In the desktop app a person can try the server again on the setup page, where it has the time for a sign-in: the page says so. */
+export const ServerMissingInTheApp: Story = {
+  name: 'an MCP server that waited for a sign-in, in the desktop app',
+  args: {
+    session: () =>
+      served({
+        tools: ['bash', 'read', 'edit', 'write', 'grep', 'glob'],
+        mcp_servers: [{ name: 'tickets', failed: 'It did not list its tools within 30 seconds.', said: 'Browser opened automatically.\nWaiting for authorization...' }],
+      }).session(),
+    onReadEarlier: async () => undefined,
+  },
+  play: async ({ canvasElement }) => {
+    const note = canvasElement.querySelector<HTMLElement>('[data-server="tickets"]')!;
+    await expect(note.lastElementChild?.textContent).toBe('If it needs a download or a sign-in, open Settings… from the menu and press “Try the servers”. It has more time there.');
     await plainly(canvasElement);
   },
 };

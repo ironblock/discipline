@@ -368,7 +368,7 @@ pub(super) fn left(
         Event::Ask { turn, .. } => Some(*turn),
         _ => None,
     });
-    let standing = projection::standing(lines, Some(recording))?;
+    let standing = projection::standing((lines, every), Some(recording))?;
     if asked.is_none() && standing.messages.is_empty() {
         return Err("nothing was asked in it".to_owned());
     }

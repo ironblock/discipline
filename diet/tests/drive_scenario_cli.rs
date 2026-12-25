@@ -222,6 +222,54 @@ fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Each question before a call gets the scenario's own answer to it, and the
+/// last one where it names no more (#1251). It gets it as it comes: a wait for
+/// the turn's end does not end at a question, so none of these is long.
+#[test]
+fn each_question_before_a_call_has_its_own_answer_as_it_comes() {
+    let dir = scratch("asks");
+    let root = root();
+    let regimen = std::fs::read_to_string(root.join("diet/scenarios/background-wait.toml"))
+        .expect("the regimen")
+        .replace("approval = \"none\"", "approval = \"ask\"");
+    std::fs::write(dir.join("asks.toml"), regimen).expect("its copy");
+    let header = serde_json::json!({
+        "scenario": "asks",
+        "regimen": "asks.toml",
+        "head": root.join("diet/drive/heads/floor.md"),
+        "approvals": ["decline", "once"],
+    });
+    let calls = |when: &str, id: &str, command: &str| {
+        let arguments = serde_json::json!({ "command": command }).to_string();
+        let calls = serde_json::json!([{"id": id, "name": "bash", "arguments": arguments}]);
+        serde_json::json!({"reply": {"when": when, "text": "", "calls": calls}}).to_string()
+    };
+    let lines = [
+        header.to_string(),
+        calls("Say them", "call-1", "echo first"),
+        calls("the user declined it", "call-2", "echo second"),
+        calls("second", "call-3", "echo third"),
+        r#"{"reply":{"when":"third","text":"Said."}}"#.to_owned(),
+        r#"{"step":"ask","text":"Say them."}"#.to_owned(),
+        r#"{"step":"end"}"#.to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-1","outcome":"refused","reason":"declined"}}"#
+            .to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-2","approval.scope":"once"}}"#.to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-3","approval.scope":"once"}}"#.to_owned(),
+    ];
+    let file = dir.join("asks.jsonl");
+    std::fs::write(&file, lines.join("\n") + "\n").expect("the scenario");
+    let out = dir.join("out");
+    let (code, said) = run(&file, &out);
+    assert_eq!((code, &said["ok"]), (Some(0), &true.into()), "{said}");
+    let log = std::fs::read_to_string(out.join("session.log")).expect("the log");
+    let last: serde_json::Value =
+        serde_json::from_str(log.lines().last().expect("a line")).expect("a log line");
+    let took = last["t"].as_u64().expect("its time");
+    assert!(took < 20_000, "three questions took {took} ms");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #798: on `canned-scenario-windowed`, whose registry entry declares a
 /// context window, a reply reporting a large prompt fires the budget
 /// meditation at its turn's end, and a large tool result fires the window
@@ -237,7 +285,6 @@ fn a_windowed_canned_substrate_fires_the_budget_and_the_window_meditations() {
              substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -286,7 +333,6 @@ fn a_declared_context_window_moves_the_refill_point_and_one_above_is_clamped() {
              substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -381,7 +427,6 @@ fn a_declared_context_window_sizes_the_budget_meditation_and_stands_alone_withou
              substrate = \"{substrate}\"\nsubstrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
@@ -476,7 +521,6 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
             "substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n",
             "isolation = \"none\"\n",
             "approval = \"none\"\n",
-            "approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n",
             "tool_surface = \"standard\"\n",
             "[limits]\nmax_steps = 2\n",
             "[sampler]\ntemperature = 0.6\ntop_p = 0.95\nseed = 7\n",
@@ -539,7 +583,8 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 
 /// A run's log with what may differ between two runs of one scenario
 /// taken out -- when each line was written (`t`, `opened`, `queued_at`, and a
-/// warrant gate's `latency_ms`), its place (`seq`: a background job's end lands
+/// warrant gate's `latency_ms`), when the operator said yes to a call (its
+/// approval's `decided_at`), its place (`seq`: a background job's end lands
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
@@ -587,6 +632,12 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
                 "wait_ms",
             ] {
                 object.remove(key);
+            }
+            if let Some(yes) = object
+                .get_mut("approval")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                yes.remove("decided_at");
             }
             for key in REFERENCES {
                 if let Some(seq) = object.get(key).and_then(serde_json::Value::as_u64) {
@@ -650,9 +701,7 @@ fn a_dry_run_prints_the_plan_a_live_run_would_spend() {
     let live = dir.join("live.toml");
     let sonnet = std::fs::read_to_string(root().join("diet/drive/sonnet-5-5.toml"))
         .expect("the Sonnet regimen");
-    let runs = "isolation = \"none\"\napproval = \"none\"\napproval_policy = \"approvals are \
-                off: every command runs without a gate decision or a prompt\"\n\n\
-                [limits]\nmax_steps = 4\n\n";
+    let runs = "isolation = \"none\"\napproval = \"none\"\n\n[limits]\nmax_steps = 4\n\n";
     let at = sonnet.find("[reasoning]").expect("a reasoning table");
     std::fs::write(&live, format!("{}{runs}{}", &sonnet[..at], &sonnet[at..]))
         .expect("the live regimen");
@@ -964,7 +1013,7 @@ fn a_local_rungs_dry_run_plans_its_requests_without_a_spend() {
         &regimen,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("allowed_commands", "# allowed_commands")
+            .replace("approval = ", "# approval = ")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             // It runs no commands: no sandbox, and none Linux refuses.
             .replace("sandbox_reads", "# sandbox_reads"),
@@ -2526,7 +2575,6 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
                  substrate_reasoning = \"off\"\n\
                  substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
                  isolation = \"none\"\napproval = \"none\"\n\
-                 approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
                  tool_surface = \"standard\"\n[limits]\nmax_steps = {max_steps}\n\
                  [sampler]\ntemperature = 0.6\nseed = 7\n"
             ),
@@ -2645,7 +2693,6 @@ fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
              substrate_reasoning = \"off\"\n\
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              tool_surface = \"standard\"\n{TOTAL_REFILL}[limits]\nmax_steps = {max_steps}\n\
              [sampler]\ntemperature = 0.6\nseed = 7\n"
         ),
@@ -3005,9 +3052,8 @@ fn sealed_run(name: &str, broken: Broken) -> SealedRun {
     std::fs::write(
         dir.join("sealed.toml"),
         format!(
-            "{top}allowed_commands = [\"cat\"]\nisolation = \"sandbox\"\nnetwork = \"none\"\n\
+            "{top}isolation = \"sandbox\"\nnetwork = \"none\"\n\
              sandbox_reads = \"all\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              interview_warrant = [\"read\"]\nmeditation_empty = \"refill\"\nrefill_session = \"sealed\"\n\
              sealed = [\"source\"]\nsealed_notice = \"Please work from your notes from here on.\"\n\
              [limits]\nmax_steps = 4\n\n[sampler]{sampler}"
@@ -3235,7 +3281,6 @@ fn a_native_refill_carries_a_sealed_files_path_and_never_its_content() {
         format!(
             "{top}tool_surface = \"standard\"\nisolation = \"sandbox\"\nnetwork = \"none\"\n\
              sandbox_reads = \"all\"\napproval = \"none\"\n\
-             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
              meditation_carry = \"native_summary\"\nrefill_session = \"sealed\"\n\
              sealed = [\"source\"]\nsealed_notice = \"Please work from your notes from here on.\"\n\
              [limits]\nmax_steps = 4\n\n[sampler]{sampler}"
@@ -5118,9 +5163,7 @@ fn hosted_regimen(dir: &Path, name: &str, rung: Option<(&str, &str)>, extra: &st
         None => sonnet,
     };
     let commands = format!(
-        "isolation = \"none\"\napproval = \"none\"\napproval_policy = \"approvals are \
-         off: every command runs without a gate decision or a prompt\"\n{extra}\n\n\
-         [limits]\nmax_steps = 4\n\n"
+        "isolation = \"none\"\napproval = \"none\"\n{extra}\n\n[limits]\nmax_steps = 4\n\n"
     );
     let at = sonnet.find("[reasoning]").expect("a reasoning table");
     let path = dir.join(name);

@@ -1,6 +1,6 @@
 {
   "name": "exercise",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "The reference coding harness's surface: a chat-shaped trunk, interviews branching into the slots that serve them, and working memory -- driven through one narrow drive interface.",
   "license": "Apache-2.0",
@@ -15,11 +15,10 @@
     "build": "storybook build",
     "build:replay": "vite build --mode replay",
     "build:drive": "vite build --mode app --emptyOutDir",
-    "gate": "node scripts/build-gate.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "verify": "pnpm gate && pnpm typecheck && pnpm lint && pnpm test",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test",
     "perf": "node scripts/perf.mjs"
   },
   "dependencies": {

@@ -9,23 +9,20 @@ This crate is its own Cargo workspace, outside the repository's, so CI's cargo n
 `exercise/src-tauri/build.sh` is this list. It looks for each tool first, and for each one that is missing it prints a sentence that says how to get it. Then it stops. It installs none of the tools.
 
 1. On a Mac, install Apple's command line tools: `xcode-select --install`.
-2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin.** When Homebrew's comes first on your `PATH`, the wasm step below fails, so the script puts rustup's folder first for itself.
-3. Add the wasm target, in the checkout: `rustup target add wasm32-unknown-unknown`.
-4. Install the `wasm-bindgen` command line at the exact version that `diet/wasm/Cargo.toml` pins: `cargo install wasm-bindgen-cli --version 0.2.100 --locked`.
-5. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
-6. Install [Node](https://nodejs.org) 24 or newer.
-7. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
+2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin,** so the script puts rustup's folder first on your `PATH` for itself.
+3. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
+4. Install [Node](https://nodejs.org) 24 or newer.
+5. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
 
    ```
    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npx --yes pnpm@11.20.0 --dir exercise install --frozen-lockfile
-   npx --yes pnpm@11.20.0 --dir exercise gate
    npx --yes pnpm@11.20.0 --dir exercise build:drive
    exercise/src-tauri/sidecar.sh
    cd exercise/src-tauri && cargo tauri build --bundles app
    ```
 
-   `gate` builds the shell gate to wasm for the page. `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
-8. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
+   `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
+6. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
 
 The app is signed ad hoc, and it is not notarized. A copy that you made on the same Mac opens at once, and so does one that you fetched with `gh run download`. macOS holds back a copy that a browser downloaded. To open that copy, try it once, then open System Settings, go to Privacy & Security, and choose **Open Anyway**.
 
@@ -51,7 +48,7 @@ The app is signed ad hoc, and it is not notarized. A copy that you made on the s
 
 ## The first launch, and after
 
-With no settings the app opens on a setup page. The page asks for seven things:
+With no settings the app opens on a setup page. The page asks for eight things:
 
 - **The project folder.** You pick it in the system's own folder panel.
 - **The address of the model server**, for example `http://localhost:8000/v1`.
@@ -59,11 +56,12 @@ With no settings the app opens on a setup page. The page asks for seven things:
 - **The model.** You choose it from the list that the server gives, or you type its name.
 - **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides. On a small context window, try `low` first.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
-- **MCP servers**, when the model should have their tools. Paste the block that the page of a server gives, `{"mcpServers": {"NAME": {"command": …}}}`. Each server is a program that runs on your computer with your own rights, and it can reach files outside the project folder. The model uses its tools without asking you. So add only servers that you trust. What a server gets, and what the model sees of it, is in [`diet/README.md`](../../diet/README.md) under **Tools from MCP servers**.
+- **Ask me before the model does something**, a switch that is off at first. When it is on, each command, each change to a file and each tool of an MCP server waits for your yes, and the page shows what it would do. You say yes to it, yes to everything until the session ends, or no. The model still reads and searches files without asking. The sandbox is the same with the switch on and off.
+- **MCP servers**, when the model should have their tools. Paste the block that the page of a server gives, `{"mcpServers": {"NAME": {"command": …}}}`. Each server is a program that runs on your computer with your own rights, and it can reach files outside the project folder. The model uses its tools without asking you, unless the switch is on. So add only servers that you trust. What a server gets, and what the model sees of it, is in [`diet/README.md`](../../diet/README.md) under **Tools from MCP servers**.
 
-**Start session** first starts each MCP server once and ends it again. The page shows what each one offers, and about how many tokens the tools add to every request. Each server opens to the names of its tools. For a server that does not start the page says why, with the last lines that the server wrote. It also says where a block still has a placeholder, such as `${…}`, which other programs fill in and this app does not. **Start anyway** starts the session all the same. The session tries that server once more, and goes on without it when it fails again. A server that said nothing for thirty seconds is left out of that session, which would wait as long once more. The next session starts it like the others. When the tools leave the model too little room to work in, no session starts, and the page says how much room there is. **Try the servers** does the same without a session. While a session runs, a try starts each server beside the one that this session has. A server that can run only once, because it holds a port for example, fails then. **Start anyway** starts it once that session has ended.
+**Start session** first starts each MCP server once and ends it again. The page waits until each one has listed its tools or has ended. That can take minutes, because a server may have to be downloaded first, or may ask you to sign in in your browser. **Stop waiting** ends the waiting, and so do ten minutes. The page then shows what each one offers, and about how many tokens the tools add to every request. A change to the servers or to the project folder ends the waiting too, because the servers have to be tried again then. No server runs on after that, and none does when you leave the page or quit the app while it waits. When you change the model server, its key, the model or the context window while **Start session** waits, no session starts until you press the button again. Each server opens to the names of its tools. For a server that does not start the page says why, with the last lines that the server wrote. It also says where a block still has a placeholder, such as `${…}`, which other programs fill in and this app does not. **Start anyway** starts the session all the same. The session tries that server once more, and goes on without it when it fails again. A server that had not listed its tools when the waiting ended is left out of that session, which would wait for it once more. The next session starts it like the others. A session gives a server thirty seconds, which is enough once you have signed in, because `mcp-remote` keeps the sign-in. When the tools leave the model too little room to work in, no session starts, and the page says how much room there is. **Try the servers** does the same without a session. While a session runs, a try starts each server beside the one that this session has. A server that can run only once, because it holds a port for example, fails then. **Start anyway** starts it once that session has ended.
 
-Then **Start session** keeps these seven things and starts a session. The next launch goes straight to a new session with the same folder and the same servers.
+Then **Start session** keeps these eight things and starts a session. The next launch goes straight to a new session with the same folder and the same servers.
 
 | menu | key | what it does |
 |---|---|---|
@@ -73,11 +71,11 @@ Then **Start session** keeps these seven things and starts a session. The next l
 | exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
 | Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
 
-The app asks you first when the model is working on a turn. The turn stops then, and what it changed in your files stays, because an undo ends with its session. The app also asks when a command of yours runs, which stops too. It asks the same when you quit it or close its window. On Linux the key is Ctrl, and Settings… is in the File menu.
+The app asks you first when the model has not finished its turn. The turn stops then, and what it changed in your files stays, because an undo ends with its session. The app also asks when a command of yours runs, which stops too. It asks the same when you quit it or close its window. On Linux the key is Ctrl, and Settings… is in the File menu.
 
 The first page of a session leads to the same list, with **Earlier sessions**, when the app has kept some. The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session that you ended is an old one like the others, and Cancel then says that the session has ended. A session in which nothing was asked is not listed.
 
-**Go on** starts a new session from where an old one stopped. It ends the session that is running, as New Session does. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the model server, the model and the MCP servers that Settings holds now, which may be others than before. When you typed no context window in Settings, the session has at least the one that the conversation had, up to what the server offers now. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When the app can see that a session cannot go on, the list says why. The list reads only the two ends of a log, so it does not see damage between them. `serve` then refuses the start, the window says why, and your settings stay as they were. You can still read such a session. Another server may keep refusing something from the old session. The page then offers to go on from the model's notes alone, and the old session stays as it was. The app never goes on with a session by itself.
+**Go on** starts a new session from where an old one stopped. It ends the session that is running, as New Session does. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the model server, the model and the MCP servers that Settings holds now, which may be others than before. It asks you first when the switch is on now, whatever the old session did. When you typed no context window in Settings, the session has at least the one that the conversation had, up to what the server offers now. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When the app can see that a session cannot go on, the list says why. The list reads only the two ends of a log, so it does not see damage between them. `serve` then refuses the start, the window says why, and your settings stay as they were. You can still read such a session. Another server may keep refusing something from the old session. The page then offers to go on from the model's notes alone, and the old session stays as it was. The app never goes on with a session by itself.
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a session has run and then stopped, **Try again** starts a new one in the same folder, and the one that stopped is in the list. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
@@ -106,11 +104,11 @@ The first of these that is set:
 - `EXERCISE_PROFILE`: a `serve` profile in the per-user config (`diet-drive serve --profile`), run as the sidecar with that origin admitted.
 - `settings.json` (**Where things are kept**, above). It names exactly one of these:
   - `{"drive": "<url>"}` or `{"profile": "<name>"}`, which you write by hand, and optionally `"auth_file"` or `"auth": "keychain"`.
-  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` and `effort` when you named one, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
+  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` and `effort` when you named one, each named as `serve`'s flag is, as in a profile. It holds `"approval": "ask"` when the switch **Ask me before the model does something** is on. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
 
-New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first. Go on needs a model server from Settings, and says so.
+New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first. The profile also says whether its session asks before the model does something, and the switch has no part in it. Go on needs a model server from Settings, and says so.
 
 ## The credential
 
@@ -132,7 +130,9 @@ macOS asks once to allow the app's read of the item. A `drive` URL names no prof
 
 The page renders model output and holds a credential, so its CSP (`tauri.conf.json`) runs no script but the bundle's own, and connects only to the IPC, loopback and https. `./csp-probe.sh` is its recorded check: it builds the shell over `csp-probe/` and lists which beacons ran; `--no-csp` is the control. Expected with the CSP: `bundle-script-ran`, `eval-refused`, `inline-script-ran` (a script in the bundle's own HTML, which Tauri hashes into the CSP when it builds; the page has none). Never `injected-script-ran`, `inline-handler-ran` or `eval-ran`.
 
-When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does, and waits until the session has ended. The session's log is whole then. The app does not wait for the record. The sidecar goes on by itself, writes the record and exits, which can take minutes for a long session. The same happens when another session takes this one's place. The app kills a sidecar that has not ended its session after ten seconds. A `SIGKILL` of the app leaves the sidecar running.
+When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does, and waits until the session has ended. The session's log is whole then. The app does not wait for the record. The sidecar goes on by itself, writes the record and exits, which can take minutes for a long session. The same happens when another session takes this one's place. The app kills a sidecar that has not ended its session after ten seconds.
+
+When the app is gone without an exit, after a crash or a force quit (`SIGKILL`), the sidecar ends the session by itself. The app holds the sidecar's stdin open for as long as it wants the session, and a NUL after the credential says so. The system closes that input when the app is gone. The sidecar then stops what runs, ends the session, writes the record and exits, and what the session started ends with it. So the session stands in the list at the next start, and **Go on** works. The sidecar of a profile gets its credential on its stdin only with the keychain. With an auth file, or with no credential, it runs on, and you have to stop it yourself.
 
 A logout or a restart of the Mac quits the app in the same way, so the log is whole then too. The app does not ask you first then, whatever the session is doing, because a question that nobody answers would hold up the Mac. It does not ask for a signal either. macOS can stop the sidecar before it has written the record. `diet-drive record` writes a lost record again from the log ([`diet/drive/BEGIN.md`](../../diet/drive/BEGIN.md)).
 
@@ -155,7 +155,7 @@ The list of sessions gets the facts of each session from the shell, which has `d
 
 When the session begins to wait on the operator, the page asks the shell to tell them (`src/drive/notices.ts`), and the shell sends a system notification only while its window is not focused. The command, `notify`, is granted to the `main` window alone, and none of the notification plugin's own commands is. A click on a notification brings the window forward. The moments are those the page already shows:
 
-- a command waiting on approval: *a command waits on you*, with the command's first line;
+- a call that waits for a yes: *a command waits for you*, *a change to a file waits for you*, *a new file waits for you* or *a tool of NAME waits for you*, with the command's first line, the file or the tool;
 - a meditation held for the operator (#150's gate): *the meditation is held*;
 - the model's phase proposal (#651): *the model proposes a phase move*, with its from and to.
 

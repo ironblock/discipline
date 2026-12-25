@@ -54,6 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -74,10 +75,7 @@ use crate::formats::record::json::Value;
 use crate::formats::regimen::{self, Regimen};
 use crate::object::{Patch, WorkingObject};
 
-use super::shell_gate::{Outcome as GateOutcome, Scope};
-use super::tool_loop::{
-    self, BASH, Call, Calls, Counts, Decider, Decision, Entry, Judged, Prompt, Tools,
-};
+use super::tool_loop::{self, About, BASH, Call, Calls, Counts, Decider, Decision, Prompt, Tools};
 
 mod undoing;
 pub use undoing::{InTheWay, Wants};
@@ -242,8 +240,8 @@ vocabulary! {
         NotInSource => "not-in-source",
         /// A keep in a session that keeps no working memory (#1021).
         NoWorkingMemory => "no-working-memory",
-        /// An operator's fork at a line the trunk no longer holds (#1021):
-        /// a meditation replaced it.
+        /// An operator's fork at a line that the trunk no longer holds, or that a
+        /// meditation has followed (#1021).
         NotOnTheTrunk => "not-on-the-trunk",
         /// An operator's fork naming no pinned fork ask (#1021).
         NotAPinnedAsk => "not-a-pinned-ask",
@@ -1558,7 +1556,7 @@ levers! {
     /// The regimen key naming the rules that warrant a fork in the capture gap
     /// (#374, ruled 5985110649): a list of the log's [`log::Warrant`] words,
     /// `read` and `scoping`. A drive-read key, like
-    /// [`tool_loop::APPROVAL_POLICY`]: the regimen format does not register it.
+    /// [`tool_loop::APPROVAL`]: the regimen format does not register it.
     /// Absent or empty, no fork ever fires.
     pub INTERVIEW_WARRANT = "interview_warrant";
 
@@ -2762,11 +2760,6 @@ vocabulary! {
         /// The prompt waiting is another call's, or already answered: the
         /// word #389 ruled (5982826097 point 4).
         Stale => "stale",
-        /// A standing scope for a prompt only `once` can answer: a dynamic
-        /// segment, an alias, or an `npm run` whose script cannot be named.
-        NotStanding => "not-standing",
-        /// `workspace` in a session that keeps no store.
-        NoStore => "no-store",
     }
 }
 
@@ -2927,9 +2920,9 @@ struct State {
     /// Where each event is written as it is appended (see
     /// [`Session::write_through`]).
     sink: Option<Sink>,
-    /// The standing approvals in force: pre-seeds, the store's, and every
-    /// standing decision so far (#298 point 5).
-    allowed: Vec<Entry>,
+    /// When the operator said yes to everything until the session ends, on the
+    /// log's clock.
+    yes_since: Option<u64>,
     /// The decisions made, by scope.
     counts: Counts,
     /// The prompt waiting on the operator, and their answer once given.
@@ -3203,6 +3196,17 @@ impl State {
                 || self.files.as_ref().is_none_or(undoing::Files::rests))
     }
 
+    /// Whether an `end` is taken now ([`Session::end`]). It is refused while
+    /// anything else runs.
+    fn takes_an_end(&self) -> bool {
+        match self.settlement {
+            Settlement::Awaiting => true,
+            Settlement::Turn => self.waiting.as_ref().is_some_and(|w| w.answer.is_none()),
+            Settlement::Capture => self.forking.is_some() || self.pool_busy(),
+            Settlement::Ended => false,
+        }
+    }
+
     /// How many cut forks are in flight beside a trunk request (#782), in a
     /// session whose forks run during the turn; `None` otherwise.
     fn trunk_beside(&self) -> Option<u32> {
@@ -3304,19 +3308,8 @@ impl State {
             audit_cut: None,
             audit_unreached: None,
             sink: None,
-            allowed: tools
-                .as_ref()
-                .map(|t| t.allowed.clone())
-                .unwrap_or_default(),
-            counts: Counts {
-                preseeded: tools.map_or(0, |t| {
-                    t.allowed
-                        .iter()
-                        .filter(|e| e.scope == Scope::Preseeded)
-                        .count() as u64
-                }),
-                ..Counts::default()
-            },
+            yes_since: None,
+            counts: Counts::default(),
             waiting: None,
             ending: false,
             stop_after: None,
@@ -4333,10 +4326,11 @@ impl State {
         self.push(Event::Settled { from, to });
     }
 
-    /// Each suggestion offered (#1031) whose step left the trunk -- one an
-    /// accept would be refused `not-on-the-trunk` -- withdrawn and logged
-    /// so (v44), so the log offers only what `suggestion` admits. Called
-    /// once a refill or a tangent's close has replaced the trunk.
+    /// Each suggestion offered (#1031) at a step that left the trunk, or that a
+    /// refill has followed -- one an accept would be refused `not-on-the-trunk`
+    /// -- withdrawn and logged so (v44), so the log offers only what
+    /// `suggestion` admits. Called once a refill or a tangent's close has
+    /// replaced the trunk.
     fn withdraw_off_the_trunk(&mut self) {
         let gone: Vec<u64> = self
             .suggestions
@@ -4518,6 +4512,9 @@ struct Shared<S> {
     /// once, whatever else holds the session: the reaper holds it from the
     /// start.
     forks: std::sync::OnceLock<S>,
+    /// Nobody is there any more ([`Session::end_anyway`]), so nobody has cancelled what
+    /// stops from then on.
+    operator_gone: AtomicBool,
 }
 
 impl<S> Shared<S> {
@@ -4744,7 +4741,7 @@ impl<S: Streaming + 'static> Session<S> {
                 .collect(),
             template_kwargs: template.template_kwargs.clone(),
             unsent,
-            approvals_off: tools.as_ref().is_some_and(|tools| tools.approvals_off),
+            approvals_off: tools.as_ref().is_some_and(|tools| tools.asks.is_none()),
             fork_delivery,
             fork_asks,
             reasoning_effort_default,
@@ -4783,6 +4780,7 @@ impl<S: Streaming + 'static> Session<S> {
             tools,
             reap: Mutex::new(None),
             forks: std::sync::OnceLock::new(),
+            operator_gone: AtomicBool::new(false),
         })
     }
 
@@ -5003,7 +5001,7 @@ impl<S: Streaming + 'static> Session<S> {
     /// * **What the operator said that the conversation does not hold** is
     ///   logged [`Event::AskReturned`], for the surface to put in the box.
     ///
-    /// What does not come along: a command's approval for the session, the
+    /// What does not come along: the operator's yes to everything, the
     /// archive a recall reads (#566), and a phase proposal waiting on its
     /// answer.
     ///
@@ -7005,7 +7003,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// in flight; [`Refusal::Empty`] for no words; [`Refusal::NotAPinnedAsk`]
     /// for a name no holeless fork template has; [`Refusal::NotASource`] for
     /// a line that is no step, tool result or trunk answer, or no trunk yet;
-    /// and [`Refusal::NotOnTheTrunk`] for one a meditation replaced.
+    /// and [`Refusal::NotOnTheTrunk`] for one a meditation replaced, or with no
+    /// line where the model has not answered since a meditation.
     pub fn fork(&self, at: Option<u64>, ask: &OperatorAsk) -> Result<Forking, Rejected> {
         let mut state = self.shared.lock();
         // Posted while the turn runs, at the latest step, it waits for the
@@ -7129,13 +7128,7 @@ impl<S: Streaming + 'static> Session<S> {
         let mut state = self.shared.lock();
         // The operator's own commands end first, each with what it printed,
         // when the session ends below.
-        let ends = match state.settlement {
-            Settlement::Awaiting => true,
-            Settlement::Turn => state.waiting.as_ref().is_some_and(|w| w.answer.is_none()),
-            Settlement::Capture => state.forking.is_some() || state.pool_busy(),
-            Settlement::Ended => false,
-        };
-        if ends && !state.shells.running().is_empty() {
+        if state.takes_an_end() && !state.shells.running().is_empty() {
             state.shells.stop_all();
             let run = |state: &mut State| !state.shells.running().is_empty();
             let wait = self
@@ -7185,35 +7178,59 @@ impl<S: Streaming + 'static> Session<S> {
         outcome
     }
 
+    /// End the session whatever it is at, for an operator who is gone (#1252). They
+    /// would stop what runs first, since [`Self::end`] is refused meanwhile, and so
+    /// does this. It returns once the session has ended.
+    pub fn end_anyway(&self) {
+        self.shared.operator_gone.store(true, Relaxed);
+        let mut state = self.shared.lock();
+        while state.settlement != Settlement::Ended {
+            // A question and a message wait for the end of what runs, and would go to
+            // the model then. The message comes back. No line names the question any
+            // more, as after any end.
+            state.queued_fork = None;
+            state.return_steers();
+            // A rebuild waits for its warm-up, which no `end` stops.
+            if let Some(warm) = &state.warming {
+                warm.ask();
+            }
+            // One `end` may not do: a fork that the turn has cut runs on after it.
+            let ends = state.takes_an_end();
+            let flight = state.flight.as_ref();
+            let runs = flight.is_some_and(|flight| !flight.cancel.is_asked());
+            let turn = state.turns;
+            drop(state);
+            if ends {
+                let _ = self.end(None);
+            } else if runs {
+                let _ = self.cancel(turn, None);
+            }
+            let goes_on = |state: &mut State| state.settlement != Settlement::Ended;
+            let waited = self.shared.changed.wait_timeout_while(
+                self.shared.lock(),
+                Duration::from_millis(50),
+                goes_on,
+            );
+            state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
     /// Answer the prompt waiting on call `call` (#298 point 8): `decline`
-    /// refuses it `declined`; `once`, `session` or `workspace` runs it,
-    /// the last two growing the allow set by its shapes.
+    /// refuses it `declined`, `once` makes it, and `session` makes it and
+    /// everything that comes until the session ends, whatever that is.
     ///
     /// # Errors
     ///
-    /// [`ApproveRefusal`]: nothing waits, another call's prompt does, a
-    /// standing scope for a prompt only `once` can answer, or `workspace` in
-    /// a session with no store. Nothing is logged for a refusal.
+    /// [`ApproveRefusal`]: nothing waits, or another call's prompt does.
+    /// Nothing is logged for a refusal.
     pub fn approve(&self, call: &str, decision: Decision) -> Result<(), ApproveRefusal> {
         let mut state = self.shared.lock();
         let now = state.now();
-        let store = self
-            .shared
-            .tools
-            .as_ref()
-            .is_some_and(|tools| tools.store.is_some());
         let Some(waiting) = state.waiting.as_mut() else {
             return Err(ApproveRefusal::NothingWaiting);
         };
         if waiting.prompt.id != call || waiting.answer.is_some() {
             return Err(ApproveRefusal::Stale);
-        }
-        let standing = matches!(decision, Decision::Session | Decision::Workspace);
-        if standing && !waiting.prompt.standing {
-            return Err(ApproveRefusal::NotStanding);
-        }
-        if decision == Decision::Workspace && !store {
-            return Err(ApproveRefusal::NoStore);
         }
         waiting.answer = Some((decision, now));
         let decided = (waiting.prompt.request, waiting.prompt.id.clone());
@@ -7280,23 +7297,14 @@ impl<S: Streaming + 'static> Session<S> {
     }
 
     /// The session's receipt (#298 point 9), when it runs commands: the
-    /// allow set it ends with, the decisions, and the rest of
-    /// [`tool_loop::receipt`]. `reference_modified` is read now.
+    /// decisions, and the rest of [`tool_loop::receipt`]. `reference_modified`
+    /// is read now.
     #[must_use]
     pub fn receipt(&self) -> Option<Value> {
         let tools = self.shared.tools.as_ref()?;
-        let (allowed, counts) = {
-            let state = self.shared.lock();
-            (state.allowed.clone(), state.counts)
-        };
+        let counts = self.shared.lock().counts;
         let reference = tool_loop::reference_modified(&tools.policy, &tools.baseline);
-        Some(tool_loop::receipt(
-            &allowed,
-            counts,
-            tools.approval_policy.as_deref(),
-            &tools.policy,
-            &reference,
-        ))
+        Some(tool_loop::receipt(counts, &tools.policy, &reference))
     }
 
     /// Wait until the session's MCP servers have ended, which they do once it
@@ -9159,6 +9167,11 @@ fn call<S: Streaming + 'static>(
             steps += 1;
         }
     }
+    // However the turn ended, the forks that waited for its room are sent (#826, #1256).
+    let mut state = shared.lock();
+    pool_after_the_turn(shared, &mut state);
+    drop(state);
+    shared.changed.notify_all();
 }
 
 /// The answers in a row that the output cap ends inside their calls before
@@ -9694,10 +9707,17 @@ fn run_calls<S: Streaming + 'static>(
         // harness answers it (#575). One without a name goes back to no
         // server, and so no result of it does.
         let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
-        let shown = if cancelled && shown.is_none() && !call.name.is_empty() {
-            Some(UNRECORDED_CALL.to_owned())
-        } else {
-            shown
+        let shown = match shown {
+            None if cancelled && !call.name.is_empty() => Some(UNRECORDED_CALL.to_owned()),
+            // The next session's model reads this, and nobody has cancelled the call
+            // (#1252).
+            Some(shown) if cancelled && shared.operator_gone.load(Relaxed) => {
+                Some(match shown.rsplit_once(CANCELLED_CALL) {
+                    Some((printed, after)) => format!("{printed}{UNRECORDED_CALL}{after}"),
+                    None => shown,
+                })
+            }
+            shown => shown,
         };
         // A scenario's roots, shown as their placeholders (every tool's
         // result, a background shell's start and listing among them).
@@ -10033,26 +10053,94 @@ fn decided<S: Streaming>(
     }
 }
 
-/// The approval a call that runs records: the decision made for it, or the
-/// standing entry that covered it -- an operator's (`session`,
-/// `workspace`) over a pre-seed whenever one covered any segment, since
-/// that is the approval the call needed; the first segment's otherwise.
-fn approval_of(judged: &Judged, allowed: &[Entry]) -> Option<log::Approval> {
-    let covering: Vec<&Entry> = judged
-        .covered_by
-        .iter()
-        .flatten()
-        .filter_map(|at| allowed.get(*at))
-        .collect();
-    let entry = covering
-        .iter()
-        .find(|entry| entry.scope != Scope::Preseeded)
-        .or_else(|| covering.first())?;
-    Some(log::Approval {
-        scope: tool_loop::scope_tag(entry.scope),
-        decided_at: entry.decided_at,
-        why: entry.why.clone(),
-    })
+/// What the line of a call records of the operator's yes to it, and what the
+/// call comes to, where it cannot be made.
+type Yes<T> = (Option<log::Approval>, Option<T>);
+
+/// A call that is not made: its line, and what the model is told.
+type NotMade = Box<(ToolLine, Option<String>)>;
+
+/// The operator's yes to `call`, in a session that asks for one. `ahead` is
+/// what the question says, or what the call comes to where it cannot be made:
+/// nobody is asked about that.
+///
+/// They may save the file while the question waits. Where the question says
+/// something else by the time of their yes, that was no yes to what the call would
+/// do now, and they are asked again.
+///
+/// # Errors
+///
+/// The operator said no, or a stop came first.
+fn asked_first<S: Streaming, T>(
+    shared: &Shared<S>,
+    (tools, cancel): (&Tools, &Cancel),
+    (turn, request): (u32, u64),
+    call: &Call,
+    ahead: impl Fn() -> Result<About, T>,
+) -> Result<Yes<T>, NotMade> {
+    let Some(decider) = tools.asks else {
+        return Ok((None, None));
+    };
+    let yes = |scope, at| {
+        let approval = log::Approval {
+            scope,
+            decided_at: Some(at),
+            why: None,
+        };
+        Ok((Some(approval), None))
+    };
+    let since = shared.lock().yes_since;
+    if let Some(at) = since {
+        return yes(log::ApprovalScope::Session, at);
+    }
+    let mut prompt = match ahead() {
+        Ok(about) => Prompt {
+            request,
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            about,
+            again: 0,
+        },
+        Err(fails) => return Ok((None, Some(fails))),
+    };
+    let answer = loop {
+        let answer = match decider {
+            Decider::Decline => Some((Decision::Decline, 0)),
+            Decider::Operator => decided(shared, cancel, prompt.clone()),
+        };
+        let yes = matches!(answer, Some((Decision::Once | Decision::Session, _)));
+        match yes.then(&ahead) {
+            Some(Ok(about)) if about != prompt.about => {
+                prompt.about = about;
+                prompt.again += 1;
+            }
+            _ => break answer,
+        }
+    };
+    let Some((decision, at)) = answer else {
+        let line = cancelled_line(shared, (turn, request), call);
+        return Err(Box::new((line, None)));
+    };
+    let mut state = shared.lock();
+    match decision {
+        Decision::Once => {
+            state.counts.once += 1;
+            yes(log::ApprovalScope::Once, at)
+        }
+        Decision::Session => {
+            state.counts.session += 1;
+            state.yes_since = Some(at);
+            yes(log::ApprovalScope::Session, at)
+        }
+        Decision::Decline => {
+            state.counts.declined += 1;
+            let mut line = ToolLine::of(request, turn, call, log::ToolOutcome::Refused);
+            line.reason = Some(log::ToolRefusal::Declined);
+            let told = tool_loop::refusal_text(log::ToolRefusal::Declined, "");
+            Err(Box::new((line, Some(told))))
+        }
+    }
 }
 
 /// The log's words for a cap (#554).
@@ -10705,7 +10793,23 @@ fn seen_by(log: &[Logged], turn: u32) -> crate::capture::tools::Seen {
     crate::capture::tools::Seen::from_parts(source, prefix, (observed, user_words))
 }
 
-fn standard_call<S>(
+/// A `write` or an `edit` as it stands before it is made: what its question
+/// says, or what it comes to, where a hook refuses it or it cannot be made.
+fn change_ahead<S>(
+    shared: &Shared<S>,
+    (tools, cancel): (&Tools, &Cancel),
+    sent: Sent<'_>,
+    call: &Call,
+) -> Result<About, super::standard::Done> {
+    if let Some(refused) = hook_refusal(shared, tools, sent, call) {
+        return Err(refused);
+    }
+    let stop = || cancel.is_asked();
+    let replaced = super::standard::ahead(&call.name, &call.arguments, tools, &stop)?;
+    Ok(About::Here(tools.cwd.clone(), replaced))
+}
+
+fn standard_call<S: Streaming>(
     shared: &Shared<S>,
     tools: &Tools,
     cancel: &Cancel,
@@ -10718,24 +10822,35 @@ fn standard_call<S>(
         line.reason = Some(log::ToolRefusal::MaxSteps);
         return (line, None);
     }
+    let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
+    let (approval, fails) = if writes {
+        let ahead = || change_ahead(shared, (tools, cancel), sent, call);
+        match asked_first(shared, (tools, cancel), (turn, request), call, ahead) {
+            Ok(said) => said,
+            Err(not_made) => return *not_made,
+        }
+    } else {
+        (None, None)
+    };
     // #1149: an `edit` or `write` says what it changed, counted from just
     // before it runs; the file it names is marked when no text of it is in
     // the context.
-    let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
     let file = super::standard::shown_file(&call.name, &call.arguments).filter(|_| writes);
     let held = (file.as_ref()).map(|file| undoing::held(&tools.worktree, file));
-    let _runs = writes.then(|| undoing::runs(shared, (request, &call.id), held.as_deref(), cancel));
+    let one = held.as_deref().map(|held| (held, approval.is_some()));
+    let _runs = writes.then(|| undoing::runs(shared, (request, &call.id), one, cancel));
     // A hook may refuse the call before it runs, as the call's own failure.
-    let refused = if writes {
+    let fails = if writes {
         hooks_before(tools);
-        hook_refusal(shared, tools, sent, call)
+        fails.or_else(|| hook_refusal(shared, tools, sent, call))
     } else {
         None
     };
-    let (line, shown) = match refused {
-        Some(refused) => standard_line(tools, (turn, request), call, refused),
+    let (mut line, shown) = match fails {
+        Some(fails) => standard_line(tools, (turn, request), call, fails),
         None => standard_ran(tools, cancel, (turn, request), call),
     };
+    line.approval = approval;
     let named = file.map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
     if let (Some((_, true)), Some(held)) = (&named, held) {
         undoing::wrote(shared, &tools.worktree, held);
@@ -11130,6 +11245,8 @@ fn spawn_turn<S: Streaming + 'static>(
             }));
             if let Err(payload) = outcome {
                 crashed(&shared, panic_message(payload.as_ref()));
+                pool_after_the_turn(&shared, &mut shared.lock());
+                shared.changed.notify_all();
                 queued_at_the_gap(&shared);
             }
         });
@@ -11276,7 +11393,7 @@ fn shell_ended<S>(shared: &Shared<S>, (seq, command): (u64, &str), ended: super:
 
 /// A call to a tool of one of the MCP `servers`: its line, and its result under
 /// the session's cap.
-fn mcp_call<S>(
+fn mcp_call<S: Streaming>(
     shared: &Shared<S>,
     (tools, servers): (&Tools, &super::mcp_servers::Servers),
     cancel: &Cancel,
@@ -11290,10 +11407,21 @@ fn mcp_call<S>(
         line.reason = Some(reason);
         (line, Some(why))
     };
+    let ahead = || {
+        let ahead = servers.ahead(&call.name, &call.arguments);
+        ahead.unwrap_or(Err(Called::NotAnObject))
+    };
+    let (approval, fails) = match asked_first(shared, (tools, cancel), (turn, request), call, ahead)
+    {
+        Ok(said) => said,
+        Err(not_made) => return *not_made,
+    };
     // It can change a file as a command can (#1180). A stop may have come while it
     // waited for the copies of them, and then the server is asked nothing.
     let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
-    let called = if cancel.is_asked() {
+    let called = if fails.is_some() {
+        fails
+    } else if cancel.is_asked() {
         Some(Called::Stopped)
     } else {
         servers.call(&call.name, &call.arguments, &|| cancel.is_asked())
@@ -11305,15 +11433,17 @@ fn mcp_call<S>(
     match called {
         Some(Called::Shown(text, failed)) => {
             let mut line = line(log::ToolOutcome::Ran);
+            line.approval = approval;
             line.failed = failed;
             let unkept = super::output::Kept::NotToBeMadeAgain;
             let shown = capped_or((tools, unkept), &text, &mut line.files);
             (line, Some(shown))
         }
-        Some(Called::Stopped) => (
-            line(log::ToolOutcome::Cancelled),
-            Some(CANCELLED_CALL.to_owned()),
-        ),
+        Some(Called::Stopped) => {
+            let mut line = line(log::ToolOutcome::Cancelled);
+            line.approval = approval;
+            (line, Some(CANCELLED_CALL.to_owned()))
+        }
         Some(Called::Gone) => refused(
             log::ToolRefusal::ServerGone,
             "(the drive did not run this call: the MCP server that has this tool is gone.)\n"
@@ -11383,20 +11513,20 @@ fn one_call<S: Streaming>(
         return capture_call(shared, (turn, request), call);
     }
     // Self-capture (#609): the contract's tools write working memory and
-    // nothing else, so no gate, no confinement and no approval decide them.
+    // nothing else, so no confinement and no question decides them.
     if declared && crate::capture::tools::CaptureTool::from_tag(&call.name).is_some() {
         return capture_call(shared, (turn, request), call);
     }
     // The standard surface's tools (#557), each run under the session's
-    // confinement; no gate decides them.
+    // confinement.
     if declared
         && super::standard::is_standard(&call.name)
         && let Some(tools) = shared.tools.as_ref()
     {
         return standard_call(shared, tools, cancel, (turn, request, sent), call, last);
     }
-    // `task_stop` (#614): no gate decides it; it stops a job the session
-    // started.
+    // `task_stop` (#614): it stops a job the session started, so nobody is
+    // asked first.
     if declared
         && call.name == super::background::TASK_STOP
         && shared.tools.as_ref().is_some_and(|tools| tools.background)
@@ -11409,7 +11539,7 @@ fn one_call<S: Streaming>(
         return task_stop_call(shared, (turn, request), call);
     }
     // A tool of an MCP server (#1184): the server runs it, outside the
-    // sandbox, and no gate decides it.
+    // sandbox.
     let servers = shared.lock().mcp.as_ref().map(|held| Arc::clone(&held.0));
     if declared
         && let Some(servers) = servers.filter(|servers| servers.offer(&call.name))
@@ -11421,8 +11551,7 @@ fn one_call<S: Streaming>(
         return mcp_call(shared, (tools, &servers), cancel, (turn, request), call);
     }
     // A supplied tool (#971): checked against its schema and shown its
-    // result. It runs nothing, so no gate, no confinement and no approval
-    // decide it.
+    // result. It runs nothing, so no confinement and no question decides it.
     let answer = declared
         .then(|| {
             shared
@@ -11462,7 +11591,7 @@ fn one_call<S: Streaming>(
         );
     };
     // In the background (#614): one bare trailing `&` comes off, as Qwen
-    // Code takes it off, before the gate judges the command.
+    // Code takes it off.
     // Its timeout (#613): its own, 0 for none (#931), or the session's
     // default; refused in Qwen Code's words when it is not one.
     let timeout = match tool_loop::timeout_of(&call.arguments) {
@@ -11483,120 +11612,22 @@ fn one_call<S: Streaming>(
     if last {
         return (parsed(refused(log::ToolRefusal::MaxSteps)), None);
     }
-    // Approvals off (the approval lever's `none`): no gate decision and no
-    // prompt; the command runs as the model sent it, confined as ever.
-    let (run, approval) = 'gated: {
-        if tools.approvals_off {
-            break 'gated (
-                tool_loop::argv_of(&command),
-                Some(log::Approval {
-                    scope: log::ApprovalScope::Off,
-                    decided_at: None,
-                    why: None,
-                }),
-            );
+    let ahead = || Ok::<_, ()>(About::Here(tools.cwd.clone(), None));
+    let approval = match asked_first(shared, (tools, cancel), (turn, request), call, ahead) {
+        Ok((approval, _)) => approval,
+        Err(not_made) => {
+            let (line, told) = *not_made;
+            return (parsed(line), told);
         }
-        let mut allowed = shared.lock().allowed.clone();
-        let mut judged = tools.gate.judge(&command, &allowed);
-        let mut approval = None;
-        match judged.outcome() {
-            GateOutcome::Refused => {
-                let entry = judged.judgement.refused_by().unwrap_or_default().to_owned();
-                return (
-                    parsed(refused(log::ToolRefusal::Denylist)),
-                    Some(tool_loop::refusal_text(log::ToolRefusal::Denylist, &entry)),
-                );
-            }
-            GateOutcome::Prompt => {
-                let why = judged.why().unwrap_or("not_approved").to_owned();
-                let answer = match tools.decider {
-                    Decider::Decline => Some((Decision::Decline, 0)),
-                    Decider::Operator => decided(
-                        shared,
-                        cancel,
-                        tool_loop::prompt_of(&judged, request, turn, &call.id, &tools.cwd),
-                    ),
-                };
-                let Some((decision, at)) = answer else {
-                    return (cancelled_line(shared, (turn, request), call), None);
-                };
-                let mut state = shared.lock();
-                let scope = match decision {
-                    Decision::Decline => {
-                        state.counts.declined += 1;
-                        return (
-                            parsed(refused(log::ToolRefusal::Declined)),
-                            Some(tool_loop::refusal_text(log::ToolRefusal::Declined, "")),
-                        );
-                    }
-                    Decision::Once => {
-                        state.counts.once += 1;
-                        judged.approve_once();
-                        Scope::Once
-                    }
-                    Decision::Session | Decision::Workspace => {
-                        let mut scope = if decision == Decision::Workspace {
-                            Scope::Workspace
-                        } else {
-                            Scope::Session
-                        };
-                        let mut granted = judged.grants(scope, at);
-                        if scope == Scope::Workspace
-                            && let Some(store) = &tools.store
-                        {
-                            let wall = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
-                            for entry in &mut granted {
-                                entry.approved_unix_ms = Some(wall);
-                            }
-                            let mut kept: Vec<Entry> = state
-                                .allowed
-                                .iter()
-                                .filter(|e| e.scope == Scope::Workspace)
-                                .cloned()
-                                .collect();
-                            kept.extend(granted.iter().cloned());
-                            // An approval the store cannot keep is not a
-                            // workspace one, and is not recorded as one.
-                            if store.write(&kept, wall).is_err() {
-                                scope = Scope::Session;
-                                for entry in &mut granted {
-                                    entry.scope = Scope::Session;
-                                    entry.approved_unix_ms = None;
-                                }
-                            }
-                        }
-                        if scope == Scope::Workspace {
-                            state.counts.workspace += 1;
-                        } else {
-                            state.counts.session += 1;
-                        }
-                        state.allowed.extend(granted);
-                        allowed.clone_from(&state.allowed);
-                        judged = tools.gate.judge(&command, &allowed);
-                        scope
-                    }
-                };
-                drop(state);
-                if judged.outcome() != GateOutcome::Run {
-                    // The operator approved this call: whatever no entry covers,
-                    // the decision does.
-                    judged.approve_once();
-                }
-                approval = Some(log::Approval {
-                    scope: tool_loop::scope_tag(scope),
-                    decided_at: Some(at),
-                    why: Some(why),
-                });
-            }
-            GateOutcome::Run => {}
-        }
-        let approval = approval.or_else(|| approval_of(&judged, &allowed));
-        (judged.run, approval)
     };
+    let run = tool_loop::argv_of(&command);
     let mut line = parsed(ToolLine::of(request, turn, call, log::ToolOutcome::Ran));
-    line.approval = approval;
+    // A command's line says too that the session does not ask.
+    line.approval = approval.or(Some(log::Approval {
+        scope: log::ApprovalScope::Off,
+        decided_at: None,
+        why: None,
+    }));
     let profiled = tools.confinement.isolation() != crate::isolation::Isolation::None;
     let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
     if background {
@@ -13372,7 +13403,9 @@ fn operator_firing(ask: &OperatorAsk) -> Result<Firing, Refusal> {
 /// Where the operator's fork at the logged line `at` is cut (#1021): the
 /// turn, the trunk `request` it is at, the `tool_call` it is cut at when it
 /// names one, and the trunk up to and with that point. With no line, the
-/// latest answered trunk request and the whole trunk.
+/// latest answered trunk request and the whole trunk. Nowhere once a meditation
+/// has followed that request, also where it kept the step: the fork's line would
+/// name a trunk that is gone, and the log's reader takes no such line.
 fn forked_at(
     state: &State,
     at: Option<u64>,
@@ -13386,6 +13419,14 @@ fn forked_at(
             } if logged.seq == request => Some(*turn),
             _ => None,
         })
+    };
+    let replaced = |request: u64| {
+        state
+            .log
+            .iter()
+            .rev()
+            .take_while(|logged| logged.seq > request)
+            .any(|logged| matches!(logged.event, Event::Meditated { .. }))
     };
     let Some(at) = at else {
         let latest = state
@@ -13404,6 +13445,9 @@ fn forked_at(
                 _ => None,
             });
         let (turn, request) = latest.ok_or(Refusal::NotASource)?;
+        if replaced(request) {
+            return Err(Refusal::NotOnTheTrunk);
+        }
         return Ok((turn, request, None, state.trunk.clone()));
     };
     let logged = state
@@ -13454,7 +13498,9 @@ fn forked_at(
         _ => return Err(Refusal::NotASource),
     };
     let turn = trunk_turn(request).ok_or(Refusal::NotASource)?;
-    let place = place.ok_or(Refusal::NotOnTheTrunk)?;
+    let place = place
+        .filter(|_| !replaced(request))
+        .ok_or(Refusal::NotOnTheTrunk)?;
     Ok((turn, request, cut, state.trunk[..=place].to_vec()))
 }
 
@@ -13685,8 +13731,8 @@ fn queued_at_the_gap<S: Streaming + 'static>(shared: &Arc<Shared<S>>) {
         begin_turn(shared, state, attached, (false, None, Some(seq)));
         return;
     };
-    // Refused -- no trunk answer to cut at -- it is logged as a refusal, and
-    // what the operator said goes on without it.
+    // Refused -- no trunk answer to cut at, or a meditation since -- it is logged
+    // as a refusal, and what the operator said goes on without it.
     if fire_operator_fork(
         shared,
         state,
@@ -19163,8 +19209,11 @@ fn fit_beside(
     ceiling: u32,
 ) -> Fit {
     let (room, cap, short) = pool_room(state, window, (held, reserved), ceiling);
-    let never = window
-        .is_some_and(|window| window.saturating_sub(prompt) < u64::from(ceiling).min(CLAMP_FLOOR));
+    // Counted as [`pool_room`] counts it, or it waits for room that nobody holds.
+    let never = window.is_some_and(|window| {
+        let alone = job_room(window, pool_chunk(state)).saturating_sub(prompt);
+        alone < u64::from(ceiling).min(CLAMP_FLOOR)
+    });
     let ceiling = capped_to(ceiling, cap);
     Fit {
         room,
@@ -20757,6 +20806,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 #[cfg(test)]
 pub(in crate::drive) mod tests {
+    mod asking;
     mod going_on;
     mod undoing;
 
@@ -21966,13 +22016,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["false"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -22027,13 +22071,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["false"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -22364,7 +22402,7 @@ pub(in crate::drive) mod tests {
     fn a_standard_tools_own_failure_is_marked_on_its_line() {
         let tree = scratch("standard-failed");
         std::fs::write(tree.join("a.py"), "print(f'error: x')\n").expect("the file");
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         let edit = |old: &str| Call {
             index: 0,
@@ -23972,7 +24010,7 @@ pub(in crate::drive) mod tests {
                 approval: Some(log::Approval {
                     scope: log::ApprovalScope::Session,
                     decided_at: Some(4),
-                    why: Some("not_approved".to_owned()),
+                    why: None,
                 }),
                 shown: None,
                 files: Vec::new(),
@@ -24749,7 +24787,7 @@ pub(in crate::drive) mod tests {
                 approval: Some(log::Approval {
                     scope: log::ApprovalScope::Session,
                     decided_at: Some(4),
-                    why: Some("not_approved".to_owned()),
+                    why: None,
                 }),
                 files: None,
                 shown: None,
@@ -25756,7 +25794,7 @@ pub(in crate::drive) mod tests {
     use crate::isolation::{Backend, Confinement, Policy as IsolationPolicy};
     use std::path::{Path, PathBuf};
 
-    use super::super::tool_loop::tests::{no_aliases, scratch};
+    use super::super::tool_loop::tests::scratch;
 
     /// A runner that drops everything up to `--` and runs `then`: the
     /// sandbox's ARM, so what a line records of a confined run is checked
@@ -25775,21 +25813,12 @@ pub(in crate::drive) mod tests {
         Confinement::Sandbox(Backend::Bubblewrap(Bubblewrap::at(at)))
     }
 
-    /// The loop's parts over `worktree`, its allow set pre-seeded with
-    /// `preseed`.
+    /// The loop's parts over `worktree`, which ask before nothing.
     pub(in crate::drive) fn tools(
         confinement: Confinement,
         worktree: &Path,
-        preseed: &[&str],
         max_steps: Option<u32>,
-        decider: Decider,
     ) -> Tools {
-        let gate = tool_loop::Gate {
-            aliases: no_aliases,
-            ..tool_loop::Gate::standard(worktree)
-        };
-        let commands: Vec<String> = preseed.iter().map(|c| (*c).to_owned()).collect();
-        let allowed = tool_loop::preseeded(&commands, &gate).expect("a pre-seed");
         Tools {
             confinement,
             baseline: tool_loop::Baseline::default(),
@@ -25797,12 +25826,7 @@ pub(in crate::drive) mod tests {
             worktree: worktree.to_path_buf(),
             cwd: "~/git/a-worktree".to_owned(),
             max_steps,
-            decider,
-            gate,
-            allowed,
-            store: None,
-            approval_policy: None,
-            approvals_off: false,
+            asks: None,
             text_fallback: false,
             output_cap: crate::drive::output::OutputCap::DEFAULT,
             recording: None,
@@ -25812,6 +25836,14 @@ pub(in crate::drive) mod tests {
             timeout_ms: None,
             shown_roots: crate::drive::shown::ShownRoots::none(),
             call_hooks: Vec::new(),
+        }
+    }
+
+    /// [`tools`], unconfined, which ask the operator before a call.
+    pub(in crate::drive) fn asking(worktree: &Path) -> Tools {
+        Tools {
+            asks: Some(Decider::Operator),
+            ..tools(Confinement::Unconfined, worktree, None)
         }
     }
 
@@ -25831,17 +25863,10 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// A session whose calls time out after `default` ms (#613), approvals
-    /// off, its `bash` declared with `timeout`, playing `replies`.
+    /// A session whose calls time out after `default` ms (#613), its `bash`
+    /// declared with `timeout`, playing `replies`.
     fn timing(tree: &Path, default: Option<u64>, replies: Vec<Vec<Step>>) -> Session<Canned> {
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["sleep", "echo", "ls"],
-            None,
-            Decider::Decline,
-        );
-        tools.approvals_off = true;
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.timeout_ms = default;
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Bash.tools_timed(false, default);
@@ -26026,15 +26051,8 @@ pub(in crate::drive) mod tests {
         // of these are opened in the same one: the end of one would take the
         // folder of the other away.
         static APART: Mutex<()> = Mutex::new(());
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["sleep", "echo"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.background = true;
-        tools.approvals_off = true;
         tools.recording = recording.map(Path::to_path_buf);
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
@@ -26366,15 +26384,8 @@ pub(in crate::drive) mod tests {
     fn under_a_scenarios_roots_a_job_is_shown_fixed_and_stopped_by_its_real_pid() {
         let tree = scratch("bg-shown");
         let recording = std::fs::canonicalize(scratch("bg-shown-recording")).expect("canonical");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["sleep"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.background = true;
-        tools.approvals_off = true;
         tools.recording = Some(recording.clone());
         tools
             .shown_roots
@@ -26784,13 +26795,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("make two markers", None).expect("accepted");
         wait_until(&session, "the tool turn to settle", settled);
@@ -26829,11 +26834,11 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&tree);
     }
 
-    /// T6: a listed command runs through the confinement, its line says what
+    /// T6: a command runs through the confinement, its line says what
     /// ran it, and the call and its result go back to the model and onto the
     /// trunk.
     #[test]
-    fn a_listed_call_runs_confined_goes_back_as_openais_shape_and_settles_final() {
+    fn a_call_runs_confined_goes_back_as_openais_shape_and_settles_final() {
         for confined in [true, false] {
             let tree = scratch(&format!("t6-tree-{confined}"));
             let runner = scratch(&format!("t6-runner-{confined}"));
@@ -26846,13 +26851,7 @@ pub(in crate::drive) mod tests {
                 Canned::new([vec![bash("call-1", "touch marker")], deltas(&["done"])]),
                 looping(),
                 None,
-                tools(
-                    confinement.clone(),
-                    &tree,
-                    &["touch"],
-                    None,
-                    Decider::Decline,
-                ),
+                tools(confinement.clone(), &tree, None),
             );
             session.ask("make a marker", None).expect("accepted");
             let log = wait_until(&session, "the turn to settle", settled);
@@ -26874,7 +26873,7 @@ pub(in crate::drive) mod tests {
             assert_eq!(
                 line.approval,
                 Some(log::Approval {
-                    scope: log::ApprovalScope::Preseeded,
+                    scope: log::ApprovalScope::Off,
                     decided_at: None,
                     why: None,
                 })
@@ -26908,49 +26907,6 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// T7, restated by the amendment: a denylisted segment in a chain is
-    /// refused, nothing of the line runs, the model is told, and the turn
-    /// goes on.
-    #[test]
-    fn a_denylisted_segment_refuses_the_line_and_the_model_is_told_and_the_turn_goes_on() {
-        let tree = scratch("t7");
-        let session = Session::open_looping(
-            Canned::new([
-                vec![bash("call-1", "touch marker; sudo id")],
-                deltas(&["understood"]),
-            ]),
-            looping(),
-            None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
-        );
-        session.ask("go", None).expect("accepted");
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let [line] = lines(&log).try_into().expect("one line");
-        assert_eq!(line.outcome, log::ToolOutcome::Refused);
-        assert_eq!(line.reason, Some(log::ToolRefusal::Denylist));
-        assert_eq!(line.argv, Some(tool_loop::argv_of("touch marker; sudo id")));
-        assert!(
-            !tree.join("marker").exists(),
-            "no segment of a refused line ran"
-        );
-        let sent = session.shared.transport.sent();
-        let shown = &sent[1].messages.last().expect("a result").content;
-        assert_eq!(
-            shown,
-            &tool_loop::refusal_text(log::ToolRefusal::Denylist, "sudo"),
-            "the model sees the refusal"
-        );
-        assert_eq!(settled_as(&log), Some(SettleReason::Final));
-        tidy(&[&tree]);
-    }
-
     /// T8 and Q12: the `max_steps`-th request's call is received and not
     /// run; the turn settles `max_steps`, and the calls that ran stay on the
     /// trunk.
@@ -26965,13 +26921,7 @@ pub(in crate::drive) mod tests {
             Canned::new(replies),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                Some(max),
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, Some(max)),
         );
         session.ask("loop", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -27014,13 +26964,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -27081,13 +27025,7 @@ pub(in crate::drive) mod tests {
             ("", None, SettleReason::Failed, unknown),
         ] {
             let tree = scratch(&format!("no-such-tool-{name}-{}", last.is_some()));
-            let mut tools = tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            );
+            let mut tools = tools(Confinement::Unconfined, &tree, None);
             tools.max_steps = last;
             let session = Session::open_looping(
                 Canned::new([
@@ -27135,13 +27073,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch", "sleep"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("wait", None).expect("accepted");
         wait_for_file(&tree.join("running"));
@@ -27162,8 +27094,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_call_after_a_backgrounded_server_still_runs() {
         let tree = scratch("after-background");
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
-        tools.approvals_off = true;
+        let tools = tools(Confinement::Unconfined, &tree, None);
         let session = Session::open_looping(
             Canned::new([
                 vec![bash("call-1", "sleep 600 & echo $!")],
@@ -27205,13 +27136,7 @@ pub(in crate::drive) mod tests {
                     ..template()
                 },
                 None,
-                tools(
-                    Confinement::Unconfined,
-                    &tree,
-                    &["echo"],
-                    None,
-                    Decider::Decline,
-                ),
+                tools(Confinement::Unconfined, &tree, None),
             );
             session.ask("say hi", None).expect("accepted");
             let log = wait_until(&session, "the turn to settle", settled);
@@ -27274,13 +27199,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch", "echo", "sleep"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         wait_for_file(&tree.join("running"));
@@ -27345,13 +27264,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch", "sleep"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         wait_for_file(&tree.join("running"));
@@ -27389,13 +27302,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         assert!(gate.wait_for_a_waiter(), "never held");
@@ -27432,17 +27339,9 @@ pub(in crate::drive) mod tests {
             .map(|(n, command)| vec![bash(&format!("call-{n}"), command)])
             .collect();
         replies.push(deltas(&["done"]));
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["seq", "sed", "echo"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.output_cap = cap;
         tools.recording = recording.map(Path::to_path_buf);
-        // The gate is not under test: a read of the recording runs.
-        tools.approvals_off = true;
         Session::open_looping(Canned::new(replies), looping(), None, tools)
     }
 
@@ -27496,7 +27395,7 @@ pub(in crate::drive) mod tests {
         use crate::isolation::Missing;
         const CUT: &str = "(The end of this output may be missing: it was not read in time.)\n";
         let (tree, recording) = (scratch("not-all"), scratch("not-all-recording"));
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.recording = Some(recording.clone());
         tools.output_cap = crate::drive::output::OutputCap::Capped {
             max_lines: 10,
@@ -27530,13 +27429,7 @@ pub(in crate::drive) mod tests {
             Canned::new([vec![bash("call-1", "seq 100000; touch running; sleep 600")]]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch", "seq", "sleep"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         wait_for_file(&tree.join("running"));
@@ -27556,7 +27449,7 @@ pub(in crate::drive) mod tests {
     fn an_output_too_long_for_a_file_is_kept_in_part_and_the_model_is_told() {
         let tree = scratch("cut-output");
         let recording = std::fs::canonicalize(scratch("cut-output-recording")).expect("a folder");
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.recording = Some(recording.clone());
         let mut ran = tools
             .confinement
@@ -27756,7 +27649,7 @@ pub(in crate::drive) mod tests {
         let edit = r#"{"file_path":"notes.txt","old_string":"beta","new_string":"gamma"}"#;
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools();
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         let session = Session::open_looping(
@@ -27831,11 +27724,10 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// The loop over `tree` on `surface`, approvals off, the per-call changes
+    /// The loop over `tree` on `surface`, asking before nothing, the per-call changes
     /// on when `on` (#1149): the request shape, and the tools.
     fn counting(tree: &Path, surface: tool_loop::ToolSurface, on: bool) -> (RequestShape, Tools) {
-        let mut tools = tools(Confinement::Unconfined, tree, &[], None, Decider::Decline);
-        tools.approvals_off = true;
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.surface = surface;
         tools.read_tool = surface.read_tool();
         tools.call_hooks = on
@@ -27962,8 +27854,7 @@ pub(in crate::drive) mod tests {
         let tree = scratch("call-changes-prompt");
         std::fs::write(tree.join("app.py"), "a = 1\n").expect("written");
         let (shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Bash, true);
-        tools.approvals_off = false;
-        tools.decider = Decider::Operator;
+        tools.asks = Some(Decider::Operator);
         let session = Session::open_looping(
             Canned::new([
                 vec![bash("call-1", "echo 'a = 2' > app.py")],
@@ -28844,7 +28735,7 @@ pub(in crate::drive) mod tests {
             );
         }
         // Each failing case fails as its kind, before the session runs it.
-        let direct = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let direct = tools(Confinement::Unconfined, &tree, None);
         for (kind, name, raw) in &failures {
             match crate::drive::standard::run(name, raw, &direct, &|| false) {
                 Done::Failed(failed) => assert_eq!(failed.kind, *kind, "{name} {raw}"),
@@ -29165,7 +29056,7 @@ pub(in crate::drive) mod tests {
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools();
         shape.limits.context_window = Some(524_288);
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         tools.recording = Some(recording.clone());
@@ -29247,7 +29138,7 @@ pub(in crate::drive) mod tests {
         let sha256 = crate::digest::sha256_hex(&png);
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools();
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         tools.recording = Some(recording.clone());
@@ -29326,13 +29217,7 @@ pub(in crate::drive) mod tests {
             Canned::new([vec![Step::Reject(500, "broken".to_owned())]]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("work", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -29346,7 +29231,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn an_undeclared_call_runs_nothing_and_fails_the_turn() {
         // With no loop at all, and with one whose request declares no tool:
-        // a `touch` the pre-seed would run, had the call been declared.
+        // a `touch` that would run, had the call been declared.
         for looped in [false, true] {
             let tree = scratch(&format!("t13-{looped}"));
             let canned = Canned::new([vec![bash("call-1", "touch marker")], deltas(&["never"])]);
@@ -29355,13 +29240,7 @@ pub(in crate::drive) mod tests {
                     canned,
                     template(),
                     None,
-                    tools(
-                        Confinement::Unconfined,
-                        &tree,
-                        &["touch"],
-                        None,
-                        Decider::Decline,
-                    ),
+                    tools(Confinement::Unconfined, &tree, None),
                 )
             } else {
                 Session::open(canned, template())
@@ -29391,7 +29270,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("go", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -29400,79 +29279,6 @@ pub(in crate::drive) mod tests {
         assert_eq!(line.reason, Some(log::ToolRefusal::Unparsable));
         assert_eq!(line.argv, None);
         assert_eq!(settled_as(&log), Some(SettleReason::Final));
-        tidy(&[&tree]);
-    }
-
-    /// The gym declines every prompt: a command no pre-seed covers is
-    /// refused `declined`, and the turn goes on.
-    #[test]
-    fn the_gym_declines_every_prompt_and_the_turn_goes_on() {
-        let tree = scratch("gym");
-        let session = Session::open_looping(
-            Canned::new([vec![bash("call-1", "touch marker")], deltas(&["ok"])]),
-            looping(),
-            None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["ls"],
-                None,
-                Decider::Decline,
-            ),
-        );
-        session.ask("go", None).expect("accepted");
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let [line] = lines(&log).try_into().expect("one line");
-        assert_eq!(line.reason, Some(log::ToolRefusal::Declined));
-        assert!(line.approval.is_none());
-        assert!(!tree.join("marker").exists());
-        assert_eq!(settled_as(&log), Some(SettleReason::Final));
-        // The result the model was sent says who declined it: the user.
-        let sent = session.shared.transport.sent();
-        let result = &sent
-            .last()
-            .and_then(|request| request.messages.last())
-            .expect("the request after the call")
-            .content;
-        assert_eq!(
-            result,
-            "(the drive did not run this command: the user declined it.)\n"
-        );
-        tidy(&[&tree]);
-    }
-
-    /// (e): a free read runs as git with its configured programs off, and
-    /// its line keeps the model's own argv.
-    #[test]
-    fn a_free_git_read_runs_with_its_overrides_and_records_the_models_argv() {
-        let tree = scratch("free-read");
-        let init = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&tree)
-            .status()
-            .expect("git runs");
-        assert!(init.success());
-        let session = Session::open_looping(
-            Canned::new([vec![bash("call-1", "git status")], deltas(&["clean"])]),
-            looping(),
-            None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
-        );
-        session.ask("status?", None).expect("accepted");
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let [line] = lines(&log).try_into().expect("one line");
-        assert_eq!(line.outcome, log::ToolOutcome::Ran, "{line:?}");
-        assert_eq!(line.argv, Some(tool_loop::argv_of("git status")));
-        assert_eq!(
-            line.confined,
-            Some(super::super::tool_loop::tests::free_read_of(&[
-                "status",
-                "--ignore-submodules=all"
-            ]))
-        );
-        assert_eq!(line.approval, None, "a free read ran under no decision");
         tidy(&[&tree]);
     }
 
@@ -29493,13 +29299,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("go", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -29528,113 +29328,13 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// Point 8: the loop waits on the operator; a session approval runs the
-    /// call and covers the next of its shape with no prompt; the line says
-    /// when it was decided and why it prompted.
-    #[test]
-    fn an_operators_session_approval_runs_the_call_and_covers_the_next_of_its_shape() {
-        let tree = scratch("approve");
-        let session = Session::open_looping(
-            Canned::new([
-                vec![bash("call-1", "touch a")],
-                vec![bash("call-2", "touch b")],
-                deltas(&["done"]),
-            ]),
-            looping(),
-            None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
-        );
-        session.ask("go", None).expect("accepted");
-        let prompt = waiting_on(&session);
-        assert_eq!(prompt.id, "call-1");
-        assert_eq!(prompt.command, "touch a");
-        assert_eq!(prompt.cwd, "~/git/a-worktree");
-        assert_eq!(prompt.reason, "not_approved");
-        assert!(prompt.standing);
-        assert_eq!(
-            session.approve("call-9", Decision::Session),
-            Err(ApproveRefusal::Stale)
-        );
-        assert_eq!(
-            session.approve("call-1", Decision::Workspace),
-            Err(ApproveRefusal::NoStore)
-        );
-        assert_eq!(session.approve("call-1", Decision::Session), Ok(()));
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let written = lines(&log);
-        assert_eq!(written.len(), 2);
-        assert!(written.iter().all(|l| l.outcome == log::ToolOutcome::Ran));
-        let first = written[0].approval.clone().expect("an approval");
-        assert_eq!(first.scope, log::ApprovalScope::Session);
-        assert_eq!(first.why.as_deref(), Some("not_approved"));
-        assert_eq!(
-            written[1].approval,
-            Some(first),
-            "the second ran under the first decision, unprompted"
-        );
-        assert!(tree.join("a").exists() && tree.join("b").exists());
-        assert_eq!(
-            session.approve("call-1", Decision::Once),
-            Err(ApproveRefusal::NothingWaiting)
-        );
-        tidy(&[&tree]);
-    }
-
-    /// The approval lever's `none`: a call that would prompt runs with no
-    /// gate decision and nothing waiting on the operator, its line says
-    /// approvals were off, and so does `session.start`.
-    #[test]
-    fn with_approvals_off_a_call_that_would_prompt_runs_and_says_so() {
-        let tree = scratch("approvals-off");
-        let mut off = tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator);
-        off.approvals_off = true;
-        let session = Session::open_looping(
-            Canned::new([vec![bash("call-1", "touch a")], deltas(&["done"])]),
-            looping(),
-            None,
-            off,
-        );
-        session.ask("go", None).expect("accepted");
-        // Settles with no `approve`: an operator decider would wait forever.
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        assert!(session.waiting().is_none());
-        let written = lines(&log);
-        assert_eq!(written.len(), 1);
-        assert_eq!(written[0].outcome, log::ToolOutcome::Ran);
-        assert_eq!(
-            written[0].approval,
-            Some(log::Approval {
-                scope: log::ApprovalScope::Off,
-                decided_at: None,
-                why: None,
-            })
-        );
-        assert!(tree.join("a").exists());
-        assert!(matches!(
-            line_of(&log[0]).event,
-            log::Event::SessionStart {
-                approvals_off: Some(true),
-                ..
-            }
-        ));
-        tidy(&[&tree]);
-    }
-
     /// The served template's own format, as the model would write it in its
     /// answer rather than as a native call (#560).
     const WRITTEN_CALL: &str = "Running it.\n<tool_call>\n<function=bash>\n\
          <parameter=command>\ntouch made\n</parameter>\n</function>\n</tool_call>";
 
     fn falling_back(tree: &Path, on: bool, answer: &str) -> Session<Canned> {
-        let mut loop_tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["touch"],
-            None,
-            Decider::Decline,
-        );
+        let mut loop_tools = tools(Confinement::Unconfined, tree, None);
         loop_tools.text_fallback = on;
         Session::open_looping(
             Canned::new([deltas(&[answer]), deltas(&["done"])]),
@@ -29731,183 +29431,6 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A call whose segments are covered partly by a pre-seed and partly by
-    /// the operator's session approval records the operator's approval, the
-    /// one it needed: `ls | wc -l` with `ls` pre-seeded and `wc` approved
-    /// for the session records `session` on its repeat, never `preseeded`
-    /// (the approval trace is a measurement).
-    #[test]
-    fn a_repeat_covered_by_a_session_approval_records_session_not_the_preseed() {
-        let tree = scratch("approve-mixed");
-        let session = Session::open_looping(
-            Canned::new([
-                vec![bash("call-1", "ls | wc -l")],
-                vec![bash("call-2", "ls | wc -l")],
-                deltas(&["done"]),
-            ]),
-            looping(),
-            None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["ls"],
-                None,
-                Decider::Operator,
-            ),
-        );
-        session.ask("go", None).expect("accepted");
-        let prompt = waiting_on(&session);
-        assert_eq!(prompt.command, "ls | wc -l");
-        assert_eq!(session.approve("call-1", Decision::Session), Ok(()));
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let written = lines(&log);
-        assert_eq!(written.len(), 2);
-        assert!(written.iter().all(|l| l.outcome == log::ToolOutcome::Ran));
-        let first = written[0].approval.clone().expect("an approval");
-        assert_eq!(first.scope, log::ApprovalScope::Session);
-        assert_eq!(
-            written[1].approval,
-            Some(first),
-            "the repeat ran under the operator's session approval"
-        );
-        tidy(&[&tree]);
-    }
-
-    #[test]
-    fn a_declined_prompt_is_refused_declined_and_a_once_runs_once() {
-        let tree = scratch("decline");
-        let session = Session::open_looping(
-            Canned::new([
-                vec![bash("call-1", "touch a")],
-                vec![bash("call-2", "touch b")],
-                vec![bash("call-3", "touch c")],
-                deltas(&["done"]),
-            ]),
-            looping(),
-            None,
-            tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
-        );
-        session.ask("go", None).expect("accepted");
-        assert_eq!(waiting_on(&session).id, "call-1");
-        session
-            .approve("call-1", Decision::Decline)
-            .expect("answered");
-        assert_eq!(waiting_on(&session).id, "call-2");
-        session.approve("call-2", Decision::Once).expect("answered");
-        assert_eq!(
-            waiting_on(&session).id,
-            "call-3",
-            "once covered nothing after"
-        );
-        session
-            .approve("call-3", Decision::Decline)
-            .expect("answered");
-        let log = wait_until(&session, "the turn to settle", settled);
-        reads_whole(&session);
-        let written = lines(&log);
-        assert_eq!(written[0].reason, Some(log::ToolRefusal::Declined));
-        assert_eq!(
-            written[1].approval.as_ref().map(|a| a.scope),
-            Some(log::ApprovalScope::Once)
-        );
-        assert!(!tree.join("a").exists() && tree.join("b").exists());
-        tidy(&[&tree]);
-    }
-
-    /// A prompt unanswered at a cancel, or at the session's end, is
-    /// `cancelled`; there is no timeout.
-    #[test]
-    fn a_prompt_unanswered_at_cancel_or_end_settles_cancelled() {
-        for end in [false, true] {
-            let tree = scratch(&format!("unanswered-{end}"));
-            let session = Session::open_looping(
-                Canned::new([vec![bash("call-1", "touch a")], deltas(&["never"])]),
-                looping(),
-                None,
-                tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator),
-            );
-            let turn = session.ask("go", None).expect("accepted").turn;
-            waiting_on(&session);
-            if end {
-                session
-                    .end(None)
-                    .expect("an end is admitted while a prompt waits");
-            } else {
-                session
-                    .cancel(turn, None)
-                    .expect("a cancel reaches the prompt");
-            }
-            let log = wait_until(&session, "the turn to settle", |log| {
-                log.iter()
-                    .any(|l| matches!(l.event, Event::TurnSettled { .. }))
-                    && matches!(
-                        log.last().map(|l| &l.event),
-                        Some(Event::Settled {
-                            to: Settlement::Awaiting | Settlement::Ended,
-                            ..
-                        })
-                    )
-            });
-            reads_whole(&session);
-            let [line] = lines(&log).try_into().expect("one line");
-            assert_eq!(line.outcome, log::ToolOutcome::Cancelled);
-            assert_eq!(line.isolation, Some(log::Isolation::None));
-            assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
-            assert!(!tree.join("a").exists());
-            let expected = if end {
-                Settlement::Ended
-            } else {
-                Settlement::Awaiting
-            };
-            assert_eq!(session.settlement(), expected);
-            assert_eq!(session.shared.transport.sent().len(), 1);
-            tidy(&[&tree]);
-        }
-    }
-
-    /// Point 5: a workspace approval is kept under the state directory and
-    /// nothing is written into the worktree.
-    #[test]
-    fn a_workspace_approval_is_kept_outside_the_worktree_and_counted() {
-        let tree = scratch("workspace-tree");
-        let state = scratch("workspace-state");
-        let mut held = tools(Confinement::Unconfined, &tree, &[], None, Decider::Operator);
-        let (store, _) =
-            tool_loop::Store::open(&state, &tree, &IsolationPolicy::unconfined()).expect("opens");
-        let path = store.path().to_path_buf();
-        held.store = Some(store);
-        let session = Session::open_looping(
-            Canned::new([vec![bash("call-1", "date")], deltas(&["ok"])]),
-            looping(),
-            None,
-            held,
-        );
-        session.ask("go", None).expect("accepted");
-        waiting_on(&session);
-        session
-            .approve("call-1", Decision::Workspace)
-            .expect("answered");
-        let log = wait_until(&session, "the turn to settle", settled);
-        let [line] = lines(&log).try_into().expect("one line");
-        assert_eq!(
-            line.approval.map(|a| a.scope),
-            Some(log::ApprovalScope::Workspace)
-        );
-        assert!(path.starts_with(&state) && path.exists());
-        assert_eq!(std::fs::read_dir(&tree).expect("tree").count(), 0);
-        let receipt = session.receipt().expect("a receipt");
-        let mut text = String::new();
-        crate::formats::record::json::render(&receipt, &mut text);
-        assert!(text.contains("\"workspace\":1"), "{text}");
-        assert!(text.contains("\"shape\":\"date\""), "{text}");
-        assert!(
-            text.contains("\"lifecycle_scripts\":\"unguarded\""),
-            "{text}"
-        );
-        tidy(&[&tree, &state]);
-    }
-
     /// I0's turn 2, `openai` shape (#29 I0).
     const I0: &str = "../../../substrates/measurements/2026-10-02-i0-tool-call-captures";
 
@@ -29971,12 +29494,8 @@ pub(in crate::drive) mod tests {
                 Value::Boolean(false),
             )]),
         };
-        let session = Session::open_looping(
-            transport,
-            shape,
-            None,
-            tools(confinement, &tree, &["ls", "wc -l"], None, Decider::Decline),
-        );
+        let session =
+            Session::open_looping(transport, shape, None, tools(confinement, &tree, None));
         let cwd = start_cwd_note(&session.shared.tools.as_ref().expect("tools").cwd);
         session.ask(ASK, None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -31503,16 +31022,9 @@ pub(in crate::drive) mod tests {
         std::fs::write(tree.join("notes.md"), "line one\n").expect("the notes");
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools_timed(false, None);
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["ls", "cat"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
-        tools.approvals_off = true;
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = on;
         let step = |id: &str, name: &str, args: serde_json::Value| {
@@ -31661,14 +31173,7 @@ pub(in crate::drive) mod tests {
 
         let tree = scratch("mechanical-ids-reborn");
         std::fs::write(tree.join("gen.txt"), "x\n").expect("a file");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["cat", "rm", "echo"],
-            None,
-            Decider::Decline,
-        );
-        tools.approvals_off = true;
+        let tools = tools(Confinement::Unconfined, &tree, None);
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = true;
         let session = Session::open_with(
@@ -31726,16 +31231,9 @@ pub(in crate::drive) mod tests {
         std::fs::write(tree.join("notes.md"), "line one\n").expect("the notes");
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools_timed(false, None);
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["ls", "cat"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
-        tools.approvals_off = true;
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = true;
         let bash = |id: &str, command: &str| {
@@ -31783,16 +31281,9 @@ pub(in crate::drive) mod tests {
         std::fs::write(tree.join("a.txt"), "at the top\n").expect("the top's file");
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools_timed(false, None);
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
-        tools.approvals_off = true;
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = true;
         let bash = |id: &str, command: &str| {
@@ -31838,14 +31329,7 @@ pub(in crate::drive) mod tests {
     fn mechanical_capture_retires_a_deleted_files_entry() {
         let tree = scratch("mechanical-rm");
         std::fs::write(tree.join("gone.txt"), "x\n").expect("a file");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["cat", "rm"],
-            None,
-            Decider::Decline,
-        );
-        tools.approvals_off = true;
+        let tools = tools(Confinement::Unconfined, &tree, None);
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = true;
         let session = Session::open_with(
@@ -31883,14 +31367,7 @@ pub(in crate::drive) mod tests {
     fn mechanical_capture_brings_back_a_file_deleted_and_written_again() {
         let tree = scratch("mechanical-reborn");
         std::fs::write(tree.join("gen.txt"), "x\n").expect("a file");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["cat", "rm", "echo"],
-            None,
-            Decider::Decline,
-        );
-        tools.approvals_off = true;
+        let tools = tools(Confinement::Unconfined, &tree, None);
         let mut interview = interviewing(&[log::Warrant::Scoping]);
         interview.mechanical_capture = true;
         let session = Session::open_with(
@@ -33027,13 +32504,7 @@ pub(in crate::drive) mod tests {
             Canned::new(replies),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(Interview {
                 step: crate::drive::warrants::StepWarrants {
@@ -33161,13 +32632,7 @@ pub(in crate::drive) mod tests {
             Canned::new(trunk),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(Interview {
                 cadence: Cadence::PerClass,
@@ -33202,13 +32667,7 @@ pub(in crate::drive) mod tests {
             Canned::new(trunk),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(Interview {
                 cadence: Cadence::Gap,
@@ -33260,13 +32719,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_session_with_background_commands_takes_its_forks() {
         let tree = scratch("background-setters");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            &tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.background = true;
         let session = Session::open_with(
             Canned::new(Vec::<Vec<Step>>::new()),
@@ -33443,13 +32896,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         )
@@ -33742,6 +33189,75 @@ pub(in crate::drive) mod tests {
 
     /// The floor's pool (#797): one paged KV pool of 163,840 tokens.
     const FLOOR_POOL: u64 = 163_840;
+
+    /// A fork that the pool could not hold with nothing else in it is refused, and
+    /// the session goes on. By the window alone it seemed to fit. It then waited, also
+    /// after the turn, for room that nobody held, and the session took no message.
+    #[test]
+    fn a_fork_that_the_pool_never_holds_is_refused_and_the_session_goes_on() {
+        let tree = scratch("during-turn-never");
+        let session = during_turn_in(
+            &tree,
+            (
+                vec![vec![bash("call-1", "cat notes.md")], deltas(&["Done."])],
+                Vec::new(),
+            ),
+            1,
+            (Some(FLOOR_POOL), false, None),
+        );
+        // Some 160,000 tokens, as the session counts them.
+        session
+            .ask(&"look around, ".repeat(43_100), None)
+            .expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Refused]);
+        let room = log.iter().find_map(|logged| match &logged.event {
+            Event::ForkSettled { pool, .. } => *pool,
+            _ => None,
+        });
+        // By the window alone it fits.
+        let floor = CLAMP_FLOOR.min(session.shared.template.limits.max_output_tokens.into());
+        let least = room.expect("the pool's numbers").prompt + floor;
+        assert!(least <= FLOOR_POOL && least > job_room(FLOOR_POOL, POOL_CHUNK_DEFAULT));
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A fork that waits for the turn is sent however the turn ends, also where the
+    /// native summary that is due after a step fails (#936).
+    #[test]
+    fn a_fork_that_waits_is_sent_after_a_turn_whose_summary_failed() {
+        let tree = scratch("during-turn-summary-failed");
+        let session = during_turn_in(
+            &tree,
+            (
+                vec![
+                    deltas(&["Ready."]),
+                    vec![bash("call-1", "cat long.md")],
+                    vec![Step::Fail(TransportFailure::Read("gone".to_owned()))],
+                ],
+                vec![deltas(&["LEARNED: a long note\n"])],
+            ),
+            1,
+            (Some(FLOOR_POOL), false, None),
+        );
+        std::fs::write(tree.join("long.md"), "a long line ".repeat(4_000)).expect("a file");
+        let carry = log::MeditationCarry::NativeSummary;
+        let interview =
+            |state: &mut State| state.interview.as_mut().expect("one").meditations.carry = carry;
+        interview(&mut session.shared.lock());
+        session.ask("get ready", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        // Under the window's line, which the step's output passes.
+        session
+            .ask(&"look around, ".repeat(31_000), None)
+            .expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::SummaryFailed));
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
 
     /// #797: a session asked ~100k tokens, whose trunk then reads a file and
     /// ends its turn: its one read cut during the turn beside the trunk's
@@ -34472,13 +33988,7 @@ pub(in crate::drive) mod tests {
             Canned::new(replies),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(Interview {
                 cadence,
@@ -34653,13 +34163,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, None),
         );
         session.ask("go", None).expect("accepted");
         wait_until(&session, "the turn to settle", settled);
@@ -35928,13 +35432,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
@@ -36290,13 +35788,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         )
@@ -36353,13 +35845,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(interviewing(&[])),
         )
@@ -37441,6 +36927,253 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
+    /// A session whose operator is gone ends whatever it is at (#1252): at rest,
+    /// while the model answers, while a prompt waits for them, and while the model is
+    /// asked before a rebuild. What runs is stopped first, as they would stop it, so
+    /// no `end` is refused. The model is asked nothing more, and a message that waits
+    /// comes back unsent.
+    #[test]
+    fn a_session_whose_operator_is_gone_ends_whatever_it_is_at() {
+        let tree = scratch("nobody-there");
+        let gate = Gate::new();
+        let calls = || bash("call-1", "touch made");
+        let asked = |session: &Session<Canned>| {
+            session.ask("look", None).expect("accepted");
+        };
+
+        let at_rest = Session::open(Canned::new([deltas(&["Hi."])]), template());
+        asked(&at_rest);
+        wait_until(&at_rest, "the turn", settled);
+
+        let answer = vec![Step::Hold(gate.clone()), calls()];
+        let answering = wrapping(&tree, vec![answer, deltas(&["never"])], Vec::new());
+        asked(&answering);
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
+        let unsent = held(&answering, "use pnpm");
+
+        let prompting = Session::open_looping(
+            Canned::new([vec![calls()], deltas(&["never"])]),
+            looping(),
+            None,
+            asking(&tree),
+        );
+        asked(&prompting);
+        waiting_on(&prompting);
+
+        let gate = Gate::new();
+        let rows = vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())];
+        let rebuilt = rebuilding(&tree, true, vec![deltas(&["It is there."]), rows]);
+        asked(&rebuilt);
+        wait_until(&rebuilt, "the turn", settled);
+        rebuilt.declare_meditation(None).expect("admitted");
+        assert!(gate.wait_for_a_waiter(), "nothing was asked first");
+
+        for (session, requests, last_turn, back) in [
+            (&at_rest, 1, SettleReason::Final, vec![]),
+            (&answering, 1, SettleReason::Cancelled, vec![unsent]),
+            (&prompting, 1, SettleReason::Cancelled, vec![]),
+            (&rebuilt, 2, SettleReason::Final, vec![]),
+        ] {
+            session.end_anyway();
+            let log = session.events_from(0);
+            assert!(ended(&log), "{log:#?}");
+            assert_eq!(settled_as(&log), Some(last_turn), "{log:#?}");
+            assert_eq!(returned(&log), back);
+            assert_eq!(session.shared.transport.sent().len(), requests);
+            let refused = |logged: &Logged| matches!(logged.event, Event::Refused { .. });
+            assert!(!log.iter().any(refused), "{log:#?}");
+            assert!(rebuilds(&log).is_empty(), "{log:#?}");
+            reads_whole(session);
+            // It has ended, so there is nothing more to end.
+            session.end_anyway();
+            assert_eq!(session.events_from(0).len(), log.len());
+        }
+        assert!(!tree.join("made").exists(), "a command ran");
+        tidy(&[&tree]);
+    }
+
+    /// The operator of `session` is gone ([`Session::end_anyway`]) while `gate`
+    /// holds what the server says. The session ends all the same. Where it does not,
+    /// the gate opens after a while, so that the test ends too, and fails.
+    fn goes_while<S: Streaming + 'static>(session: Session<S>, gate: &Gate) -> Arc<Session<S>> {
+        let session = Arc::new(session);
+        let gone = Arc::clone(&session);
+        let going = std::thread::spawn(move || gone.end_anyway());
+        let give_up = Instant::now() + PATIENCE;
+        while !going.is_finished() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let by_itself = going.is_finished();
+        gate.open();
+        going.join().expect("it returns");
+        assert!(by_itself, "it waited for the server");
+        assert!(ended(&session.events_from(0)));
+        reads_whole(&session);
+        session
+    }
+
+    /// A question that waits for the turn is not asked once the operator is gone, also
+    /// where the context was rebuilt in that turn (#1252). Its answer would reach
+    /// nobody, and its line would name a request from before the rebuild. No line names
+    /// the question then, as after any end.
+    #[test]
+    fn a_question_that_waits_is_not_asked_once_its_operator_is_gone() {
+        let tree = scratch("nobody-asks");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                vec![Step::Hold(gate.clone()), Step::Delta("later".to_owned())],
+                deltas(&["never"]),
+            ],
+        );
+        session.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(), "no request after the rebuild");
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+        let question = OperatorAsk::Text("why?".to_owned());
+        assert_eq!(session.fork(None, &question), Ok(Forking::Queued));
+        let session = goes_while(session, &gate);
+        assert_eq!(session.shared.transport.sent().len(), 4);
+        assert!(operator_forks(&session.events_from(0)).is_empty());
+        tidy(&[&tree]);
+    }
+
+    /// A message that waits begins no turn once the operator is gone (#1252), also
+    /// where what it waits for ends while the session waits for a command of theirs to
+    /// stop. The question that ran beside them is answered, and the message comes back.
+    #[test]
+    fn a_message_that_waits_begins_no_turn_once_its_operator_is_gone() {
+        let tree = scratch("nobody-says");
+        let gate = Gate::new();
+        let session = Arc::new(wrapping(
+            &tree,
+            vec![deltas(&["It is there."]), deltas(&["never"])],
+            vec![vec![
+                Step::Hold(gate.clone()),
+                Step::Delta("Because.".to_owned()),
+            ]],
+        ));
+        session.ask("look", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        let question = OperatorAsk::Text("why?".to_owned());
+        session.fork(None, &question).expect("fired");
+        assert!(gate.wait_for_a_waiter(), "the question was not asked");
+        let unsent = held(&session, "use pnpm");
+        // One that the session has running, and that nothing stops.
+        let stop = {
+            let mut state = session.shared.lock();
+            let seq = state.push(Event::ShellStarted {
+                command: "cat stuck".to_owned(),
+                cwd: tree.to_string_lossy().into_owned(),
+                isolation: log::Isolation::None,
+                network: log::Network::Host,
+            });
+            state.shells.started(seq)
+        };
+        let gone = Arc::clone(&session);
+        let going = std::thread::spawn(move || gone.end_anyway());
+        let give_up = Instant::now() + PATIENCE;
+        while !stop.is_asked() {
+            assert!(Instant::now() < give_up, "the command was not stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gate.open();
+        going.join().expect("it returns");
+        let log = session.events_from(0);
+        assert!(ended(&log), "{log:#?}");
+        assert_eq!(returned(&log), [unsent]);
+        assert_eq!(session.shared.transport.sent().len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A fork that the turn has cut runs beside a prompt that waits for the operator. One
+    /// `end` stops the prompt's turn, and a second one stops the fork, so a server that
+    /// says nothing does not hold the end (#1252).
+    #[test]
+    fn a_fork_beside_a_prompt_stops_once_its_operator_is_gone() {
+        let tree = scratch("nobody-answers");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
+        let gate = Gate::new();
+        let rows = vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())];
+        let session = Session::open_with(
+            Canned::new([
+                vec![bash("call-1", "cat notes.md")],
+                vec![bash("call-2", "touch made")],
+                deltas(&["never"]),
+            ]),
+            looping(),
+            None,
+            Some(asking(&tree)),
+            None,
+            Some(Interview {
+                cadence: Cadence::PerClass,
+                timing: Timing::DuringTurn,
+                fork_slots: 1,
+                ..interviewing(&[log::Warrant::Read])
+            }),
+        )
+        .forking_through(Canned::new([rows]));
+        session.ask("look", None).expect("accepted");
+        assert_eq!(waiting_on(&session).id, "call-1");
+        session.approve("call-1", Decision::Once).expect("it waits");
+        assert!(gate.wait_for_a_waiter(), "no fork runs beside the prompt");
+        assert_eq!(waiting_on(&session).id, "call-2");
+        let session = goes_while(session, &gate);
+        let log = session.events_from(0);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert!(!tree.join("made").exists(), "a command ran");
+        tidy(&[&tree]);
+    }
+
+    /// A rebuild that sends the context ahead does not hold the end either, where the
+    /// server says nothing (#1252).
+    #[test]
+    fn a_warm_up_stops_once_its_operator_is_gone() {
+        let gate = Gate::new();
+        let session = three_decisions_then(
+            |meditations| meditations.warm = true,
+            vec![vec![Step::Hold(gate.clone())], deltas(&["never"])],
+        );
+        session.declare_meditation(None).expect("admitted");
+        assert!(gate.wait_for_a_waiter(), "no warm-up was sent");
+        let session = goes_while(session, &gate);
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+    }
+
+    /// The next session's model reads what became of a call that ran as the operator went.
+    /// Nobody has cancelled it, and the model may make it again (#1252). A stop of the
+    /// operator's own says what it always has. What the call printed stays as it is.
+    #[test]
+    fn a_call_that_ended_with_its_operator_was_not_cancelled_by_them() {
+        for (gone, told) in [(true, UNRECORDED_CALL), (false, CANCELLED_CALL)] {
+            let tree = scratch(&format!("nobody-cancelled-{gone}"));
+            let runs = format!("echo '{CANCELLED_CALL}'; touch up; sleep 600");
+            let session = timing(&tree, None, vec![vec![bash("call-1", &runs)]]);
+            let turn = session.ask("go", None).expect("accepted").turn;
+            wait_for_file(&tree.join("up"));
+            if gone {
+                session.end_anyway();
+            } else {
+                session.cancel(turn, None).expect("it is stopped");
+            }
+            let log = wait_until(&session, "the turn", |log| {
+                settled_as(log).is_some() && (settled(log) || ended(log))
+            });
+            let [line] = lines(&log).try_into().expect("one line");
+            assert_eq!(line.outcome, log::ToolOutcome::Cancelled);
+            let shown = format!("{CANCELLED_CALL}\n\n{told}");
+            assert_eq!(session.trunk()[3].content, shown);
+            assert_eq!(line.shown, Some(shown));
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
+    }
+
     /// A message that joins a running turn carries the operator's words, so
     /// it tells the model of the pins due with it, and the next ask does not
     /// again.
@@ -37801,13 +37534,7 @@ pub(in crate::drive) mod tests {
         shape_it: impl FnOnce(&mut Tools),
     ) -> Session<Canned> {
         std::fs::write(tree.join("notes.md"), "port 5182 is free\nand more\n").expect("a note");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         shape_it(&mut tools);
         let interview = Some(interviewing(&[]));
         Session::open_with(
@@ -37998,13 +37725,7 @@ pub(in crate::drive) mod tests {
             let mut shape = looping();
             shape.limits.context_window = Some(100_000);
             declare_self_capture(&mut shape, Some(&interview));
-            let tools = tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            );
+            let tools = tools(Confinement::Unconfined, &tree, None);
             let acts = Canned::new(acts);
             Session::open_with(acts, shape, None, Some(tools), None, Some(interview))
         };
@@ -38173,13 +37894,7 @@ pub(in crate::drive) mod tests {
             ]);
             let mut shape = looping();
             shape.limits.context_window = Some(100_000);
-            let tools = tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            );
+            let tools = tools(Confinement::Unconfined, &tree, None);
             let interview = Some(interviewing(&[]));
             let session = Session::open_with(acts, shape, None, Some(tools), None, interview);
             session.pin("use pnpm").expect("pinned");
@@ -38737,13 +38452,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(interview),
         )
@@ -38848,13 +38557,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(interview),
         )
@@ -38903,13 +38606,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -38953,13 +38650,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         )
@@ -39244,13 +38935,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         )
@@ -39339,13 +39024,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
@@ -39406,13 +39085,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
@@ -39453,13 +39126,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
@@ -39493,13 +39160,7 @@ pub(in crate::drive) mod tests {
             Canned::new(vec![deltas(&["Here."]), deltas(&["Still here."])]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             None,
         );
@@ -39534,13 +39195,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
@@ -39590,22 +39245,13 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Operator,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         );
         session
             .ask("look, then write the report", None)
             .expect("accepted");
-        // A here-doc is read as dynamic: the operator lets it run.
-        assert_eq!(waiting_on(&session).id, "call-2");
-        assert_eq!(session.approve("call-2", Decision::Once), Ok(()));
         let log = wait_until(&session, "the turn", settled);
         assert!(
             tree.join("report.txt").exists(),
@@ -39984,6 +39630,99 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
+    /// Where a turn is stopped after a rebuild in it, and before the model has answered
+    /// again, the question that waited for the turn is refused, and the log says so. Its
+    /// line could name only a request from before the rebuild. No reader takes such a
+    /// log, and no session could go on from it.
+    #[test]
+    fn a_queued_fork_is_refused_where_a_rebuild_followed_the_last_answer() {
+        let tree = scratch("fork-queued-rebuilt");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                vec![Step::Hold(gate.clone()), Step::Delta("later".to_owned())],
+                deltas(&["never"]),
+            ],
+        );
+        session.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(), "no request after the rebuild");
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+        let question = OperatorAsk::Text("why?".to_owned());
+        assert_eq!(session.fork(None, &question), Ok(Forking::Queued));
+        session.cancel(1, None).expect("stop asked");
+        gate.open();
+        let refused = Event::Refused {
+            command: CommandKind::Fork,
+            because: Refusal::NotOnTheTrunk,
+            during: Settlement::Awaiting,
+        };
+        let log = wait_until(&session, "the question's end", |log| {
+            log.iter().any(|logged| logged.event == refused) || !operator_forks(log).is_empty()
+        });
+        assert!(operator_forks(&log).is_empty(), "it was asked");
+        assert_eq!(session.shared.transport.sent().len(), 4);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A rebuild between turns keeps the last turn, and with it the step that a question
+    /// could be asked at. That step's request is from before the rebuild all the same. So
+    /// the chip at the step is withdrawn, and a question is refused there and at the
+    /// trunk's end, until the model has answered again.
+    #[test]
+    fn a_fork_after_a_rebuild_between_turns_waits_for_an_answer() {
+        let tree = scratch("fork-after-a-rebuild");
+        let session = offering(
+            &tree,
+            vec![
+                vec![bash("call-1", "cat notes.md")],
+                deltas(&["Read it. Next, I will write the schema."]),
+                deltas(&["It is written."]),
+            ],
+            (&[log::Warrant::Read], true),
+            vec![deltas(&["Because."])],
+        );
+        let mut state = session.shared.lock();
+        let memory = state.interview.as_mut().expect("memory");
+        memory.meditations.tail_tokens = 15_000;
+        drop(state);
+        session.ask("look around", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let called = seq_of(&log, |event| matches!(event, Event::ToolCalled(_)));
+        session.keep(called, "a note", None).expect("kept");
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the rebuild", meditated);
+        let kept = result_in(&session.trunk(), "call-1");
+        assert_eq!(kept.as_deref(), Some("a note\n"), "the step stays");
+        let chips = suggestion_lines(&log).into_iter();
+        let chips: Vec<_> = chips.map(|(_, outcome, _)| outcome).collect();
+        assert_eq!(chips, [log::SuggestionOutcome::Withdrawn]);
+        let question = OperatorAsk::Text("why?".to_owned());
+        for at in [None, Some(called)] {
+            assert_eq!(
+                session.fork(at, &question),
+                Err(Rejected::Refused(Refusal::NotOnTheTrunk)),
+                "at {at:?}"
+            );
+        }
+        session.ask("write it", None).expect("accepted");
+        wait_until(&session, "the next turn", |log| {
+            settled(log) && turns_settled(log) == 2
+        });
+        session.fork(None, &question).expect("asked");
+        let log = wait_until(&session, "its answer", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        assert_eq!(operator_forks(&log).len(), 1);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
     /// #756: a turn's end comes before its thread takes up what waited for
     /// it, a question or a message of the operator's. The session is not idle
     /// between the two, or a reader that waits for idle would go on too early.
@@ -40025,13 +39764,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[])),
         )
@@ -40345,7 +40078,7 @@ pub(in crate::drive) mod tests {
         std::fs::write(tree.join("c.rs"), "fn c() {}\n").expect("written");
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools();
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         tools.recording = Some(recording.clone());
@@ -41993,13 +41726,7 @@ pub(in crate::drive) mod tests {
         let mut shape = looping();
         shape.limits.context_window = window;
         shape.limits.max_output_tokens = 8_192;
-        let tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
+        let tools = tools(Confinement::Unconfined, tree, None);
         let mut interview = interviewing(&[]);
         interview.meditations.tail_tokens = tail;
         Session::open_with(judge, shape, None, Some(tools), None, Some(interview))
@@ -42193,13 +41920,7 @@ pub(in crate::drive) mod tests {
             gate: Gate::new(),
             sent: Mutex::default(),
         };
-        let tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
+        let tools = tools(Confinement::Unconfined, tree, None);
         let interview = Some(interviewing(&[]));
         let session = Session::open_with(filter, looping(), None, Some(tools), None, interview);
         session.pin("use pnpm").expect("pinned");
@@ -42872,13 +42593,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["true"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(interview),
         )
@@ -43135,13 +42850,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &[],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -43314,13 +43023,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["true"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -43458,13 +43161,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["true"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, tree, None)),
             None,
             Some(interview),
         )
@@ -43538,13 +43235,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -45535,13 +45226,7 @@ pub(in crate::drive) mod tests {
             Canned::new(acts),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                Some(3),
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, Some(3))),
             None,
             Some(interview),
         );
@@ -45590,14 +45275,7 @@ pub(in crate::drive) mod tests {
         interview.skip_self_recorded = skip;
         let mut shape = looping();
         declare_self_capture(&mut shape, Some(&interview));
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["cat"],
-            None,
-            Decider::Decline,
-        );
-        tools.approvals_off = true;
+        let tools = tools(Confinement::Unconfined, tree, None);
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -46010,13 +45688,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -46144,13 +45816,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -47753,13 +47419,7 @@ pub(in crate::drive) mod tests {
             ]),
             shape,
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &[],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interview),
         );
@@ -49214,13 +48874,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                Some(2),
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, Some(2)),
         )
         .with_carry(carrying(vec![Message::new(Role::System, HEAD)], riding))
         .expect("it carries");
@@ -49363,7 +49017,7 @@ pub(in crate::drive) mod tests {
         );
         let carry = carrying(vec![Message::new(Role::System, HEAD), refill], Vec::new());
         let open = || {
-            let mut running = tools(Confinement::Unconfined, &here, &[], None, Decider::Decline);
+            let mut running = tools(Confinement::Unconfined, &here, None);
             running.cwd.clone_from(&here_shown);
             Session::open_looping(Canned::new(vec![]), looping(), None, running)
         };
@@ -49449,7 +49103,7 @@ pub(in crate::drive) mod tests {
             &[(there.display().to_string(), here_shown.clone())],
         );
         assert_eq!(replaced, 2, "the absolute path and the `~` one: {carry:?}");
-        let mut running = tools(Confinement::Unconfined, &here, &[], None, Decider::Decline);
+        let mut running = tools(Confinement::Unconfined, &here, None);
         running.cwd.clone_from(&here_shown);
         assert!(
             Session::open_looping(Canned::new(vec![]), looping(), None, running)
@@ -49557,13 +49211,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["touch"],
-                Some(4),
-                Decider::Decline,
-            ),
+            tools(Confinement::Unconfined, &tree, Some(4)),
         )
         .with_carry(carry)
         .expect("it carries");
@@ -49712,7 +49360,7 @@ pub(in crate::drive) mod tests {
         let (there, here) = (scratch("carry-old-there"), scratch("carry-old-here"));
         let (there_shown, here_shown) = (there.display().to_string(), here.display().to_string());
         let open = || {
-            let mut running = tools(Confinement::Unconfined, &here, &[], None, Decider::Decline);
+            let mut running = tools(Confinement::Unconfined, &here, None);
             running.cwd.clone_from(&here_shown);
             Session::open_looping(Canned::new(vec![]), looping(), None, running)
         };
@@ -49750,7 +49398,7 @@ pub(in crate::drive) mod tests {
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("a symlink");
         let here = dir.join("link").join("wt");
         let open = || {
-            let mut running = tools(Confinement::Unconfined, &here, &[], None, Decider::Decline);
+            let mut running = tools(Confinement::Unconfined, &here, None);
             running.cwd = here.display().to_string();
             Session::open_looping(Canned::new(vec![]), looping(), None, running)
         };
@@ -50314,13 +49962,7 @@ pub(in crate::drive) mod tests {
             .chain((0..60).map(|n| format!("filler line {n}\n")))
             .collect();
         std::fs::write(tree.join("notes.md"), notes).expect("the notes");
-        let mut tools = tools(
-            Confinement::Unconfined,
-            tree,
-            &["cat", "echo"],
-            None,
-            Decider::Decline,
-        );
+        let mut tools = tools(Confinement::Unconfined, tree, None);
         tools.recording = recording.map(Path::to_path_buf);
         Session::open_with(
             Canned::new([
@@ -51582,13 +51224,7 @@ pub(in crate::drive) mod tests {
             ]),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(interviewing(&[log::Warrant::Read])),
         );
@@ -51623,7 +51259,7 @@ pub(in crate::drive) mod tests {
         std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools();
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         let session = Session::open_with(
@@ -52070,11 +51706,10 @@ pub(in crate::drive) mod tests {
         assert!(made.success());
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Standard.tools_timed(false, Some(500));
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         tools.surface = tool_loop::ToolSurface::Standard;
         tools.read_tool = tool_loop::ToolSurface::Standard.read_tool();
         tools.timeout_ms = Some(500);
-        tools.approvals_off = true;
         let session = Session::open_looping(
             Canned::new([
                 vec![Step::call(0, "call-1", "read", r#"{"path":"pipe"}"#)],
@@ -52127,14 +51762,13 @@ pub(in crate::drive) mod tests {
             .map(|(n, command)| vec![bash(&format!("call-{n}"), command)])
             .collect();
         replies.push(deltas(&["done"]));
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         let policy = crate::isolation::Policy::merged_usr();
         tools.confinement = crate::isolation::open_on(&policy, crate::isolation::Platform::MacOs)
             .expect("Seatbelt");
         tools.policy = policy;
         tools.output_cap = OutputCap::DEFAULT;
         tools.recording = Some(recording.clone());
-        tools.approvals_off = true;
         let session = Session::open_looping(Canned::new(replies), looping(), None, tools);
         session.ask("count", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -52165,13 +51799,12 @@ pub(in crate::drive) mod tests {
             "ls \"{0}/background\"; for f in \"{0}\"/background/shell-*; do cat \"$f\"; done",
             recording.display()
         );
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         let policy = crate::isolation::Policy::merged_usr();
         tools.confinement = crate::isolation::open_on(&policy, crate::isolation::Platform::MacOs)
             .expect("Seatbelt");
         tools.policy = policy;
         tools.background = true;
-        tools.approvals_off = true;
         tools.recording = Some(recording.clone());
         let mut shape = looping();
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
@@ -52245,14 +51878,13 @@ pub(in crate::drive) mod tests {
         .map(|(n, command)| vec![bash(&format!("call-{n}"), command)])
         .collect();
         replies.push(deltas(&["done"]));
-        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        let mut tools = tools(Confinement::Unconfined, &tree, None);
         let policy = crate::isolation::Policy::merged_usr();
         tools.confinement = crate::isolation::open_on(&policy, crate::isolation::Platform::MacOs)
             .expect("Seatbelt");
         tools.policy = policy;
         tools.output_cap = OutputCap::DEFAULT;
         tools.recording = Some(recording.clone());
-        tools.approvals_off = true;
         let session = Session::open_looping(Canned::new(replies), looping(), None, tools);
         session.ask("go", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
@@ -52296,13 +51928,7 @@ pub(in crate::drive) mod tests {
             Canned::new(replies),
             looping(),
             None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
+            Some(tools(Confinement::Unconfined, &tree, None)),
             None,
             Some(Interview {
                 cadence: Cadence::PerClass,

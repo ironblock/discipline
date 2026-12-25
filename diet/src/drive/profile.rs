@@ -71,6 +71,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("context_window", Shape::Count),
     ("effort", Shape::Text),
     ("worktree", Shape::Path),
+    ("approval", Shape::Text),
     ("ui", Shape::Path),
 ];
 
@@ -269,7 +270,8 @@ mod tests {
         worktree = \"~/projects/my-app\"\n\
         mcp = \"~/mcp.json\"\n\
         context_window = 32768\n\
-        effort = \"low\"\n";
+        effort = \"low\"\n\
+        approval = \"ask\"\n";
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -324,6 +326,8 @@ mod tests {
                 "low",
                 "--worktree",
                 "/the-home/projects/my-app",
+                "--approval",
+                "ask",
             ])
         );
     }

@@ -1,7 +1,7 @@
 /**
  * The native shell's notifications (#1049): a moment the session waits on the operator, told once as it begins, so
  * an operator whose window is behind another learns of it. Nothing here is new state: each moment is one the page
- * already shows -- a command waiting on approval (`/events`' `waiting`), a meditation held (#150's gate), the
+ * already shows -- a call that waits for a yes (`/events`' `waiting`), a meditation held (#150's gate), the
  * model's phase proposal (#651). The shell sends the notice only while its window is not focused (`notify`, granted
  * to the `main` window alone); in a browser there is no shell, and nothing is sent.
  */
@@ -9,6 +9,7 @@
 import type { Session } from '../session/fold.ts';
 import { asking } from './ipc.ts';
 import type { Scope } from './ipc.ts';
+import { askedOf } from './question.ts';
 import type { Prompt } from './transport.ts';
 
 /** What the session waits on the operator for, now. */
@@ -36,8 +37,9 @@ function line(text: string): string {
 /** The moments that begin between `was` and `now`: each wait `now` has that `was` did not. */
 export function notices(was: Waits, now: Waits): Notice[] {
   const told: Notice[] = [];
-  if (now.waiting && (now.waiting.request !== was.waiting?.request || now.waiting.id !== was.waiting.id)) {
-    told.push({ title: 'a command waits on you', body: line(now.waiting.command) });
+  if (now.waiting && (now.waiting.request !== was.waiting?.request || now.waiting.id !== was.waiting.id || now.waiting.again !== was.waiting.again)) {
+    const { label, about } = askedOf(now.waiting);
+    told.push({ title: label, body: line(about) });
   }
   if (now.held && now.held.atTurn !== was.held?.atTurn) {
     told.push({ title: 'the meditation is held', body: 'the reconcile left your changes unaddressed' });

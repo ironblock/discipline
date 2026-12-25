@@ -62,7 +62,8 @@ pub trait CallHook: std::fmt::Debug + Send + Sync {
     fn before(&self) {}
 
     /// Whether the hook refuses an `edit` or `write` call, asked after
-    /// [`CallHook::before`]. A refused call does not run: the model is shown
+    /// [`CallHook::before`], and before the prompt to the user too, where one
+    /// comes. A refused call does not run: the model is shown
     /// what the hook returns in place of its result, and
     /// [`CallHook::after`] is given that text. The first hook that refuses
     /// decides.

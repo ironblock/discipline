@@ -274,6 +274,8 @@ export interface ToolNode extends Provenance {
   readonly cwd?: string;
   /** The decision it ran under: the operator's on its prompt, or the pre-seeded set (log v4's `approval`, #388). */
   readonly approval?: Approval;
+  /** The turn was stopped while this call of a server's tool waited for a yes, or before that (log v61, #1251): it had not begun. */
+  readonly unanswered?: true;
   /** The files its result is, by reference (log v4's `files`, #372): read by digest, never by path. */
   readonly files?: readonly FileRef[];
   /** The model did not get the picture among them: the server refused it, and said this (log v60). Empty where it said nothing that can be read. */
@@ -315,6 +317,7 @@ export interface ToolNode extends Provenance {
   readonly policy?: string;
   /** Its `tool_call` line and the result as the model was shown it (#1021): what the operator forks at, or keeps from. */
   readonly logged?: LoggedText;
+  /** How long it took: from its start, or from the operator's yes where it waited for one. */
   readonly ms?: number;
   /** Session time the call ended; absent while it runs. */
   readonly endedAt?: number;
@@ -697,6 +700,8 @@ export interface Session {
    * session ends.
    */
   readonly queuedFork?: { readonly question: string; readonly t: number };
+  /** The queued fork that was refused at the gap, and why, until the operator asks again: nothing else says what became of it. */
+  readonly refusedFork?: { readonly question: string; readonly because: string };
   /** What the operator said while a turn ran that the model has not read yet, oldest first (log v53). */
   readonly waiting: readonly Folded<Waiting>[];
   /** What the operator said that came back unsent. */
@@ -768,11 +773,11 @@ export interface Session {
 /** The lever states a session declares on its first line (#573): only what the log says, never a default of the surface's. */
 export interface Levers {
   /**
-   * `off` (log v7's `approvals_off`, #544), or `gate`: from v7 an absent field is the gate deciding. `no commands` when
-   * the lever table says the approval lever is undeclared -- serve's word for a regimen that runs no commands. Undeclared
-   * before v7.
+   * `off` (log v7's `approvals_off`, #544), or `ask`: from v61 an absent field is a session that asks before the model
+   * does something. From v7 to v60 it is a gate that judged each command, `gate`. `no commands` when the lever table says
+   * the approval lever is undeclared -- serve's word for a regimen that runs no commands. Undeclared before v7.
    */
-  readonly approvals?: 'off' | 'gate' | 'no commands';
+  readonly approvals?: 'off' | 'ask' | 'gate' | 'no commands';
   /** How a fork's result reaches the trunk (`fork_delivery`): `meditation`, `advisory`, `imperative`, or a newer drive's word. */
   readonly forkDelivery?: string;
   /** The reasoning state on the wire (`template_kwargs`): thinking on or off, and the effort where the session keeps it, as sent. */
@@ -787,6 +792,9 @@ export interface Levers {
 /** The substrate of a server that nobody registered: its sessions change their model and their effort (#1182). */
 const OWN_SERVER = 'own-server';
 
+/** The last version of the log in which a session judged each command, and asked about some. */
+const JUDGED_UNTIL = 60;
+
 export function leversOf(start: LineOf<'session.start'>): Levers {
   const kwargs = start.template_kwargs;
   const reasoning = [
@@ -799,7 +807,7 @@ export function leversOf(start: LineOf<'session.start'>): Levers {
       : start.levers?.['approval'] === 'undeclared'
         ? { approvals: 'no commands' as const }
         : start.version >= 7
-          ? { approvals: 'gate' as const }
+          ? { approvals: start.version > JUDGED_UNTIL ? ('ask' as const) : ('gate' as const) }
           : {}),
     ...(start.fork_delivery !== undefined ? { forkDelivery: start.fork_delivery } : {}),
     ...(reasoning.length > 0 ? { reasoning: reasoning.join(' · ') } : {}),
@@ -903,7 +911,7 @@ function stillSaid<T extends { readonly to: string; readonly accepted: boolean }
 }
 
 /** A call's arguments read as the object a tool takes; a text that does not read as one (yet) is no arguments. */
-function objectOf(text: string): Readonly<Record<string, unknown>> {
+export function objectOf(text: string): Readonly<Record<string, unknown>> {
   try {
     const value: unknown = JSON.parse(text);
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -1003,6 +1011,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The tools of MCP servers, by the names that the model calls them by, and the servers that have stopped.
   const served = new Map((start.mcp_servers ?? []).flatMap(({ name, tools = [], titles = [] }) => tools.map((tool, i) => [tool as Tool, { server: name, title: titles[i] ?? tool }] as const)));
   const stopped = new Set<string>();
+  const asksFirst = leversOf(start).approvals === 'ask';
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
@@ -1155,6 +1164,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The state as the log says it, when it says it (`diet` logs every move; a script logs only the end).
   let settledTo: LineOf<'settlement'>['to'] | undefined;
   let queuedFork: { readonly question: string; readonly t: number } | undefined;
+  let refusedFork: { readonly question: string; readonly because: string } | undefined;
   const filesChanged = new Map<number, LineOf<'files.changed'>>();
   // The turns that were taken back and stood before the line SEQ.
   let drawn = 0;
@@ -1169,13 +1179,17 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         version = e.version;
         break;
       case 'refused':
-        // Refused at the gap, no trunk answer to cut at: a fork is refused out of a turn only once none is queued.
-        if (queuedFork !== undefined && e.command === 'fork' && e.during !== 'turn') queuedFork = undefined;
+        // Refused at the gap, with no trunk answer to cut at. While the session awaits, a fork is refused only once none is queued.
+        if (queuedFork !== undefined && e.command === 'fork' && e.during === 'awaiting') {
+          refusedFork = { question: queuedFork.question, because: e.because };
+          queuedFork = undefined;
+        }
         break;
       case 'stop.asked':
         break;
       case 'fork.queued':
         queuedFork = { question: e.question, t: e.t };
+        refusedFork = undefined;
         break;
       case 'idle.gap': {
         const opened = settles.get(e.opened_by);
@@ -1200,11 +1214,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         settledTo = e.to;
         if (e.to === 'ended') {
           queuedFork = undefined;
+          refusedFork = undefined;
           refusesNoMore();
         }
         break;
       case 'steer':
         saidHere();
+        refusedFork = undefined;
         steers.set(e.seq, e);
         waiting.set(e.seq, e);
         break;
@@ -1255,7 +1271,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         // A cut turn that goes on by itself (#1151) is nothing that they said here.
         if (e.resumed_meditation_seq === undefined) saidHere();
         asks.set(e.turn, e);
+        // What waited beside the refused fork is asked at once, before the operator could read why.
         if (e.steer !== undefined) waiting.delete(e.steer);
+        else refusedFork = undefined;
         joined = undefined;
         if (openTangent !== undefined) tangentTurns.get(openTangent)?.push(e.turn);
         openTurn = e.turn;
@@ -1374,6 +1392,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'fork':
         if (e.at !== undefined) forkCutAt.set(e.seq, e.at);
         if (queuedFork !== undefined && e.queued_at === queuedFork.t) queuedFork = undefined;
+        if (e.trigger === 'operator') refusedFork = undefined;
         // A meditation's audit (#646) rules on the working memory live when it opens: what it leaves alone, it kept.
         forks.set(e.seq, { fork: e, patches: [], ...(e.lane === 'audit' ? { audited: [...entries.values()].filter((x) => x.state === 'live').map((x) => x.id) } : {}) });
         break;
@@ -1894,11 +1913,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(line
               ? {
                   outcome: cutOff ? 'capped' : line.outcome,
-                  ms: Math.max(0, line.t - startedAt),
+                  ms: Math.max(0, line.t - Math.max(startedAt, line.approval?.decided_at ?? startedAt)),
                   endedAt: line.t,
                   ...(line.argv ? { argv: line.argv } : {}),
                   ...(line.cwd !== undefined ? { cwd: line.cwd } : {}),
                   ...(line.approval ? { approval: line.approval } : {}),
+                  ...(asksFirst && !line.approval && line.outcome === 'cancelled' && served.has(line.name) ? { unanswered: true as const } : {}),
                   ...(line.files && line.files.length > 0 ? { files: line.files } : {}),
                   ...(unseen.has(line.seq) ? { unseen: unseen.get(line.seq)! } : {}),
                   ...(() => {
@@ -2196,6 +2216,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(lastSettled !== undefined ? { lastSettled } : {}),
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
+    ...(refusedFork !== undefined ? { refusedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns, ...(notesAloneAfter > 0 ? { notesAlone: true as const } : {}) } } : {}),

@@ -6,12 +6,11 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
-import { diffLines, linesSaid, newlineOnly, tally, withContext } from './diff.ts';
+import { diffLines, lastBreak, linesSaid, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
-import { usePromptOf } from './Approval.tsx';
-import { JudgedSegments } from './GateSegments.tsx';
+import { usePromptOf, useSince } from './Approval.tsx';
 import { writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { FileResults } from './Files.tsx';
@@ -34,15 +33,15 @@ const PEEK = 3;
  * And what became of it, as the log's `tool_call` says (v3, #297): a call
  * the drive refused says so and why, and printed nothing; one that failed
  * under its policy says that, never a plain failure; what confined it, where
- * the log says. A call the gate held for the operator (#389) waits on them,
- * answered in the dock under the composer; one that ran under a decision says
- * which, why it prompted and how long the operator took (log v4's `approval`,
- * #388), all from its line, so a replay draws it as the session did.
+ * the log says. A call that waits for the operator's yes (#389) is answered in
+ * the dock under the composer; one that ran under a decision says which, and how
+ * long the operator took (log v4's `approval`, #388), all from its line, so a
+ * replay draws it as the session did.
  */
 export function ToolBlock({ node, caller, first = false }: { readonly node: Folded<ToolNode>; readonly caller?: Folded<AssistantNode> | undefined; readonly first?: boolean }) {
   const [open, setOpen] = useState(false);
-  const since = elapsed(useNow(), node.startedAt);
   const prompt = usePromptOf(node);
+  const since = elapsed(useNow(), useSince(node, prompt !== undefined));
   // Arguments that do not read as the object a tool takes are shown as the model wrote them.
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : { label: node.tool, prompt: '', text: `${node.tool}(${node.arguments})`, known: false };
   const outcome = node.outcome !== undefined ? callOutcomeOf(node.outcome) : undefined;
@@ -136,14 +135,15 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
     ),
     title: 'the tool of an MCP server; what it said is under the call',
   };
-  // What it ran under: the operator's decision and why the gate held it, or the pre-seeded set.
+  // What it ran under: the operator's decision, or that the session does not ask.
   const approval = node.approval && approvalOf(node.approval.scope);
   const approved = node.approval &&
     approval && {
       value: (
         <span className="ex-approval-chip" data-scope={node.approval.scope} data-level={approval.level}>
           {approval.label}
-          {node.approval.decided_at !== undefined ? ` · ${took(Math.max(0, node.approval.decided_at - node.startedAt))} to decide` : ''}
+          {/* A yes that was there before the call took no time of its own. */}
+          {node.approval.decided_at !== undefined && node.approval.decided_at >= node.startedAt ? ` · ${took(node.approval.decided_at - node.startedAt)} to decide` : ''}
         </span>
       ),
       title: node.approval.why !== undefined ? `the gate held it: ${node.approval.why}` : 'what it ran under',
@@ -222,10 +222,8 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         </>
       }
     >
-      {node.cwd !== undefined || prompt ? <div className="ex-tool__cwd">in {node.cwd ?? prompt?.cwd}</div> : null}
+      {node.cwd !== undefined ? <div className="ex-tool__cwd">in {node.cwd}</div> : null}
       {node.approval?.why !== undefined ? <div className="ex-tool__held" title={`held: ${node.approval.why}`}>held: {heldOf(node.approval.why).label}</div> : null}
-      {/* What the gate read, re-derived from the logged argv: the live prompt's rows, in a replay (#389). */}
-      {node.argv && !prompt && (node.approval?.why !== undefined || node.refusal === 'denylist' || node.refusal === 'declined') ? <JudgedSegments argv={node.argv} /> : null}
       {edit ? (
         <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(undone ? { notApplied: true } : {})} />
       ) : write ? (
@@ -237,7 +235,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           {!open && script.length > PEEK ? <span className="ex-tool__clip">{'\n'}…</span> : null}
         </pre>
       )}
-      {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-diff__note">{newlineOnly(edit.before, edit.after)}</p> : null}
+      {edit && lastBreak(edit.before, edit.after) ? <p className="ex-diff__note">{lastBreak(edit.before, edit.after)}</p> : null}
       {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}

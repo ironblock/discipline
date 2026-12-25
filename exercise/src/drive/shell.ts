@@ -16,6 +16,8 @@ export interface Kept {
   readonly contextWindow: number | null;
   /** How much the model is asked to think, in the server's own words; null leaves it to the server. */
   readonly effort: string | null;
+  /** The session asks the person before the model does something. */
+  readonly askFirst: boolean;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
   /** The names of the MCP servers that are kept, in the place of their block. */
@@ -51,9 +53,9 @@ export type TriedServer = ({ readonly name: string; readonly titles: readonly st
 
 /**
  * What `diet-drive mcp-tools` printed: each server of the block, or one sentence that says why there is none, with
- * where the text stops being JSON, in UTF-16 units. `late` names the servers that had said nothing when their time was
- * over. With a context window it says how many tokens of tools that has room for, and a sentence when these are more,
- * with which no session starts.
+ * where the text stops being JSON, in UTF-16 units. `late` names the servers that had not listed their tools when the
+ * waiting ended. With a context window it says how many tokens of tools that has room for, and a sentence when these are
+ * more, with which no session starts.
  */
 export type Tried =
   | { readonly ok: true; readonly servers: readonly TriedServer[]; readonly late?: readonly string[]; readonly room?: number; readonly crowded?: string }
@@ -69,6 +71,7 @@ export interface Entered {
   readonly contextWindow: string;
   /** '' leaves it to the server. */
   readonly effort: string;
+  readonly askFirst: boolean;
   /** A block of MCP servers as it was pasted, to be kept beside the others; '' when none was. */
   readonly servers: string;
   /** The kept servers that go, by their names. */
@@ -102,8 +105,13 @@ export interface Shell {
   /** The folder picked in the system's panel; null when it was closed. */
   readonly chooseFolder: () => Promise<string | null>;
   readonly listModels: (endpoint: string, key: string | null) => Promise<Models>;
-  /** Start once, for the chosen folder, each server that a start with these would have, and end it: what each offers, beside a window as it was typed. */
+  /**
+   * Start once, for the chosen folder, each server that a start with these would have, and end it: what each offers, beside
+   * a window as it was typed. It waits until each has listed its tools or has ended, for ten minutes at most.
+   */
   readonly tryServers: (servers: string, removed: readonly string[], contextWindow: string) => Promise<Tried>;
+  /** Wait no longer for the servers that are tried. Once they are gone, `tryServers` answers with what came of them by then. */
+  readonly stopTrying: () => Promise<void>;
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
   readonly start: (entered: Entered) => Promise<boolean>;
   readonly openSettings: () => Promise<void>;
@@ -142,6 +150,7 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     chooseFolder: () => ask('choose_folder'),
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
     tryServers: (servers, removed, contextWindow) => ask('try_servers', { servers, removed, contextWindow }),
+    stopTrying: () => ask('stop_trying'),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),
     tryAgain: () => ask('try_again'),

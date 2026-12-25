@@ -792,6 +792,20 @@ fn walk_of<'a>(
     Ok(walk)
 }
 
+/// Whether the session of `every` line of a log asked nobody any more before a call,
+/// where the log stops: it never did, or the operator had said yes to everything. That
+/// holds on where the turn is taken back in which they said it. An older yes for the
+/// session says why, and was for one kind of command.
+fn asked_nobody(every: &[log::Line]) -> bool {
+    every.iter().any(|line| match &line.event {
+        Line::SessionStart { approvals_off, .. } => *approvals_off == Some(true),
+        Line::ToolCall { approval, .. } => approval
+            .as_ref()
+            .is_some_and(|given| given.scope == log::ApprovalScope::Session && given.why.is_none()),
+        _ => false,
+    })
+}
+
 /// A session's conversation as it stood where its log stops ([`standing`]):
 /// what its next request would have sent, before the ask it was sent for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -824,7 +838,8 @@ pub struct Standing {
 }
 
 /// The conversation `lines` leave, rebuilt from them as every trunk head is
-/// ([`walked`]), what was attached to it read back from `recording`.
+/// ([`walked`]), what was attached to it read back from `recording`. They are the ones
+/// that hold of `every` line that the log has ([`log::holding`]).
 ///
 /// A call that has no result, since the log stopped while it ran or before,
 /// is answered as the session answers one that a cancel reached before it
@@ -836,12 +851,12 @@ pub struct Standing {
 /// When the log does not begin with its session; or, in one clause, why the
 /// conversation cannot be rebuilt from it.
 pub fn standing(
-    lines: &[log::Line],
+    (lines, every): (&[log::Line], &[log::Line]),
     recording: Option<&std::path::Path>,
 ) -> Result<Standing, String> {
     let (mut walk, unchecked) = walked(lines, recording)?;
     walk.waiting_wraps(lines);
-    let (gone, cut_short) = walk.last_turn(lines);
+    let (gone, cut_short) = walk.last_turn(lines, asked_nobody(every));
     // What the server refused last would be refused again, whatever its log's
     // version made of it.
     let last = walk.asks.keys().next_back().copied();
@@ -3223,15 +3238,14 @@ impl<'a> Walk<'a> {
     /// that never settled joins the trunk here, as a turn that failed leaves
     /// it but for its last step: the one the log stopped under rides too, each
     /// call with no result answered as one a cancel reached before it ran. It
-    /// joins once a call of it had run, by its line; or, in a session that
-    /// asked nobody before a call, once an answer had called for one, since
-    /// that call was run at once.
-    fn last_turn(&mut self, lines: &[log::Line]) -> (Option<u32>, bool) {
+    /// joins once a call of it had run, by its line; or, where the session
+    /// asked nobody before a call by then (`ran_at_once`, [`asked_nobody`]), once
+    /// an answer had called for one, since that call was run at once.
+    fn last_turn(&mut self, lines: &[log::Line], ran_at_once: bool) -> (Option<u32>, bool) {
         let Some(turn) = self.asks.keys().next_back().copied() else {
             return (None, false);
         };
         let (mut settled, mut unanswered, mut ran) = (false, false, false);
-        let mut ran_at_once = false;
         for line in lines {
             match line.event {
                 Line::TurnSettled { turn: of, reason } if of == turn => {
@@ -3246,14 +3260,9 @@ impl<'a> Walk<'a> {
                 Line::ToolCall {
                     turn: of, request, ..
                 } => ran |= of == turn && !self.capped.contains(&request),
-                Line::SessionStart { approvals_off, .. } => {
-                    ran_at_once = approvals_off == Some(true);
-                }
                 _ => {}
             }
         }
-        // No call of its waited for the operator: each ran as soon as the
-        // answer that made it was there.
         let mut steps = self.steps.get(&turn).into_iter().flatten();
         ran |= ran_at_once && steps.any(|step| !self.capped.contains(&step.request));
         if self.kept.contains(&turn) {

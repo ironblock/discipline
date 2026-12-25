@@ -196,6 +196,31 @@ describe('fold over a fork queued mid-turn (audit 7)', () => {
       { kind: 'fork', lane: 'interview', slot: 1, why: 'operator', trigger: 'operator', ask: 'generic', question: 'why that file?', timing: 'during_turn', queued_at: posted },
     );
     expect(s.queuedFork).toBeUndefined();
+    expect(s.refusedFork).toBeUndefined();
+  });
+
+  it('says why it was refused at the gap, until the operator asks again', () => {
+    const refused = [
+      { kind: 'fork.queued', question: 'why that file?' },
+      { kind: 'turn.settled', turn: 2, reason: 'cancelled' },
+      { kind: 'refused', command: 'fork', because: 'not-on-the-trunk', during: 'awaiting' },
+    ];
+    const said = { question: 'why that file?', because: 'not-on-the-trunk' };
+    const s = midTurn(...refused);
+    expect(s.queuedFork).toBeUndefined();
+    expect(s.refusedFork).toEqual(said);
+    // What had waited beside it is asked at once, and a fork of the session's own is no answer to the operator.
+    expect(midTurn(...refused, { kind: 'ask', turn: 3, text: 'use pnpm', steer: 1 }).refusedFork).toEqual(said);
+    expect(midTurn(...refused, { kind: 'fork', lane: 'interview', slot: 1, why: 'read', trigger: 'read', ask: 'generic', question: 'what now?' }).refusedFork).toEqual(said);
+    expect(midTurn(...refused, { kind: 'ask', turn: 3, text: 'go on' }).refusedFork).toBeUndefined();
+    expect(midTurn(...refused, { kind: 'steer', text: 'and use pnpm', turn: 3 }).refusedFork).toBeUndefined();
+    expect(midTurn(...refused, { kind: 'fork.queued', question: 'and now?' }).refusedFork).toBeUndefined();
+  });
+
+  it('is not the fork that a second page is refused while this one still waits', () => {
+    const s = midTurn({ kind: 'fork.queued', question: 'why that file?' }, { kind: 'refused', command: 'fork', because: 'in-flight', during: 'capture' });
+    expect(s.queuedFork?.question).toBe('why that file?');
+    expect(s.refusedFork).toBeUndefined();
   });
 });
 

@@ -25,6 +25,9 @@ pub const MCP_FILE: &str = "mcp.json";
 /// The path that a key or a block given on stdin is read from.
 pub const STDIN: &str = "/dev/stdin";
 
+/// `--approval`'s word, and settings.json's, for a session that asks first.
+const ASK: &str = "ask";
+
 /// What a session is started from: settings.json's `serve`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
@@ -37,6 +40,9 @@ pub struct Setup {
     pub context_window: Option<u64>,
     /// How much the model is asked to think. None leaves it to the server.
     pub effort: Option<String>,
+    /// The session asks the person before the model does something. Off for
+    /// settings that do not say.
+    pub ask_first: bool,
     /// A file of the headers that a gateway in front of the server asks for
     /// (`--header-file`). The page has no field for it: a person writes it into
     /// settings.json by hand.
@@ -57,6 +63,8 @@ impl Setup {
             model: text("model")?,
             context_window: serve.get("context_window").and_then(Value::as_u64),
             effort: text("effort"),
+            // A word of a person's own that says neither asks too: they meant something.
+            ask_first: serve.get("approval").is_some_and(|word| word != "none"),
             header_file: text("header_file"),
             without: Vec::new(),
         })
@@ -75,6 +83,9 @@ impl Setup {
         }
         if let Some(level) = &self.effort {
             serve["effort"] = json!(level);
+        }
+        if self.ask_first {
+            serve["approval"] = json!(ASK);
         }
         if let Some(file) = &self.header_file {
             serve["header_file"] = json!(file);
@@ -96,6 +107,7 @@ impl Setup {
         model: &str,
         context_window: &str,
         effort: &str,
+        ask_first: bool,
     ) -> Result<Self, String> {
         let folder = folder.ok_or("Choose a project folder.")?;
         let endpoint = address(endpoint)?;
@@ -110,6 +122,7 @@ impl Setup {
             model: model.to_owned(),
             context_window: window(context_window)?,
             effort: Some(effort.trim().to_owned()).filter(|level| !level.is_empty()),
+            ask_first,
             without: Vec::new(),
         })
     }
@@ -156,6 +169,7 @@ impl Setup {
         if let (Some(level), None) = (&self.effort, &resume) {
             args.extend(["--effort", level]);
         }
+        args.extend(["--approval", if self.ask_first { ASK } else { "none" }]);
         args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
         args.extend(["--log", &log, "--record", &record]);
         if let Some(resume) = &resume {
@@ -254,6 +268,13 @@ pub fn servers_args(folder: Option<&str>, window: Option<u64>) -> Vec<String> {
         args.extend(["--context-window", window]);
     }
     args.into_iter().map(str::to_owned).collect()
+}
+
+/// TEXT as `diet-drive` reads it from an stdin that the app holds open: with a NUL
+/// after it. `mcp-tools` then tries the servers of the block for as long as its stdin
+/// is open, and `serve` runs the session of the credential for as long.
+pub fn held_open(text: &str) -> Vec<u8> {
+    [text.as_bytes(), &[0]].concat()
 }
 
 /// What the page is told of the MCP servers: the line `diet-drive mcp-tools`
@@ -467,9 +488,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Key, Setup, address, block_of, block_to_keep, credential, headers_for, holds, key_for,
-        models_answer, models_args, refusal, replace, server_names, servers_answer, servers_args,
-        servers_in, session_folder, write_private,
+        Key, Setup, address, block_of, block_to_keep, credential, headers_for, held_open, holds,
+        key_for, models_answer, models_args, refusal, replace, server_names, servers_answer,
+        servers_args, servers_in, session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -479,6 +500,7 @@ mod tests {
             model: "my-model".to_owned(),
             context_window: Some(131_072),
             effort: Some("low".to_owned()),
+            ask_first: true,
             header_file: None,
             without: Vec::new(),
         }
@@ -532,6 +554,8 @@ mod tests {
                 "131072",
                 "--effort",
                 "low",
+                "--approval",
+                "ask",
                 "--auth-stdin",
                 "--allow-origin",
                 "tauri://localhost",
@@ -585,6 +609,8 @@ mod tests {
                 "/projects/my app",
                 "--context-window",
                 "131072",
+                "--approval",
+                "ask",
                 "--auth-stdin",
                 "--allow-origin",
                 "tauri://localhost",
@@ -617,6 +643,36 @@ mod tests {
         assert!(!going_on(&untyped).iter().any(window));
     }
 
+    /// Each start says whether the session asks before the model does something, as the
+    /// settings hold it now, also one that goes on from a session that had it otherwise
+    /// (#1251). Settings of 0.5.0 do not know it, and such a session asks before nothing.
+    /// A word that nobody knows asks.
+    #[test]
+    fn each_start_says_whether_the_session_asks_first() {
+        let mut kept = serde_json::json!({
+            "worktree": "/projects/my app",
+            "endpoint": "http://localhost:8000/v1",
+            "model": "my-model",
+        });
+        for (said, word) in [
+            (None, "none"),
+            (Some("none"), "none"),
+            (Some("ask"), "ask"),
+            (Some("always"), "ask"),
+        ] {
+            if let Some(said) = said {
+                kept["approval"] = said.into();
+            }
+            let setup = Setup::read(&kept).expect("a setup");
+            for earlier in [None, Some(Path::new("/data/sessions/one/session.log"))] {
+                let args =
+                    setup.serve_args((None, None), "tauri://localhost", Path::new("/s"), earlier);
+                let at = args.iter().position(|arg| arg == "--approval");
+                assert_eq!(at.map(|at| args[at + 1].as_str()), Some(word), "{args:?}");
+            }
+        }
+    }
+
     /// A gateway's headers: written into settings.json by hand, given to `serve`
     /// and `models` alike, and kept by the setup page for their own server.
     #[test]
@@ -647,7 +703,7 @@ mod tests {
         );
         let started = |endpoint| {
             let folder = Some("/projects/another".to_owned());
-            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "", "");
+            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "", "", false);
             let written: serde_json::Value =
                 serde_json::from_str(&entered.expect("a setup").settings()).expect("it reads");
             written["serve"]["header_file"].clone()
@@ -713,6 +769,7 @@ mod tests {
             servers_args(None, None),
             ["mcp-tools", "--mcp", "/dev/stdin"]
         );
+        assert_eq!(held_open("{}"), b"{}\0");
         let tried = br#"{"ok": true, "servers": [{"name": "notes", "tools": []}]}"#;
         assert_eq!(servers_answer(tried)["servers"][0]["name"], "notes");
         let broken = br#"{"ok": false, "error": "The text is no JSON.", "at": 27}"#;
@@ -836,6 +893,7 @@ mod tests {
             Setup {
                 context_window: None,
                 effort: None,
+                ask_first: false,
                 ..setup()
             },
         ] {
@@ -859,6 +917,7 @@ mod tests {
             " my-model ",
             "131,072",
             " low ",
+            true,
         );
         assert_eq!(entered, Ok(setup()));
         let server = "http://localhost:8000/v1";
@@ -869,7 +928,8 @@ mod tests {
             (folder(), server, "my-model", "128k", "context window"),
             (folder(), server, "my-model", "0", "context window"),
         ] {
-            let why = Setup::entered(None, folder, endpoint, model, window, "").expect_err(part);
+            let why =
+                Setup::entered(None, folder, endpoint, model, window, "", false).expect_err(part);
             assert!(why.contains(part), "{why}");
         }
     }

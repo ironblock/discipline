@@ -6,8 +6,8 @@
 # (`substrates/measurements/2026-10-02-i0-tool-call-captures/`): a request
 # ending in a tool result is answered with that server's answer, any other
 # with its streamed `bash` call of `ls | wc -l`, byte for byte. So every ask
-# makes the call; `ls` is allowed below and `wc` is not, so the gate prompts,
-# and the approval decides whether it runs; then the answer settles `final`.
+# makes the call, it waits for a yes, and the answer to that decides whether
+# it runs. Then the turn settles `final`.
 # The record carries `turn`, `tool_call` and `response` rows with the
 # captures' counts. The words are the captures', whatever was asked: nothing
 # under this regimen is a claim about a model. `diet-drive replay --answers`
@@ -37,8 +37,7 @@ substrate_hardware = "1c04e518950209a440101b6f982b8bc2d73f8d8f17502eb04e4d6a43b8
 # Unconfined, so the rehearsal starts on any machine; a rehearsal of the
 # floor's own isolation says `isolation = "sandbox"` here.
 isolation = "none"
-allowed_commands = ["ls", "cat", "rg"]
-approval_policy = "approve any command whose effects stay in the worktree; deny everything else"
+approval = "ask"
 
 [limits]
 max_steps = 4

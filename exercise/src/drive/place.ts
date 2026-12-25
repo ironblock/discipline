@@ -39,7 +39,7 @@
  *   script says them: a bash call's `cwd` beside its `argv`; a `tool.end`
  *   `refused` is a `refused` line with its reason, its `argv` and `cwd`, and
  *   no policy words (5982002587); a `tool.end`'s `approval` rides on a `ran`
- *   or `cancelled` line. The specimen and the replayed sessions say none of
+ *   or `cancelled` line, and from v61 it has no `why`. The specimen and the replayed sessions say none of
  *   them, so what `diet check-log` reads of those is unchanged;
  * - the system prompt is the head's `system` message.
  *
@@ -213,7 +213,7 @@ export class Placer {
               : e.cancelled
               ? { outcome: 'cancelled', ...(call.command !== undefined ? { ...argv, isolation: 'unrecorded', network: 'unrecorded' } : {}), ...approval }
               : e.standard
-              ? { outcome: 'ran', shown: e.output }
+              ? { outcome: 'ran', ...approval, shown: e.output }
               : {
                   outcome: 'ran',
                   ...(call.command !== undefined ? { ...argv, isolation: 'unrecorded', network: 'unrecorded' } : {}),

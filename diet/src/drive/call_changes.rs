@@ -9,8 +9,8 @@
 //! start line. Off, no tool result changes by a byte.
 //!
 //! **Which files.** Each git repository's own rules: in one, the files
-//! `git ls-files --cached --others --exclude-standard` lists, run as a free
-//! git read ([`super::tool_loop::GIT_FREE_CONFIG`]), so an ignored path
+//! `git ls-files --cached --others --exclude-standard` lists, run as the
+//! drive's other git reads are ([`super::tool_loop::GIT_CONFIG`]), so an ignored path
 //! stays out; a repository nested in it untracked, or a directory of
 //! checkouts with none at its top, has each repository listed by its own
 //! rules. A submodule's files are not listed. A file in no repository counts
@@ -220,6 +220,8 @@ pub(super) struct Stat {
     ctime: (i64, i64),
     ino: u64,
     dev: u64,
+    /// When it was made, where that tells two files apart ([`Self::which`]).
+    made: Option<SystemTime>,
 }
 
 impl Stat {
@@ -231,6 +233,7 @@ impl Stat {
             ctime,
             ino,
             dev,
+            made: (meta.created().ok()).filter(|_| cfg!(not(target_os = "macos"))),
         }
     }
 
@@ -239,14 +242,16 @@ impl Stat {
         self.len
     }
 
-    /// Which file it is, under any name.
-    pub(super) fn inode(&self) -> (u64, u64) {
-        (self.dev, self.ino)
+    /// Which file it is, at any time and under any name. Linux can give the number of a
+    /// file that is gone to a new one, which was made later. A Mac gives each number once,
+    /// and there a program can change what a file says of when it was made.
+    pub(super) fn which(&self) -> ((u64, u64), Option<SystemTime>) {
+        ((self.dev, self.ino), self.made)
     }
 
     /// What changes when somebody writes it, and not when they only open it.
     pub(super) fn bytes(&self) -> ((u64, u64), u64, Duration) {
-        (self.inode(), self.len, self.stamps()[0])
+        ((self.dev, self.ino), self.len, self.stamps()[0])
     }
 
     /// When its bytes last changed, and when anything of it did: since 1970.
@@ -258,11 +263,17 @@ impl Stat {
             )
         })
     }
+
+    /// What it would say had it the number of `other`.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(super) fn numbered_as(self, other: Self) -> Self {
+        let Self { ino, dev, .. } = other;
+        Self { ino, dev, ..self }
+    }
 }
 
 /// A file's modification and inode-change times, as seconds and
 /// nanoseconds, its inode and its device.
-#[cfg(unix)]
 fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
     use std::os::unix::fs::MetadataExt as _;
     (
@@ -271,22 +282,6 @@ fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
         meta.ino(),
         meta.dev(),
     )
-}
-
-/// [`stamps`] where there is no inode (the wasm build, which runs no
-/// call): the modification time stands for both times.
-#[cfg(not(unix))]
-fn stamps(meta: &Metadata) -> ((i64, i64), (i64, i64), u64, u64) {
-    let since = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .unwrap_or_default();
-    let at = (
-        i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-        i64::from(since.subsec_nanos()),
-    );
-    (at, at, 0, 0)
 }
 
 /// What a file is held by.
@@ -587,9 +582,9 @@ pub(super) fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 /// The files git lists under `root`, tracked and untracked, its ignore
-/// rules applied, as a free git read, and those of each repository nested
-/// in it untracked, by their own; `None` when git cannot list them, or lists
-/// none -- a worktree its own repository ignores, which is walked instead.
+/// rules applied, and those of each repository nested in it untracked, by
+/// their own; `None` when git cannot list them, or lists none -- a worktree
+/// its own repository ignores, which is walked instead.
 fn git_listed(root: &Path) -> Option<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for path in git_files(root)? {
@@ -907,7 +902,7 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
-            .args(super::super::tool_loop::GIT_FREE_CONFIG)
+            .args(super::super::tool_loop::GIT_CONFIG)
             .args(args)
             .current_dir(dir)
             .stdout(Stdio::null())

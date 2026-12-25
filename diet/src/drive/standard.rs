@@ -34,9 +34,10 @@
 //!
 //! **Containment:** every tool runs as a helper command through the
 //! session's own confinement ([`crate::isolation::Confinement::run_with_input`]), so the
-//! kernel judges each path as it judges a `bash` command's. No approval
-//! gate decides them (the approval layer is frozen); a cancel stops them as
-//! it stops `bash`, but for a write that has begun ([`write_text`]).
+//! kernel judges each path as it judges a `bash` command's. A session that asks
+//! before the model does something asks before a `write` and an `edit`, and
+//! [`ahead`] is what it knows of one by then. A cancel stops them as it stops
+//! `bash`, but for a write that has begun ([`write_text`]).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -689,6 +690,82 @@ pub fn run(name: &str, raw: &str, tools: &Tools, stop: &dyn Fn() -> bool) -> Don
     }
 }
 
+/// What a `write` or an `edit` would replace, of a file that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replaced {
+    /// Its text.
+    Text(String),
+    /// Text that cannot be shown: it is longer than a `read` shows, not UTF-8, or
+    /// kept from the model. This is another word once the file is another one.
+    Unseen(String),
+}
+
+impl Replaced {
+    fn of(bytes: &[u8]) -> Self {
+        let short = bytes.len() <= READ_MAX_BYTES;
+        let text = std::str::from_utf8(bytes).ok().filter(|_| short);
+        text.map_or_else(
+            || Self::Unseen(crate::digest::sha256_hex(bytes)),
+            |text| Self::Text(text.to_owned()),
+        )
+    }
+}
+
+/// How many lines a question shows before the ones that an `edit` changes, and
+/// after them.
+const AROUND: usize = 3;
+
+/// What is known of a `write` or an `edit` without doing it: what it would replace.
+/// That is all of the file that a `write` names, where there is one. For an `edit`
+/// it is the whole lines from the first place that it changes to the last one, with
+/// [`AROUND`] before them and after them.
+///
+/// # Errors
+///
+/// What the call comes to, as [`run`] gives it, where it cannot be done.
+pub fn ahead(
+    name: &str,
+    raw: &str,
+    tools: &Tools,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Replaced>, Done> {
+    let args = arguments(raw).map_err(Done::Failed)?;
+    if name == EDIT {
+        let ready = prepared(&args, tools, stop)?;
+        let lines = lines_around(&ready.current, &ready.changes);
+        return Ok(Some(Replaced::of(lines)));
+    }
+    let (_, _, at) = target(&args, tools).map_err(Done::Failed)?;
+    // Through a link to the file, as the write goes.
+    let there = std::fs::metadata(&at)
+        .ok()
+        .filter(std::fs::Metadata::is_file);
+    Ok(there.map(|there| {
+        let short = usize::try_from(there.len()).is_ok_and(|bytes| bytes <= READ_MAX_BYTES);
+        let bytes = short.then(|| read_bytes(tools, &at, stop).ok()).flatten();
+        bytes.map_or_else(
+            || Replaced::Unseen(format!("{} {:?}", there.len(), there.modified().ok())),
+            |bytes| Replaced::of(&bytes),
+        )
+    }))
+}
+
+/// The whole lines of `bytes` that hold the ones at `at`, with [`AROUND`] before them
+/// and after them.
+fn lines_around<'a>(bytes: &'a [u8], at: &std::ops::Range<usize>) -> &'a [u8] {
+    let begins = |at: usize| {
+        let before = bytes[..at].iter().rposition(|byte| *byte == b'\n');
+        before.map_or(0, |end| end + 1)
+    };
+    let ends = |at: usize| {
+        let end = bytes[at..].iter().position(|byte| *byte == b'\n');
+        end.map_or(bytes.len(), |end| at + end + 1)
+    };
+    let from = (0..AROUND).fold(begins(at.start), |from, _| begins(from.saturating_sub(1)));
+    let to = (0..AROUND).fold(ends(at.end - 1), |to, _| ends(to));
+    &bytes[from..to]
+}
+
 /// A helper's failure as the call's result, of `kind`, or the cancel.
 fn failed(why: Option<String>, kind: Failure, describe: impl FnOnce(String) -> String) -> Done {
     why.map_or_else(
@@ -750,14 +827,19 @@ fn read(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     }
 }
 
+/// What a `write` names: the file, its text, and where the file is.
+fn target<'a>(args: &'a Args, tools: &Tools) -> Result<(&'a str, &'a str, PathBuf), Failed> {
+    let (path, content) = (required(args, "path")?, required(args, "content")?);
+    match refused_tilde(path) {
+        Some(refused) => Err(Failure::Tilde.with(refused)),
+        None => Ok((path, content, located(tools, path))),
+    }
+}
+
 fn write(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
-    let (path, content) = match (required(args, "path"), required(args, "content")) {
-        (Ok(path), Ok(content)) => (path, content),
-        (Err(why), _) | (_, Err(why)) => return Done::Failed(why),
-    };
-    let at = match refused_tilde(path) {
-        Some(refused) => return Done::Failed(Failure::Tilde.with(refused)),
-        None => located(tools, path),
+    let (path, content, at) = match target(args, tools) {
+        Ok(target) => target,
+        Err(why) => return Done::Failed(why),
     };
     match write_text(tools, &at, content.as_bytes(), stop) {
         Ok(existed) => Done::Shown(wrote(path, existed)),
@@ -899,63 +981,71 @@ fn edit_path(args: &Args) -> Result<&str, Failed> {
     }
 }
 
-fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
-    let (path, old, new) = match (
-        edit_path(args),
-        required(args, "old_string"),
-        required(args, "new_string"),
-    ) {
-        (Ok(path), Ok(old), Ok(new)) => (path, old, new),
-        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Done::Failed(why),
-    };
+/// An `edit` that can be made: the file as it is, and as it is to be.
+struct Edit<'a> {
+    path: &'a str,
+    at: PathBuf,
+    current: Vec<u8>,
+    /// From the first place that it changes to the end of the last one.
+    changes: std::ops::Range<usize>,
+    updated: Vec<u8>,
+}
+
+/// The `edit` that `args` ask for, with nothing written; or what the call comes
+/// to, where it cannot be made.
+fn prepared<'a>(args: &'a Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Result<Edit<'a>, Done> {
+    let refused = |kind: Failure, why: String| Err(Done::Failed(kind.with(why)));
+    let path = edit_path(args).map_err(Done::Failed)?;
+    let old = required(args, "old_string").map_err(Done::Failed)?;
+    let new = required(args, "new_string").map_err(Done::Failed)?;
     let replace_all = match args.get("replace_all") {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(all)) => *all,
         Some(_) => {
-            return Done::Failed(Failure::NotABoolean.with("params/replace_all must be boolean"));
+            let why = "params/replace_all must be boolean".to_owned();
+            return refused(Failure::NotABoolean, why);
         }
     };
     // Pi and `OpenCode` 2 both refuse an empty `old_string` (Qwen Code would
     // create a file); the refusal's words are `OpenCode` 2's.
     if old.is_empty() {
-        return Done::Failed(
-            Failure::EmptyOldString
-                .with("old_string must not be empty. Use write to create or overwrite a file."),
-        );
+        let why = "old_string must not be empty. Use write to create or overwrite a file.";
+        return refused(Failure::EmptyOldString, why.to_owned());
     }
-    if let Some(refused) = refused_tilde(path) {
-        return Done::Failed(Failure::Tilde.with(refused));
+    if let Some(why) = refused_tilde(path) {
+        return refused(Failure::Tilde, why);
     }
     let at = located(tools, path);
     // The file's bytes, edited as bytes (#734): nothing outside a match
     // changes, though the file is not UTF-8 everywhere.
-    let current = match read_bytes(tools, &at, stop) {
-        Ok(current) => current,
-        Err(why) => {
-            return failed(why, Failure::EditUnreadable, |why| {
-                format!("Error executing edit: {why}")
-            });
-        }
-    };
-    let occurrences = found_at(&current, old.as_bytes()).len();
-    if occurrences == 0 {
-        return Done::Failed(Failure::NotFound.with(format!(
+    let current = read_bytes(tools, &at, stop).map_err(|why| {
+        failed(why, Failure::EditUnreadable, |why| {
+            format!("Error executing edit: {why}")
+        })
+    })?;
+    let places = found_at(&current, old.as_bytes());
+    let occurrences = places.len();
+    let (Some(first), Some(last)) = (places.first(), places.last()) else {
+        let why = format!(
             "Failed to edit, 0 occurrences found for old_string in {path}. No edits made. The \
              exact text in old_string was not found. Ensure you're not escaping content \
              incorrectly and check whitespace, indentation, and context. Use {READ} tool to \
              verify."
-        )));
-    }
+        );
+        return refused(Failure::NotFound, why);
+    };
     if !replace_all && occurrences > 1 {
-        return Done::Failed(Failure::Ambiguous.with(format!(
+        let why = format!(
             "Failed to edit. Found {occurrences} occurrences for old_string in {path} but \
              replace_all was not enabled."
-        )));
+        );
+        return refused(Failure::Ambiguous, why);
     }
     if old == new {
-        return Done::Failed(Failure::Unchanged.with(format!(
+        let why = format!(
             "No changes to apply. The old_string and new_string are identical in file: {path}"
-        )));
+        );
+        return refused(Failure::Unchanged, why);
     }
     let updated = replaced(
         &current,
@@ -963,6 +1053,26 @@ fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         new.as_bytes(),
         if replace_all { usize::MAX } else { 1 },
     );
+    Ok(Edit {
+        path,
+        at,
+        changes: *first..last + old.len(),
+        current,
+        updated,
+    })
+}
+
+fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
+    let Edit {
+        path,
+        at,
+        current,
+        updated,
+        ..
+    } = match prepared(args, tools, stop) {
+        Ok(ready) => ready,
+        Err(done) => return done,
+    };
     if let Err(why) = write_text(tools, &at, &updated, stop) {
         return failed(why, Failure::EditUnwritable, |why| {
             format!("Error executing edit: {why}")
@@ -1437,7 +1547,6 @@ fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
 mod tests {
     use super::*;
     use crate::drive::session::tests::tools;
-    use crate::drive::tool_loop::Decider;
     use crate::drive::tool_loop::tests::scratch;
     use crate::isolation::Confinement;
 
@@ -1450,7 +1559,7 @@ mod tests {
     }
 
     fn unconfined(tree: &Path) -> Tools {
-        tools(Confinement::Unconfined, tree, &[], None, Decider::Decline)
+        tools(Confinement::Unconfined, tree, None)
     }
 
     fn shown(done: Done) -> String {
