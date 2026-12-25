@@ -32,7 +32,7 @@ import { AssistantMessage, EffortChange, ModelChange, ServerEnd, SystemMessage, 
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
-import { callOf, laneStyle } from './sets.ts';
+import { callOf, laneStyle, refusalOf } from './sets.ts';
 import { ClockContext, HotEntriesContext, SurfaceContext, TargetContext } from './surface.tsx';
 import type { Room, Surface } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
@@ -896,6 +896,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
               {waiting && !plain ? (
                 <p className="ex-session__queued" role="status">
                   fork queued for the next step: {waiting.question}
+                </p>
+              ) : null}
+              {session.refusedFork && !plain ? (
+                <p className="ex-session__queued" role="status">
+                  the fork “{session.refusedFork.question}” was {refusalOf(session.refusedFork.because).label}
                 </p>
               ) : null}
               <Composer
