@@ -263,8 +263,10 @@ export class HttpTransport implements DriveTransport {
    */
   async dispatch(command: Command, extras?: { readonly idle_gap?: IdleGapBody }): Promise<Ack> {
     if (command.kind === 'approve') {
+      const answered = this.#prompt;
       const { ack } = await this.#post({ call: command.call, scope: command.scope }, 'approve');
-      if (ack.ok && this.#prompt?.id === command.call) this.#setPrompt(undefined);
+      // The same call may have asked again before the reply came.
+      if (ack.ok && this.#prompt === answered && answered?.id === command.call) this.#setPrompt(undefined);
       return ack;
     }
     const plain = this.#body(command);

@@ -7,7 +7,7 @@ import { picturesIn } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf, useSince } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
-import { diffLines, linesSaid, newlineOnly, withContext } from './diff.ts';
+import { diffLines, lastBreak, linesSaid, withContext } from './diff.ts';
 import type { Row } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
@@ -602,7 +602,7 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
       <>
         {edit ? <Diff rows={rows} shown={all ? Infinity : FILE_PEEK} path={edit.path} {...undone} /> : <Written lines={written} shown={all ? Infinity : FILE_PEEK} path={write!.path} {...undone} />}
         {total > FILE_PEEK ? <All lines={total} open={all} onAll={setAll} /> : null}
-        {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-mark">{newlineOnly(edit.before, edit.after)}</p> : null}
+        {edit && lastBreak(edit.before, edit.after) ? <p className="ex-mark">{lastBreak(edit.before, edit.after)}</p> : null}
         {became === 'failed' ? <pre className="ex-output">{node.output}</pre> : null}
       </>
     );

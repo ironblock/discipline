@@ -683,6 +683,21 @@ describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)
     expect(seen).toEqual([undefined, 'call_1', undefined]);
   });
 
+  it('keeps the question that comes again, also where the stream has it before the reply to the yes', async () => {
+    const { transport, last } = stand({
+      commands: () => {
+        last().emit('answered', { request: 3, id: 'call_1' });
+        last().emit('waiting', { ...waiting, again: 1 });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const seen: unknown[] = [];
+    transport.watchPrompt((prompt) => seen.push(prompt?.again ?? prompt?.id));
+    last().emit('waiting', waiting);
+    await expect(transport.dispatch({ kind: 'approve', call: 'call_1', scope: 'once' })).resolves.toEqual({ ok: true });
+    expect(seen).toEqual([undefined, 'call_1', undefined, 1]);
+  });
+
   it('keeps the prompt when the answer is refused, and carries the refusal by its tag', async () => {
     const { transport, last } = stand({ commands: () => new Response('{"refused":"stale"}', { status: 409 }) });
     const seen = watched(transport);
