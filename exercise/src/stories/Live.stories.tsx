@@ -2257,16 +2257,40 @@ const queuedInTurn = (log: string) => {
   const lines = inTurn(log).split('\n');
   return [...lines, JSON.stringify({ seq: lines.length, t: 99, kind: 'fork.queued', question: 'why that file?' })].join('\n');
 };
+/** What the page says of the operator's fork, and that nothing covers it. */
+const saidOfTheFork = async (root: HTMLElement, text: string) => {
+  const said = await waitFor(async () => {
+    const found = root.querySelector('.ex-session__queued');
+    await expect(found?.textContent).toBe(text);
+    return found!;
+  });
+  const { left, top, height } = said.getBoundingClientRect();
+  await expect(document.elementFromPoint(left + 4, top + height / 2)).toBe(said);
+};
 export const AuditQueuedForkSurvivesAReload: Story = {
   name: 'audit 7: a page mounted mid-turn shows the fork already queued',
   args: { drive: true, web: posting(queuedInTurn(gestures)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
     await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
-    await waitFor(async () => expect(canvasElement.querySelector('.ex-session__queued')?.textContent).toBe('fork queued for the next step: why that file?'));
+    await saidOfTheFork(canvasElement, 'fork queued for the next step: why that file?');
     const fork = await page.findByRole('button', { name: 'Fork at step 7' });
     await expect(fork).toBeDisabled();
     await expect(fork.getAttribute('title')).toBe('a fork is queued for the next step: why that file?');
+  },
+};
+
+/** #1254: a question that waited for a turn is refused once a meditation has followed the last answer, and the page says why. */
+const queuedThenRefused = (log: string) => {
+  const lines = queuedInTurn(log).split('\n');
+  const turn = fold(lines.map((line) => respelled(JSON.parse(line) as LogLine))).openTurn;
+  return [...lines, ...[{ kind: 'turn.settled', turn, reason: 'cancelled' }, { kind: 'refused', command: 'fork', because: 'not-on-the-trunk', during: 'awaiting' }].map((line, i) => JSON.stringify({ seq: lines.length + i, t: 100 + i, ...line }))].join('\n');
+};
+export const QueuedForkRefused: Story = {
+  name: 'a fork that waited and was refused says why',
+  args: { drive: true, web: posting(queuedThenRefused(gestures)) },
+  play: async ({ canvasElement }) => {
+    await saidOfTheFork(canvasElement, 'the fork “why that file?” was not taken: that point is no longer on the trunk, or a meditation has come after it');
   },
 };
 

@@ -7,7 +7,9 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Fixed
 
 - When an MCP server asks you to sign in, the setup page waits while you do that in your browser, for ten minutes at most. **Stop waiting** ends it sooner. Before, the app gave up after 30 seconds, and the next try began from the start. ([#1249](https://github.com/ironblock/discipline/issues/1249))
-- When the app crashes, or when you force it to quit, its session ends as it does when you quit. The model stops, and so does everything that the session started. You can go on with the session at the next start. Before, the model worked on where nobody could reach it, and it could still change your files. One session still runs on: that of a `serve` profile which has its credential in a file, or has none. ([#1252](https://github.com/ironblock/discipline/issues/1252))
+- When the app crashes, or when you force it to quit, its session ends too. You can go on with that session at the next start. Before, the model worked on where nobody could reach it, and it could still change your files. ([#1252](https://github.com/ironblock/discipline/issues/1252))
+  - The session of a `serve` profile still runs on, if the profile has its credential in a file or has none.
+- After a rebuild of the context, a side question is taken only once the model has answered again. Until then it is refused, and the page says why. Before, it was asked, and you could not go on with that session later. ([#1254](https://github.com/ironblock/discipline/issues/1254))
 
 ## [0.5.0] - 2026-12-24
 

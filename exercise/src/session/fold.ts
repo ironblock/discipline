@@ -697,6 +697,8 @@ export interface Session {
    * session ends.
    */
   readonly queuedFork?: { readonly question: string; readonly t: number };
+  /** The queued fork that was refused at the gap, and why, until the operator asks again: nothing else says what became of it. */
+  readonly refusedFork?: { readonly question: string; readonly because: string };
   /** What the operator said while a turn ran that the model has not read yet, oldest first (log v53). */
   readonly waiting: readonly Folded<Waiting>[];
   /** What the operator said that came back unsent. */
@@ -1155,6 +1157,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The state as the log says it, when it says it (`diet` logs every move; a script logs only the end).
   let settledTo: LineOf<'settlement'>['to'] | undefined;
   let queuedFork: { readonly question: string; readonly t: number } | undefined;
+  let refusedFork: { readonly question: string; readonly because: string } | undefined;
   const filesChanged = new Map<number, LineOf<'files.changed'>>();
   // The turns that were taken back and stood before the line SEQ.
   let drawn = 0;
@@ -1169,13 +1172,17 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         version = e.version;
         break;
       case 'refused':
-        // Refused at the gap, no trunk answer to cut at: a fork is refused out of a turn only once none is queued.
-        if (queuedFork !== undefined && e.command === 'fork' && e.during !== 'turn') queuedFork = undefined;
+        // Refused at the gap, with no trunk answer to cut at. While the session awaits, a fork is refused only once none is queued.
+        if (queuedFork !== undefined && e.command === 'fork' && e.during === 'awaiting') {
+          refusedFork = { question: queuedFork.question, because: e.because };
+          queuedFork = undefined;
+        }
         break;
       case 'stop.asked':
         break;
       case 'fork.queued':
         queuedFork = { question: e.question, t: e.t };
+        refusedFork = undefined;
         break;
       case 'idle.gap': {
         const opened = settles.get(e.opened_by);
@@ -1200,11 +1207,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         settledTo = e.to;
         if (e.to === 'ended') {
           queuedFork = undefined;
+          refusedFork = undefined;
           refusesNoMore();
         }
         break;
       case 'steer':
         saidHere();
+        refusedFork = undefined;
         steers.set(e.seq, e);
         waiting.set(e.seq, e);
         break;
@@ -1255,7 +1264,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         // A cut turn that goes on by itself (#1151) is nothing that they said here.
         if (e.resumed_meditation_seq === undefined) saidHere();
         asks.set(e.turn, e);
+        // What waited beside the refused fork is asked at once, before the operator could read why.
         if (e.steer !== undefined) waiting.delete(e.steer);
+        else refusedFork = undefined;
         joined = undefined;
         if (openTangent !== undefined) tangentTurns.get(openTangent)?.push(e.turn);
         openTurn = e.turn;
@@ -1374,6 +1385,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'fork':
         if (e.at !== undefined) forkCutAt.set(e.seq, e.at);
         if (queuedFork !== undefined && e.queued_at === queuedFork.t) queuedFork = undefined;
+        if (e.trigger === 'operator') refusedFork = undefined;
         // A meditation's audit (#646) rules on the working memory live when it opens: what it leaves alone, it kept.
         forks.set(e.seq, { fork: e, patches: [], ...(e.lane === 'audit' ? { audited: [...entries.values()].filter((x) => x.state === 'live').map((x) => x.id) } : {}) });
         break;
@@ -2196,6 +2208,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(lastSettled !== undefined ? { lastSettled } : {}),
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
+    ...(refusedFork !== undefined ? { refusedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns, ...(notesAloneAfter > 0 ? { notesAlone: true as const } : {}) } } : {}),
