@@ -279,21 +279,21 @@ test('a press adds the one MCP server of the project that it was meant for, and 
   await expect.poll(() => document.querySelectorAll('.ex-setup__recommended li').length).toBe(3);
   // They have only just come, where something else may have stood, so no press counts yet.
   await userEvent.keyboard('{Tab}');
-  expect(label()).toBe('Add jira');
+  expect(label()).toBe('Add "jira"');
   await expect.poll(async () => (await userEvent.keyboard('{Enter}'), added())).toEqual(['jira']);
   expect(performance.now() - came).toBeGreaterThanOrEqual(CONFIRM_AFTER_MS);
   // Enter is held, and the button that has the focus is still the same one.
   await userEvent.keyboard('{Enter}{Enter}{Enter}');
-  expect([label(), added()]).toEqual(['jira is added', ['jira']]);
+  expect([label(), added()]).toEqual(['"jira" is added', ['jira']]);
   // The second half of a double click finds no other server under the pointer.
-  await userEvent.dblClick(document.querySelector('[aria-label="Add web"]')!);
+  await userEvent.dblClick(document.querySelector(`[aria-label='Add "web"']`)!);
   expect(added()).toEqual(['jira', 'web']);
   await userEvent.keyboard('{Tab}{Tab}');
   expect(focused()).toBe('Not now');
   await userEvent.keyboard('{Enter}');
   await expect.poll(focused).toBe('ex-setup-endpoint');
   expect([declined, added()]).toEqual([[['a-digest']], ['jira', 'web']]);
-  expect(document.querySelector('.ex-setup__recommended')?.textContent).toMatch(/^You added jira and web\./);
+  expect(document.querySelector('.ex-setup__recommended')?.textContent).toMatch(/^You added "jira" and "web"\./);
 });
 
 test('the place where a block of MCP servers stops being JSON is in view', async () => {

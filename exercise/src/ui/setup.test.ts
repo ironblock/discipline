@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Kept, Models, Recommended, RecommendedServer, Tried } from '../drive/shell.ts';
-import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, keyIsHere, keyOf, offers, ownServers, recommends, unfilledSays, worthSeeing } from './setup.ts';
+import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, keyIsHere, keyOf, offers, ownServers, unfilledSays, worthSeeing } from './setup.ts';
 import type { Fields, Happening } from './setup.ts';
 
 /** The setup page's fields as a sequence: what each thing that happens leaves in them. */
@@ -308,13 +308,6 @@ describe('the MCP servers', () => {
       const declined = after([kept, looked, add(jira), { kind: 'decline-servers' }]);
       expect([names(declined), ownServers(declined)]).toEqual([[], ['notes', 'web', 'jira']]);
       expect(declined.recommended.unread).toEqual(['The app cannot read it.']);
-    });
-
-    it('are named in one sentence, however many they are', () => {
-      expect(recommends(['jira'])).toBe('This project recommends the MCP server jira.');
-      expect(recommends(['jira', 'web'])).toBe('This project recommends the MCP servers jira and web.');
-      expect(recommends(['a', 'b', 'c', 'd'])).toBe('This project recommends the MCP servers a, b, c, and d.');
-      expect(recommends(['a', 'b', 'c', 'd', 'e'])).toBe('This project recommends the MCP servers a, b, c, and 2 more.');
     });
   });
 

@@ -233,16 +233,6 @@ export function addedOf({ added }: Fields): Added {
   return Object.fromEntries(added.map(({ name, digest }) => [name, digest]));
 }
 
-/** How many names stand in a sentence. */
-const NAMED = 3;
-
-/** That the project recommends the MCP servers of these NAMES. Nothing of what the project holds is said but the names. */
-export function recommends(names: readonly string[]): string {
-  const more = names.length - NAMED;
-  const said = more > 1 ? [...names.slice(0, NAMED), `${more} more`] : names;
-  return `This project recommends the MCP ${names.length === 1 ? 'server' : 'servers'} ${new Intl.ListFormat('en').format(said)}.`;
-}
-
 /** Whether a session can start with the servers as a try left them. One that does not start takes nothing with it. */
 export function canStart(tried: Trying): boolean {
   return tried.state === 'tried' && tried.said.ok && tried.said.crowded === undefined;

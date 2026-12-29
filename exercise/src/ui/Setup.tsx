@@ -5,7 +5,8 @@ import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, RecommendedServer, Shell, TriedServer } from '../drive/shell.ts';
 import { count } from './format.ts';
 import { ADVICE, USUAL } from './levels.ts';
-import { addedOf, byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, isWhole, keyIsHere, keyOf, offered, offers, ownServers, recommends, unfilledSays, worthSeeing } from './setup.ts';
+import { Name, Names, Recommends } from './Names.tsx';
+import { addedOf, byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, isWhole, keyIsHere, keyOf, offered, offers, ownServers, unfilledSays, worthSeeing } from './setup.ts';
 import type { Asked, Fields, Happening, Trying } from './setup.ts';
 import { CONFIRM_AFTER_MS } from './typing.ts';
 import { Words } from './Words.tsx';
@@ -398,12 +399,14 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
   const { servers } = recommended;
   const files = [...new Set(servers.map(({ file }) => file))];
   const one = servers.length === 1;
-  if (servers.length + added.length + recommended.unread.length === 0) return null;
+  if (servers.length + added.length + recommended.more + recommended.unread.length === 0) return null;
   return (
     <div className="ex-setup__recommended" role="group" aria-label="the MCP servers that this project recommends">
       {servers.length > 0 ? (
         <>
-          <p>{recommends([...new Set(servers.map(({ name }) => name))])}</p>
+          <p>
+            <Recommends names={[...new Set(servers.map(({ name }) => name))]} />
+          </p>
           <ul>
             {servers.map((server) => {
               const { name } = server;
@@ -412,9 +415,11 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
               return (
                 <li key={`${server.file} ${name}`}>
                   <div className="ex-setup__row">
-                    <b>{name}</b>
+                    <b>
+                      <Name name={name} />
+                    </b>
                     {server.kind === 'program' ? (
-                      <button type="button" aria-label={taken ? `${name} is added` : `Add ${name}`} aria-disabled={taken} onClick={() => (taken ? undefined : onAdd(server))}>
+                      <button type="button" aria-label={taken ? `"${name}" is added` : `Add "${name}"`} aria-disabled={taken} onClick={() => (taken ? undefined : onAdd(server))}>
                         {taken ? 'Added' : 'Add'}
                       </button>
                     ) : null}
@@ -424,7 +429,6 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
               );
             })}
           </ul>
-          {recommended.more > 0 ? <p className="ex-setup__hint">The project names {count(recommended.more)} more, which this page does not show.</p> : null}
           <p className="ex-setup__hint">
             The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}.
             {servers.some(({ kind }) => kind === 'program')
@@ -441,7 +445,12 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
           ) : null}
         </>
       ) : null}
-      <div role="status">{added.length > 0 ? <p>You added {new Intl.ListFormat('en').format(added.map(({ name }) => name))}. See MCP servers below. {added.length === 1 ? 'It is' : 'They are'} kept once you start a session from this page.</p> : null}</div>
+      {recommended.more > 0 ? (
+        <p className="ex-setup__hint">
+          The project names {count(recommended.more)} {servers.length > 0 ? 'more, which this page does not show' : `MCP ${recommended.more === 1 ? 'server' : 'servers'} that this page cannot show`}.
+        </p>
+      ) : null}
+      <div role="status">{added.length > 0 ? <p>You added <Names names={added.map(({ name }) => name)} />. See MCP servers below. {added.length === 1 ? 'It is' : 'They are'} kept once you start a session from this page.</p> : null}</div>
       {recommended.unread.map((says) => (
         <p className="ex-setup__hint" key={says}>
           {says}
@@ -470,7 +479,7 @@ function Offered({ server, replaces }: { readonly server: RecommendedServer; rea
       ) : null}
       {values !== '' ? (
         <p>
-          The project gives it values for <code>{values}</code>. They may be keys, so they are not shown here. You find them in {file}.
+          The project gives it values for <code>{values}</code>, which are not shown here. Such a value can be a key, and it can also change what the program does. You find them in {file}.
         </p>
       ) : null}
       {cut > 0 ? (

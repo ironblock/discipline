@@ -50,7 +50,7 @@ struct Found {
     digest: String,
     /// The servers that the page can show, each as it stands there, but [`settled`].
     servers: Map<String, Value>,
-    /// How many more there are.
+    /// How many more there are, whose names it cannot show.
     more: usize,
 }
 
@@ -302,9 +302,7 @@ fn found(folder: &Path, file: &str) -> Result<Option<Found>, &'static str> {
         .into_iter()
         .filter(|(_, server)| !setup::is_off(server));
     let named = named.filter(|(_, server)| Server::of(server).is_some());
-    let (mut servers, others): (Vec<_>, Vec<_>) = named.partition(|(name, _)| is_a_name(name));
-    let more = others.len() + servers.len().saturating_sub(MOST);
-    servers.truncate(MOST);
+    let (servers, others): (Vec<_>, Vec<_>) = named.partition(|(name, _)| is_a_name(name));
     let digest = Sha256::digest(&text);
     let folder = folder.canonicalize().map_err(|_| "it cannot be opened")?;
     let servers = servers.into_iter();
@@ -312,7 +310,7 @@ fn found(folder: &Path, file: &str) -> Result<Option<Found>, &'static str> {
     Ok(Some(Found {
         digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
         servers: servers.collect(),
-        more,
+        more: others.len(),
     }))
 }
 
@@ -350,6 +348,10 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
             let copy = offered.find(|other| other.name == *name && other.server == server);
             if let Some(copy) = copy {
                 copy.copies.push(found.digest.clone());
+                continue;
+            }
+            if all.servers.len() == MOST {
+                all.more += 1;
                 continue;
             }
             all.servers.push(Offer {
@@ -420,7 +422,7 @@ pub fn added(
         });
         let server = server.ok_or_else(|| {
             format!(
-                "The project has changed the file that {name} comes from. Choose the project \
+                "The project has changed the file that \"{name}\" comes from. Choose the project \
                  folder again to see what the file names now."
             )
         });
@@ -543,7 +545,7 @@ mod tests {
         scratch.write(".mcp.json", &JIRA.replace("jira-mcp", "another-mcp"));
         let why = start(None, &press).expect_err("another text");
         assert!(
-            why.contains("has changed the file that jira comes from"),
+            why.contains("has changed the file that \"jira\" comes from"),
             "{why}"
         );
         assert_eq!(scratch.asks(Some(&kept)).names(), ["jira"]);
@@ -713,6 +715,23 @@ mod tests {
         scratch.write(".mcp.json", &json!({ "mcpServers": many }).to_string());
         assert_eq!(scratch.told()["servers"].as_array().map(Vec::len), Some(20));
         assert_eq!(scratch.told()["more"], 10);
+        // Once the person has those, the others have their turn.
+        let first = (0..20).map(|at| (format!("s{at:02}"), json!({"command": "x"})));
+        let first: serde_json::Map<_, _> = first.collect();
+        let told = scratch
+            .asks(Some(&json!({ "mcpServers": first }).to_string()))
+            .told();
+        assert_eq!(told["servers"][0]["name"], "s20");
+        assert_eq!(
+            (told["servers"].as_array().map(Vec::len), &told["more"]),
+            (Some(10), &json!(0))
+        );
+        // And one that cannot be shown is counted where there is nothing beside it. No
+        // name has a quote in it, since the page puts each one between two.
+        let quoted = json!({"mcpServers": {"a\" b": {"command": "x"}}}).to_string();
+        scratch.write(".mcp.json", &quoted);
+        let told = scratch.told();
+        assert_eq!((&told["servers"], &told["more"]), (&json!([]), &json!(1)));
     }
 
     /// A file that cannot be read says so in one sentence, and recommends nothing. One

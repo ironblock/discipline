@@ -14,13 +14,13 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { EarlierSessions } from './GoesOn.tsx';
 import { holds } from './Message.tsx';
+import { Recommends } from './Names.tsx';
 import { press } from './PlainBox.tsx';
 import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, givenOf, hadBegun, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
 import { callOf, refusalOf } from './sets.ts';
-import { recommends } from './setup.ts';
 import { useNow, useTarget } from './surface.tsx';
 import { Titlebar } from './titlebar.ts';
 import { CONFIRM_AFTER_MS } from './typing.ts';
@@ -131,10 +131,10 @@ function SessionChanged({ changes, more, partly }: { readonly changes: readonly 
 }
 
 /** That the project recommends the MCP servers of these NAMES, and where the person sees what they are. This page starts none, and adds none. */
-export function Recommends({ names }: { readonly names: readonly string[] }) {
+export function RecommendsLine({ names }: { readonly names: readonly string[] }) {
   return (
     <p className="ex-recommends">
-      {recommends(names)} To see what {names.length === 1 ? 'it' : 'each one'} would run, open Settings… from the menu.
+      <Recommends names={names} /> To see more of {names.length === 1 ? 'it' : 'them'}, open Settings… from the menu.
     </p>
   );
 }
@@ -147,7 +147,7 @@ export function First({ files, commands, shell, servers, recommended, onSessions
       <p>What should we work on?</p>
       {signs.length > 0 ? <p>In the box, {new Intl.ListFormat('en').format(signs)}.</p> : null}
       {servers.length > 0 ? <p>The model can also use the tools of {new Intl.ListFormat('en').format(servers)}.</p> : null}
-      {recommended.length > 0 ? <Recommends names={recommended} /> : null}
+      {recommended.length > 0 ? <RecommendsLine names={recommended} /> : null}
       {onSessions ? <EarlierSessions onOpen={onSessions} /> : null}
     </div>
   );

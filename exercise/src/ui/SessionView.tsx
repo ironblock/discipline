@@ -23,7 +23,7 @@ import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
-import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, Recommends, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
+import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, RecommendsLine, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
 import { roomMade, serversThere, TRY_THEM, undoableIn } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
@@ -735,7 +735,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             <div className="ex-stage" ref={stage}>
               <div className="ex-trunk">
                 {session.goesOnFrom ? <GoesOn from={session.goesOnFrom} {...(onReadEarlier ? { onRead: onReadEarlier } : {})} /> : null}
-                {plain && session.goesOnFrom && recommended.length > 0 ? <Recommends names={recommended} /> : null}
+                {plain && session.goesOnFrom && recommended.length > 0 ? <RecommendsLine names={recommended} /> : null}
                 {session.servers.map((server) => {
                   if (server.failed === undefined) return null;
                   const missing = { ...server, failed: server.failed };
