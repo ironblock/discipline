@@ -28,6 +28,38 @@ export interface Kept {
   readonly instead: string | null;
 }
 
+/**
+ * An MCP server that a file of the project names, for the person to add or not. Each text of the file is told as far as it
+ * can be shown: what cannot be seen has a code in its place, and `cut` says how many characters were too many.
+ */
+export interface RecommendedServer {
+  readonly name: string;
+  /** The file, by its path in the project folder, and the digest of its text. What is added is taken from that text alone. */
+  readonly file: string;
+  readonly digest: string;
+  /** The program with its arguments, or the address of one that is reached over the `network`. */
+  readonly runs: string;
+  readonly network: boolean;
+  /** The folder that it starts in, when it names one. */
+  readonly folder: string | null;
+  /** The names of the values in its environment, and of the headers that it is asked with; '' for none. The values may be keys. */
+  readonly values: string;
+  readonly headers: string;
+  readonly cut: number;
+}
+
+/** What the files of the project recommend that the person has neither added nor said "Not now" to. */
+export interface Recommended {
+  readonly servers: readonly RecommendedServer[];
+  /** How many more they name that the page is not told of. */
+  readonly more: number;
+  /** A sentence for each file that may name servers and that the app cannot read. */
+  readonly unread: readonly string[];
+}
+
+/** The servers of the project that the person has added, each by its name, with the digest of the text that it was shown from. */
+export type Added = Readonly<Record<string, string>>;
+
 /** A model that a server lists, and its context window in tokens when the server says. */
 export interface Model {
   readonly id: string;
@@ -76,6 +108,8 @@ export interface Entered {
   readonly servers: string;
   /** The kept servers that go, by their names. */
   readonly removed: readonly string[];
+  /** The servers of the project that come, to be kept with the others. */
+  readonly added?: Added;
   /** The servers of that block which this session is started without: it would wait for each of them again. */
   readonly without?: readonly string[];
 }
@@ -104,12 +138,18 @@ export interface Shell {
   readonly kept: () => Promise<Kept>;
   /** The folder picked in the system's panel; null when it was closed. */
   readonly chooseFolder: () => Promise<string | null>;
+  /** The MCP servers that the chosen folder recommends. Reading them starts none and keeps none. */
+  readonly recommended: () => Promise<Recommended>;
+  /** The names alone, for the project of the session on this page. */
+  readonly recommendedNames: () => Promise<readonly string[]>;
+  /** Do not ask again about the files whose texts have these digests. */
+  readonly declineServers: (digests: readonly string[]) => Promise<void>;
   readonly listModels: (endpoint: string, key: string | null) => Promise<Models>;
   /**
    * Start once, for the chosen folder, each server that a start with these would have, and end it: what each offers, beside
    * a window as it was typed. It waits until each has listed its tools or has ended, for ten minutes at most.
    */
-  readonly tryServers: (servers: string, removed: readonly string[], contextWindow: string) => Promise<Tried>;
+  readonly tryServers: (servers: string, removed: readonly string[], added: Added, contextWindow: string) => Promise<Tried>;
   /** Wait no longer for the servers that are tried. Once they are gone, `tryServers` answers with what came of them by then. */
   readonly stopTrying: () => Promise<void>;
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
@@ -148,8 +188,11 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
   return {
     kept: () => ask('kept_setup'),
     chooseFolder: () => ask('choose_folder'),
+    recommended: () => ask('recommended_servers'),
+    recommendedNames: () => ask('recommended_names'),
+    declineServers: (digests) => ask('decline_servers', { digests }),
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
-    tryServers: (servers, removed, contextWindow) => ask('try_servers', { servers, removed, contextWindow }),
+    tryServers: (servers, removed, added, contextWindow) => ask('try_servers', { servers, removed, added, contextWindow }),
     stopTrying: () => ask('stop_trying'),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),

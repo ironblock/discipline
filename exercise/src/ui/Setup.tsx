@@ -2,11 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 
 import { sentenceOf } from '../drive/shell.ts';
-import type { Kept, Shell, TriedServer } from '../drive/shell.ts';
+import type { Kept, RecommendedServer, Shell, TriedServer } from '../drive/shell.ts';
 import { count } from './format.ts';
 import { ADVICE, USUAL } from './levels.ts';
-import { byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, isWhole, keyIsHere, keyOf, offered, unfilledSays, worthSeeing } from './setup.ts';
+import { addedOf, byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, isWhole, keyIsHere, keyOf, offered, offers, ownServers, recommends, unfilledSays, worthSeeing } from './setup.ts';
 import type { Asked, Fields, Happening, Trying } from './setup.ts';
+import { CONFIRM_AFTER_MS } from './typing.ts';
 import { Words } from './Words.tsx';
 
 /**
@@ -75,10 +76,21 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     if (!wanted()) return;
     happen({ kind: 'try-runs' });
     const { servers, removed, contextWindow } = now.current;
-    const said = await shell.tryServers(servers, removed, contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
+    const said = await shell.tryServers(servers, removed, addedOf(now.current), contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
     happen({ kind: 'tried', ask, said, beside: contextWindow });
     const block = form.current?.querySelector('textarea');
     if (block && placeIn(now.current.tried) !== undefined) pointAt(block, placeIn(now.current.tried)!);
+  };
+
+  /** When the servers that the project recommends came on the page. */
+  const offeredAt = useRef(0);
+  /** Read which MCP servers FOLDER recommends. That starts none of them. */
+  const look = async (folder: string) => {
+    // There is nothing to say where the shell shows another page by now.
+    const said = await shell.recommended().catch(() => undefined);
+    if (!said) return;
+    offeredAt.current = performance.now();
+    happen({ kind: 'recommended', folder, said });
   };
 
   useEffect(() => {
@@ -89,6 +101,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         happen({ kind: 'opened', kept: opened });
         setKept(opened);
         unfold(opened.servers.length > 0);
+        if (opened.folder !== null) void look(opened.folder);
         // A server that is kept is asked at once, so that another of its models is a choice away.
         if (opened.endpoint !== null) void list();
       },
@@ -108,7 +121,9 @@ export function Setup({ shell }: { readonly shell: Shell }) {
   const choose = () =>
     shell.chooseFolder().then(
       (folder) => {
-        if (folder !== null) happen({ kind: 'folder', folder });
+        if (folder === null) return;
+        happen({ kind: 'folder', folder });
+        void look(folder);
       },
       (why: unknown) => setRefused(sentenceOf(why)),
     );
@@ -129,6 +144,23 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
     e.preventDefault();
     void ask();
+  };
+  const add = (server: RecommendedServer) => {
+    // They come between the fields once the shell has read the files. A press that was meant for what stood there adds none.
+    if (performance.now() - offeredAt.current < CONFIRM_AFTER_MS) return;
+    happen({ kind: 'add-server', server });
+    unfold(true);
+  };
+  /** The person adds none of the servers that the page still offers, and is asked about them again once their file has changed. */
+  const decline = () => {
+    const digests = new Set(offers(now.current).map(({ digest }) => digest));
+    shell.declineServers([...digests]).then(
+      () => {
+        happen({ kind: 'decline-servers' });
+        goOnAt('#ex-setup-endpoint');
+      },
+      (why: unknown) => setRefused(sentenceOf(why)),
+    );
   };
   const start = async (e: FormEvent) => {
     e.preventDefault();
@@ -161,6 +193,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
   };
 
   const wrong = fieldOf(fields.asked);
+  const own = ownServers(fields);
   return (
     <form ref={form} className="ex-setup" aria-labelledby="ex-setup-title" onSubmit={(e) => void start(e)} noValidate>
       <h1 className="ex-shell__title" id="ex-setup-title">
@@ -176,6 +209,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
           Choose…
         </button>
       </Field>
+      <RecommendedServers fields={fields} onAdd={add} onDecline={decline} />
 
       <Field name="endpoint" label="Model server" hint="The address of an OpenAI-compatible server.">
         <input
@@ -254,9 +288,9 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       <details className="ex-setup__more" open={unfolded} onToggle={(e) => unfold(e.currentTarget.open)}>
         <summary className="ex-setup__label">MCP servers</summary>
         <div className="ex-setup__field">
-          {fields.keptServers.length > 0 ? (
+          {own.length > 0 ? (
             <ul className="ex-setup__kept" aria-label="the MCP servers that are kept">
-              {fields.keptServers.map((name, at) => (
+              {own.map((name, at) => (
                 <li className="ex-setup__row" key={name}>
                   <b>{name}</b>
                   <button
@@ -296,7 +330,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
                   Try the servers
                 </button>
               </div>
-              <TriedServers tried={fields.tried} onStop={stopWaiting} />
+              <TriedServers tried={fields.tried} added={fields.added} onStop={stopWaiting} />
             </div>
           ) : null}
         </div>
@@ -345,6 +379,94 @@ function Field({ name, label, hint, children }: { readonly name: string; readonl
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The MCP servers that the project recommends, for the person to add or not: what each would run, from the project's own
+ * files. It is text of whoever wrote the project, so it is drawn as text, and what is not shown of it is said.
+ */
+function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fields; readonly onAdd: (server: RecommendedServer) => void; readonly onDecline: () => void }) {
+  const { recommended, keptServers, added } = fields;
+  const { servers } = recommended;
+  const files = [...new Set(servers.map(({ file }) => file))];
+  const one = servers.length === 1;
+  if (servers.length + added.length + recommended.unread.length === 0) return null;
+  return (
+    <div className="ex-setup__recommended" role="group" aria-label="the MCP servers that this project recommends">
+      {servers.length > 0 ? (
+        <>
+          <p>{recommends([...new Set(servers.map(({ name }) => name))])}</p>
+          <ul>
+            {servers.map((server) => {
+              const { name } = server;
+              // Its button stays where it is and keeps the focus, so that a second press adds no other server.
+              const taken = added.includes(server);
+              return (
+                <li key={`${server.file} ${name}`}>
+                  <div className="ex-setup__row">
+                    <b>{name}</b>
+                    <button type="button" aria-label={taken ? `${name} is added` : `Add ${name}`} aria-disabled={taken} onClick={() => (taken ? undefined : onAdd(server))}>
+                      {taken ? 'Added' : 'Add'}
+                    </button>
+                  </div>
+                  <Offered server={server} replaces={keptServers.includes(name) || added.some((other) => other !== server && other.name === name)} />
+                </li>
+              );
+            })}
+          </ul>
+          {recommended.more > 0 ? <p className="ex-setup__hint">The project names {count(recommended.more)} more, which this page does not show.</p> : null}
+          <p className="ex-setup__hint">
+            The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}. {one ? 'It does not start' : 'None of them starts'} unless you add it. An added server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. Add only servers that you trust.
+          </p>
+          {offers(fields).length > 0 ? (
+            <div className="ex-setup__row">
+              <button type="button" onClick={onDecline}>
+                Not now
+              </button>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      <div role="status">{added.length > 0 ? <p>You added {new Intl.ListFormat('en').format(added.map(({ name }) => name))}. See MCP servers below. {added.length === 1 ? 'It is' : 'They are'} kept once you start a session from this page.</p> : null}</div>
+      {recommended.unread.map((says) => (
+        <p className="ex-setup__hint" key={says}>
+          {says}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** What SERVER would run, and what the page does not show of that. It REPLACES one of the person's own that has its name. */
+function Offered({ server, replaces }: { readonly server: RecommendedServer; readonly replaces: boolean }) {
+  const { file, runs, network, folder, values, headers, cut } = server;
+  return (
+    <>
+      <p>{network ? 'It is reached over the network at:' : 'It would run:'}</p>
+      <code>{runs}</code>
+      {folder !== null ? (
+        <p>
+          It starts in the folder <code>{folder}</code>.
+        </p>
+      ) : null}
+      {values !== '' ? (
+        <p>
+          The project gives it values for <code>{values}</code>. They may be keys, so they are not shown here. You find them in {file}.
+        </p>
+      ) : null}
+      {headers !== '' ? (
+        <p>
+          The project gives values for its headers <code>{headers}</code>. They may be keys, so they are not shown here. You find them in {file}.
+        </p>
+      ) : null}
+      {cut > 0 ? (
+        <p className="ex-shell__why">
+          {count(cut)} more characters are not shown here. Read {file} before you add this server.
+        </p>
+      ) : null}
+      {replaces ? <p className="ex-shell__why">You have another server with this name. This one takes its place if you add it.</p> : null}
+    </>
   );
 }
 
@@ -401,8 +523,8 @@ function serversHint({ keptServers, askFirst }: Fields): string {
   return `${adds} Each server is a program that runs on this computer with your own rights, and it can reach files outside the project folder.${askFirst ? '' : ' The model uses its tools without asking you.'} Add only servers that you trust.`;
 }
 
-/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. While it runs, what may take a while, and the way to wait no longer. */
-function TriedServers({ tried, onStop }: { readonly tried: Trying; readonly onStop: () => void }) {
+/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. Those that were ADDED are known by their file. While it runs, what may take a while, and the way to wait no longer. */
+function TriedServers({ tried, added, onStop }: { readonly tried: Trying; readonly added: Fields['added']; readonly onStop: () => void }) {
   const said = tried.state === 'tried' ? tried.said : undefined;
   const servers = said?.ok ? said.servers : [];
   const started = servers.filter((server) => !('failed' in server));
@@ -424,7 +546,7 @@ function TriedServers({ tried, onStop }: { readonly tried: Trying; readonly onSt
       {servers.length > 0 ? (
         <ul className="ex-setup__servers">
           {servers.map((server) => (
-            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} />
+            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} from={added.find(({ name, network }) => name === server.name && !network)?.file} />
           ))}
         </ul>
       ) : null}
@@ -454,9 +576,10 @@ function outcome(servers: readonly TriedServer[]): string {
 
 /**
  * One MCP server as a try left it: with its tools to open, which are what a person allows the model, or with what it wrote,
- * where a program often says why it stopped. LATE: it was still waited for when the waiting ended.
+ * where a program often says why it stopped. LATE: it was still waited for when the waiting ended. FROM is the project's
+ * file that it was added from: other programs start such a server in the project folder, and its block is not on this page.
  */
-function TriedLine({ server, late }: { readonly server: TriedServer; readonly late: boolean }) {
+function TriedLine({ server, late, from }: { readonly server: TriedServer; readonly late: boolean; readonly from: string | undefined }) {
   return (
     <li>
       {'failed' in server ? (
@@ -492,6 +615,12 @@ function TriedLine({ server, late }: { readonly server: TriedServer; readonly la
       {server.unfilled !== undefined ? (
         <p className="ex-shell__why">
           <Words text={unfilledSays(server.unfilled)} />
+        </p>
+      ) : null}
+      {from !== undefined && !late && ('failed' in server || server.unfilled !== undefined) ? (
+        <p>
+          {'failed' in server ? 'This app starts a server in an empty folder, and not in the project folder. So a file of the project needs its full path. ' : null}
+          To change the block of this server, copy it from {from} into the field above, and change it there.
         </p>
       ) : null}
     </li>

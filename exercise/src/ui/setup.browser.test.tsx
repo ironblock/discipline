@@ -5,8 +5,9 @@ import { afterEach, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import { nativeShell } from '../drive/shell.ts';
-import type { Entered, Models, Shell, Tried } from '../drive/shell.ts';
+import type { Entered, Models, RecommendedServer, Shell, Tried } from '../drive/shell.ts';
 import { ShellPages } from './ShellPages.tsx';
+import { CONFIRM_AFTER_MS } from './typing.ts';
 
 /**
  * The setup page with the browser's own keys and focus: a person can go from the first launch to a session without a
@@ -244,6 +245,38 @@ test('the keyboard goes on after a kept MCP server is removed: at the next one, 
   await press('Start session');
   await expect.poll(() => started[0]?.removed).toEqual(['web', 'wiki', 'notes']);
   expect(tries).toEqual([]);
+});
+
+test('a press adds the one MCP server of the project that it was meant for, and no other', async () => {
+  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0 });
+  const declined: (readonly string[])[] = [];
+  let came = 0;
+  await mount(async () => LISTED, {
+    recommended: async () => ((came = performance.now()), { servers: [server('jira'), server('web'), server('wiki')], more: 0, unread: [] }),
+    declineServers: async (digests) => void declined.push(digests),
+  });
+  const added = () => [...document.querySelectorAll('.ex-setup__kept b')].map((name) => name.textContent);
+  const label = () => document.activeElement?.getAttribute('aria-label');
+  await expect.poll(focused).toBe('Choose…');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => document.querySelectorAll('.ex-setup__recommended li').length).toBe(3);
+  // They have only just come, where something else may have stood, so no press counts yet.
+  await userEvent.keyboard('{Tab}');
+  expect(label()).toBe('Add jira');
+  await expect.poll(async () => (await userEvent.keyboard('{Enter}'), added())).toEqual(['jira']);
+  expect(performance.now() - came).toBeGreaterThanOrEqual(CONFIRM_AFTER_MS);
+  // Enter is held, and the button that has the focus is still the same one.
+  await userEvent.keyboard('{Enter}{Enter}{Enter}');
+  expect([label(), added()]).toEqual(['jira is added', ['jira']]);
+  // The second half of a double click finds no other server under the pointer.
+  await userEvent.dblClick(document.querySelector('[aria-label="Add web"]')!);
+  expect(added()).toEqual(['jira', 'web']);
+  await userEvent.keyboard('{Tab}{Tab}');
+  expect(focused()).toBe('Not now');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(focused).toBe('ex-setup-endpoint');
+  expect([declined, added()]).toEqual([[['a-digest']], ['jira', 'web']]);
+  expect(document.querySelector('.ex-setup__recommended')?.textContent).toMatch(/^You added jira and web\./);
 });
 
 test('the place where a block of MCP servers stops being JSON is in view', async () => {

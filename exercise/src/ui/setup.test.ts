@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Kept, Models, Tried } from '../drive/shell.ts';
-import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, keyIsHere, keyOf, unfilledSays, worthSeeing } from './setup.ts';
+import type { Kept, Models, Recommended, RecommendedServer, Tried } from '../drive/shell.ts';
+import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isSameStart, keyIsHere, keyOf, offers, ownServers, recommends, unfilledSays, worthSeeing } from './setup.ts';
 import type { Fields, Happening } from './setup.ts';
 
 /** The setup page's fields as a sequence: what each thing that happens leaves in them. */
@@ -262,6 +262,59 @@ describe('the MCP servers', () => {
     // The block that is typed over it has none that is known.
     expect(entered(after([{ kind: 'servers', servers: '{}' }], known))).not.toHaveProperty('without');
     expect(entered(after([pasted, ...tried(STARTS)]))).not.toHaveProperty('without');
+  });
+
+  describe('that the project recommends', () => {
+    const server = (name: string, digest = 'one'): RecommendedServer => ({ name, file: '.mcp.json', digest, runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0 });
+    const [jira, web] = [server('jira'), server('web')];
+    const said = (...servers: RecommendedServer[]): Recommended => ({ servers, more: 0, unread: ['The app cannot read it.'] });
+    const looked: Happening = { kind: 'recommended', folder: KEPT.folder!, said: said(jira, web) };
+    const add = (one: RecommendedServer): Happening => ({ kind: 'add-server', server: one });
+    const names = (fields: Fields) => offers(fields).map(({ name }) => name);
+
+    it('are none of the person’s own until they add one, and then it is started with the others', () => {
+      const opened = after([kept, looked]);
+      expect([names(opened), ownServers(opened)]).toEqual([['jira', 'web'], ['notes', 'web']]);
+      expect(entered(opened)).not.toHaveProperty('added');
+      expect(hasServers(after([{ kind: 'opened', kept: KEPT }, looked]))).toBe(false);
+      const both = after([add(jira), add(web)], opened);
+      // One takes the place of a kept one that has its name.
+      expect([names(both), ownServers(both)]).toEqual([[], ['notes', 'web', 'jira']]);
+      expect(entered(both)).toMatchObject({ servers: '', removed: [], added: { jira: 'one', web: 'one' } });
+      // Taken back, it is offered again, and the kept one is there as it was.
+      const back = after([{ kind: 'remove-server', name: 'web' }], both);
+      expect([names(back), ownServers(back), entered(back).removed]).toEqual([['web'], ['notes', 'web', 'jira'], []]);
+    });
+
+    it('are tried again once one was added', () => {
+      const known = after([kept, looked, ...tried(STARTS)]);
+      expect(known.tried.state).toBe('tried');
+      expect(after([looked], known).tried).toEqual(known.tried);
+      expect(after([add(jira)], known).tried).toEqual({ state: 'not-tried' });
+    });
+
+    it('are of the folder that was looked in, and go with it', () => {
+      const added = after([kept, looked, add(jira)]);
+      const elsewhere: Happening = { kind: 'folder', folder: '~/projects/other' };
+      const there = after([elsewhere], added);
+      expect([names(there), ownServers(there)]).toEqual([[], ['notes', 'web']]);
+      expect(entered(there)).not.toHaveProperty('added');
+      // An answer for the folder before comes late.
+      expect(names(after([looked], there))).toEqual([]);
+    });
+
+    it('are not offered after a “Not now”, which leaves what was added', () => {
+      const declined = after([kept, looked, add(jira), { kind: 'decline-servers' }]);
+      expect([names(declined), ownServers(declined)]).toEqual([[], ['notes', 'web', 'jira']]);
+      expect(declined.recommended.unread).toEqual(['The app cannot read it.']);
+    });
+
+    it('are named in one sentence, however many they are', () => {
+      expect(recommends(['jira'])).toBe('This project recommends the MCP server jira.');
+      expect(recommends(['jira', 'web'])).toBe('This project recommends the MCP servers jira and web.');
+      expect(recommends(['a', 'b', 'c', 'd'])).toBe('This project recommends the MCP servers a, b, c, and d.');
+      expect(recommends(['a', 'b', 'c', 'd', 'e'])).toBe('This project recommends the MCP servers a, b, c, and 2 more.');
+    });
   });
 
   it('say where a value stands that nothing fills in', () => {

@@ -179,6 +179,52 @@
   color: var(--ink-muted);
 }
 
+/* The MCP servers that the project recommends, apart from what the person enters. */
+.ex-setup__recommended,
+.ex-setup__recommended ul,
+.ex-setup__recommended li {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.ex-setup__recommended {
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--rule);
+  border-radius: calc(var(--radius) / 2 + 1px);
+}
+
+.ex-setup__recommended ul {
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ex-setup__recommended li {
+  gap: 0.2rem;
+}
+
+.ex-setup__recommended :is(b, code) {
+  font: var(--size-tool) / 1.4 var(--font-tool);
+  overflow-wrap: anywhere;
+}
+
+.ex-setup__recommended b {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+}
+
+/* What was added is said here, and takes no room before that. */
+.ex-setup__recommended [role='status']:empty {
+  position: absolute;
+}
+
+/* All of a command is in view, with each space that is in it. */
+.ex-setup__recommended code {
+  white-space: pre-wrap;
+}
+
 /* The MCP servers: those that are kept, and those that were tried with their tools, or with what one wrote, to open under it. */
 .ex-setup__more summary {
   width: fit-content;
