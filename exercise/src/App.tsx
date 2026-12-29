@@ -39,6 +39,7 @@ export function App({
   script = SPECIMEN,
   onReadEarlier,
   onSessions,
+  recommended = [],
 }: {
   readonly speed?: number;
   readonly recording?: Recording;
@@ -51,6 +52,8 @@ export function App({
   readonly onReadEarlier?: () => Promise<void>;
   /** Shows the list of the kept sessions: the desktop app's, where it has kept some. */
   readonly onSessions?: () => Promise<void>;
+  /** The names of the MCP servers that the project recommends and that the person has not added: the desktop app's. */
+  readonly recommended?: readonly string[];
 }) {
   const transport = useMemo(
     () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(recording, { speed }) : new CannedTransport(script, { speed })),
@@ -113,6 +116,7 @@ export function App({
       {...((transport as DriveTransport).reconnect ? { onReconnect: () => (transport as DriveTransport).reconnect?.() } : {})}
       {...(onReadEarlier ? { onReadEarlier } : {})}
       {...(onSessions ? { onSessions } : {})}
+      recommended={recommended}
       surface={surface}
       onSurface={setSurface}
       playing={recording !== undefined}

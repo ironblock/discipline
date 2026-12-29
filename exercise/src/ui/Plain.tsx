@@ -20,6 +20,7 @@ import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
 import { callOf, refusalOf } from './sets.ts';
+import { recommends } from './setup.ts';
 import { useNow, useTarget } from './surface.tsx';
 import { Titlebar } from './titlebar.ts';
 import { CONFIRM_AFTER_MS } from './typing.ts';
@@ -129,14 +130,24 @@ function SessionChanged({ changes, more, partly }: { readonly changes: readonly 
   );
 }
 
-/** Before anything is said: what to type, what the box knows beside words, and the way to what was said before (ONSESSIONS, the desktop app). */
-export function First({ files, commands, shell, servers, onSessions }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean; readonly servers: readonly string[]; readonly onSessions?: () => Promise<void> }) {
+/** That the project recommends the MCP servers of these NAMES, and where the person sees what they are. This page starts none, and adds none. */
+export function Recommends({ names }: { readonly names: readonly string[] }) {
+  return (
+    <p className="ex-recommends">
+      {recommends(names)} To see what {names.length === 1 ? 'it' : 'each one'} would run, open Settings… from the menu.
+    </p>
+  );
+}
+
+/** Before anything is said: what to type, what the box knows beside words, the servers that the project has RECOMMENDED, and the way to what was said before (ONSESSIONS, the desktop app). */
+export function First({ files, commands, shell, servers, recommended, onSessions }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean; readonly servers: readonly string[]; readonly recommended: readonly string[]; readonly onSessions?: () => Promise<void> }) {
   const signs = [files ? '@ names a file' : undefined, commands ? '/ lists commands' : undefined, shell ? '! runs a command in the project folder' : undefined].filter((sign) => sign !== undefined);
   return (
     <div className="ex-first">
       <p>What should we work on?</p>
       {signs.length > 0 ? <p>In the box, {new Intl.ListFormat('en').format(signs)}.</p> : null}
       {servers.length > 0 ? <p>The model can also use the tools of {new Intl.ListFormat('en').format(servers)}.</p> : null}
+      {recommended.length > 0 ? <Recommends names={recommended} /> : null}
       {onSessions ? <EarlierSessions onOpen={onSessions} /> : null}
     </div>
   );
