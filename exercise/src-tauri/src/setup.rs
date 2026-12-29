@@ -329,19 +329,41 @@ pub fn is_off(server: &Value) -> bool {
     server["disabled"] == true || server["enabled"] == false
 }
 
+/// The block of the person's own servers in the file at PATH. None when there is no
+/// such file.
+///
+/// # Errors
+///
+/// A sentence that names the file, when it cannot be read. The app never writes over
+/// such a file, since the servers in it, and their keys, would be gone.
+pub fn kept_block(path: &Path) -> Result<Option<String>, String> {
+    let read = match std::fs::read_to_string(path) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read.ok().filter(|text| servers_in(text).is_some()),
+    };
+    read.map(Some).ok_or_else(|| {
+        format!(
+            "The app cannot read the file of your own MCP servers, {}. One comma too many is \
+             enough for that. Mend the file or remove it. Until then no session starts, and the \
+             app does not change the file.",
+            path.display()
+        )
+    })
+}
+
 /// The block that a session has when the person has PASTED one over the KEPT, ADDED
 /// servers that the project recommends, and REMOVED servers of the kept one by their
 /// names: the kept servers that are left, those that are added, and those that are
 /// pasted, each in the place of one of its name before it. It has one form,
 /// `{"mcpServers": …}`, and it is empty where no server is left. None when what is
-/// pasted is no block.
+/// pasted is no block, or what is kept ([`kept_block`]).
 pub fn block_of(
     kept: Option<&str>,
     removed: &[String],
     added: Map<String, Value>,
     pasted: &str,
 ) -> Option<String> {
-    let mut servers = kept.and_then(servers_in).unwrap_or_default();
+    let mut servers = kept.map_or_else(|| Some(Map::new()), servers_in)?;
     servers.retain(|name, _| !removed.contains(name));
     servers.extend(added);
     if !pasted.trim().is_empty() {
@@ -501,8 +523,8 @@ mod tests {
 
     use super::{
         Key, Setup, address, block_of, block_to_keep, credential, headers_for, held_open, holds,
-        key_for, models_answer, models_args, refusal, replace, server_names, servers_answer,
-        servers_args, servers_in, session_folder, write_private,
+        kept_block, key_for, models_answer, models_args, refusal, replace, server_names,
+        servers_answer, servers_args, servers_in, session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -881,13 +903,33 @@ mod tests {
         }
     }
 
+    /// A file of the person's own servers that cannot be read is named, and is not taken
+    /// for one that is not there.
+    #[test]
+    fn a_kept_block_that_cannot_be_read_is_named_and_not_taken_for_none() {
+        let scratch = Scratch::new("kept-block");
+        let path = scratch.0.join("mcp.json");
+        assert_eq!(kept_block(&path), Ok(None));
+        let notes = kept("notes", SERVER);
+        std::fs::write(&path, &notes).expect("written");
+        assert_eq!(kept_block(&path), Ok(Some(notes.clone())));
+        let comma = notes.replace("}\n}", "},\n}");
+        for broken in [comma.as_bytes(), b"", b"[1]", b"\xff\xfe{}"] {
+            std::fs::write(&path, broken).expect("written");
+            let why = kept_block(&path).expect_err("a sentence");
+            assert!(why.contains(&path.display().to_string()), "{why}");
+            assert!(!why.contains("a-key"), "{why}");
+        }
+    }
+
     /// The file of the kept block is written where the person changed something, and one
     /// that was broken by hand is not emptied by a start that has nothing to do with it.
     #[test]
     fn the_kept_block_is_written_only_where_the_page_changed_it() {
         let notes = kept("notes", SERVER);
         let none = serde_json::Map::new;
-        for kept in [None, Some(notes.as_str()), Some("{\"mcpServers\": {,}}")] {
+        let broken = "{\"mcpServers\": {,}}";
+        for kept in [None, Some(notes.as_str()), Some(broken)] {
             assert_eq!(
                 block_to_keep(kept, &[], none(), " \n"),
                 Ok(None),
@@ -901,6 +943,9 @@ mod tests {
         let gone = ["notes".to_owned()];
         let left = block_to_keep(Some(&notes), &gone, none(), "");
         assert_eq!(left, Ok(Some(String::new())), "the file goes");
+        // What is broken is never written over, whatever is pasted or removed.
+        assert!(block_to_keep(Some(broken), &[], none(), &notes).is_err());
+        assert!(block_to_keep(Some(broken), &gone, none(), "").is_err());
         assert!(block_to_keep(Some(&notes), &[], none(), "no JSON").is_err());
     }
 

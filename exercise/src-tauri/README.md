@@ -100,7 +100,7 @@ The model's commands run with the `PATH` of your own shell, so they find the too
 |---|---|
 | settings | `~/Library/Application Support/app.discipline.exercise/settings.json` |
 | the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600), and the sandbox lets no command of the model's read it. |
-| the MCP servers | `mcp.json` in the same folder, as one `{"mcpServers": {…}}` block, whichever form you pasted. It may hold keys too, so it is kept as the key is. |
+| the MCP servers | `mcp.json` in the same folder, as one `{"mcpServers": {…}}` block, whichever form you pasted. It may hold keys too, so it is kept as the key is. When you have changed the file by hand and the app cannot read it, no session starts, and the app does not write over it. |
 | what you said **Not now** to | `not-now.json` in the same folder, as the SHA-256 digests of the files' texts. Nothing is written in the project. |
 | sessions | `sessions/` in the same folder. Each start has a folder of its own there, named by its time and its project, for example `2026-01-31_09-15-00_my-app`. |
 

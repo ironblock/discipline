@@ -70,6 +70,9 @@ struct Offer {
     file: &'static str,
     digest: String,
     server: Server,
+    /// The person has another one of that name, which it would take the place of. It may
+    /// be one that is off.
+    replaces: bool,
 }
 
 /// What a session would start of a server in a block, read as `diet-drive` reads
@@ -296,6 +299,7 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
                 file,
                 digest: found.digest.clone(),
                 server,
+                replaces: kept.contains_key(name),
             });
         }
     }
@@ -310,6 +314,7 @@ impl Recommended {
             told["name"] = json!(offer.name);
             told["file"] = json!(offer.file);
             told["digest"] = json!(offer.digest);
+            told["replaces"] = json!(offer.replaces);
             told
         });
         json!({
@@ -581,10 +586,12 @@ mod tests {
             json!([
                 {"name": "here", "file": file, "digest": digest,
                     "runs": "docker run -e TOKEN \"two words\" \"\"", "network": false,
-                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0},
+                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0,
+                    "replaces": false},
                 {"name": "there", "file": file, "digest": digest,
                     "runs": "https://there.test/mcp", "network": true,
-                    "folder": null, "values": "", "headers": "Authorization", "cut": 0},
+                    "folder": null, "values": "", "headers": "Authorization", "cut": 0,
+                    "replaces": false},
             ])
         );
     }
@@ -766,7 +773,15 @@ mod tests {
 
         let other = JIRA.replace("a-key-of-theirs", "my-own-key");
         let other = other.replace("jira-mcp", "my-jira-mcp");
-        assert_eq!(scratch.asks(Some(&other)).names(), ["jira"]);
+        // Also one that is off is lost when another takes its place.
+        for own in [
+            &other,
+            &other.replace("\"command\"", "\"disabled\": true, \"command\""),
+        ] {
+            let told = scratch.asks(Some(own)).told();
+            assert_eq!(told["servers"][0]["replaces"], true, "{own}");
+        }
+        assert_eq!(told["servers"][0]["replaces"], false);
         let project = scratch.project();
         let theirs = added(project.to_str(), &pressed(&told, "jira")).expect("added");
         let block = block_of(Some(&other), &[], theirs.clone(), "").expect("a block");

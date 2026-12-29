@@ -16,6 +16,7 @@ const KEPT: Kept = {
   askFirst: false,
   keyFor: 'http://localhost:8000',
   servers: [],
+  serversUnread: null,
   back: true,
   instead: null,
 };
@@ -265,7 +266,7 @@ describe('the MCP servers', () => {
   });
 
   describe('that the project recommends', () => {
-    const server = (name: string, digest = 'one'): RecommendedServer => ({ name, file: '.mcp.json', digest, runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0 });
+    const server = (name: string, digest = 'one'): RecommendedServer => ({ name, file: '.mcp.json', digest, runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0, replaces: false });
     const [jira, web] = [server('jira'), server('web')];
     const said = (...servers: RecommendedServer[]): Recommended => ({ servers, more: 0, unread: ['The app cannot read it.'] });
     const looked: Happening = { kind: 'recommended', folder: KEPT.folder!, said: said(jira, web) };

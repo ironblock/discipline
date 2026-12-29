@@ -20,8 +20,10 @@ export interface Kept {
   readonly askFirst: boolean;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
-  /** The names of the MCP servers that are kept, in the place of their block. */
+  /** The names of the MCP servers that are kept, in the place of their block. One that is off is not among them. */
   readonly servers: readonly string[];
+  /** Why the file of those servers cannot be read, as a sentence that names it. No session starts then, and nothing is kept in it. */
+  readonly serversUnread: string | null;
   /** There is a session, or what its start came to, for Cancel to go back to. */
   readonly back: boolean;
   /** What runs now by settings written by hand, which a start from the page takes the place of. */
@@ -46,6 +48,8 @@ export interface RecommendedServer {
   readonly values: string;
   readonly headers: string;
   readonly cut: number;
+  /** The person has another server of this name, which it would take the place of. */
+  readonly replaces: boolean;
 }
 
 /** What the files of the project recommend that the person has neither added nor said "Not now" to. */

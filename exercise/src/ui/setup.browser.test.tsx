@@ -26,7 +26,7 @@ async function mount(listModels: Shell['listModels'], over: Partial<Shell> = {})
   const started: Entered[] = [];
   const shell: Shell = {
     ...nativeShell({}),
-    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], back: false, instead: null }),
+    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], serversUnread: null, back: false, instead: null }),
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
@@ -94,7 +94,7 @@ async function withServers(block: string, kept: readonly string[] = []): Promise
   const tries: { of: string; answer: (said: Tried) => void }[] = [];
   const stops: number[] = [];
   const started = await mount(async () => LISTED, {
-    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: kept, back: false, instead: null }),
+    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: kept, serversUnread: null, back: false, instead: null }),
     tryServers: (of) => new Promise((resolve) => tries.push({ of, answer: resolve })),
     stopTrying: async () => void stops.push(tries.length),
   });
@@ -248,7 +248,7 @@ test('the keyboard goes on after a kept MCP server is removed: at the next one, 
 });
 
 test('a press adds the one MCP server of the project that it was meant for, and no other', async () => {
-  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0 });
+  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0, replaces: false });
   const declined: (readonly string[])[] = [];
   let came = 0;
   await mount(async () => LISTED, {

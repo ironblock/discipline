@@ -26,7 +26,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     if (tried.state === 'trying' && tried.at === 'runs' && now.current.tried.state === 'not-tried') stopTrying();
   };
   // What the page opens with: nothing is drawn before it, so that no field is typed over.
-  const [kept, setKept] = useState<Pick<Kept, 'back' | 'instead'>>();
+  const [kept, setKept] = useState<Pick<Kept, 'back' | 'instead' | 'serversUnread'>>();
   const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState<string>();
   const form = useRef<HTMLFormElement>(null);
@@ -100,14 +100,14 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         if (gone) return;
         happen({ kind: 'opened', kept: opened });
         setKept(opened);
-        unfold(opened.servers.length > 0);
+        unfold(opened.servers.length > 0 || opened.serversUnread !== null);
         if (opened.folder !== null) void look(opened.folder);
         // A server that is kept is asked at once, so that another of its models is a choice away.
         if (opened.endpoint !== null) void list();
       },
       (why: unknown) => {
         if (gone) return;
-        setKept({ back: false, instead: null });
+        setKept({ back: false, instead: null, serversUnread: null });
         setRefused(sentenceOf(why));
       },
     );
@@ -288,6 +288,11 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       <details className="ex-setup__more" open={unfolded} onToggle={(e) => unfold(e.currentTarget.open)}>
         <summary className="ex-setup__label">MCP servers</summary>
         <div className="ex-setup__field">
+          {kept.serversUnread !== null ? (
+            <p className="ex-shell__why" role="alert">
+              {kept.serversUnread}
+            </p>
+          ) : null}
           {own.length > 0 ? (
             <ul className="ex-setup__kept" aria-label="the MCP servers that are kept">
               {own.map((name, at) => (
@@ -387,7 +392,7 @@ function Field({ name, label, hint, children }: { readonly name: string; readonl
  * files. It is text of whoever wrote the project, so it is drawn as text, and what is not shown of it is said.
  */
 function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fields; readonly onAdd: (server: RecommendedServer) => void; readonly onDecline: () => void }) {
-  const { recommended, keptServers, added } = fields;
+  const { recommended, removed, added } = fields;
   const { servers } = recommended;
   const files = [...new Set(servers.map(({ file }) => file))];
   const one = servers.length === 1;
@@ -410,7 +415,7 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
                       {taken ? 'Added' : 'Add'}
                     </button>
                   </div>
-                  <Offered server={server} replaces={keptServers.includes(name) || added.some((other) => other !== server && other.name === name)} />
+                  <Offered server={server} replaces={(server.replaces && !removed.includes(name)) || added.some((other) => other !== server && other.name === name)} />
                 </li>
               );
             })}

@@ -743,7 +743,9 @@ fn notify(
 fn kept_setup(app: AppHandle) -> serde_json::Value {
     let kept = kept(&app);
     let key = config_dir(&app).is_ok_and(|dir| dir.join(KEY_FILE).exists());
-    let servers = setup::server_names(&kept_block(&app).unwrap_or_default());
+    let own = kept_block(&app);
+    let unread = own.as_ref().err().cloned();
+    let servers = setup::server_names(&own.ok().flatten().unwrap_or_default());
     let (folder, back, own) = {
         let now = now(&app);
         (now.picked.clone(), now.page.is_some(), now.setup.is_some())
@@ -763,6 +765,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "askFirst": kept.as_ref().is_some_and(|kept| kept.ask_first),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
         "servers": servers,
+        "serversUnread": unread,
         "back": back,
         "instead": instead,
     })
@@ -804,7 +807,8 @@ async fn recommended_in(app: &AppHandle, folder: Option<String>) -> Recommended 
     let app = app.clone();
     let read = spawn_blocking(move || {
         let (folder, config) = (folder?, config_dir(&app).ok()?);
-        let kept = kept_block(&app);
+        // Nothing can be added while nobody knows what the person has.
+        let kept = kept_block(&app).ok()?;
         Some(recommended::recommended(
             Path::new(&folder),
             kept.as_deref(),
@@ -884,12 +888,13 @@ async fn try_servers(
 ) -> serde_json::Value {
     let window = setup::window(&context_window).ok().flatten();
     let folder = page.now(&app).ok().and_then(|now| now.picked.clone());
-    let added = match recommended::added(folder.as_deref(), &added.unwrap_or_default()) {
-        Ok(added) => added,
+    let added = recommended::added(folder.as_deref(), &added.unwrap_or_default());
+    let (kept, added) = match kept_block(&app).and_then(|kept| Ok((kept, added?))) {
+        Ok(both) => both,
         Err(why) => return setup::not_tried(&why),
     };
     // What is no block goes as it was typed: `diet-drive` says why, and where it breaks.
-    let block = setup::block_of(kept_block(&app).as_deref(), &removed, added, &servers);
+    let block = setup::block_of(kept.as_deref(), &removed, added, &servers);
     ask_servers(&app, &page, (&block.unwrap_or(servers), window))
         .await
         .unwrap_or_else(|why| setup::not_tried(&why))
@@ -986,6 +991,8 @@ async fn start_session(
     };
     spawn_blocking(move || {
         let added = recommended::added(Some(&setup.folder), &added.unwrap_or_default())?;
+        // `diet-drive` would refuse it, and the session before would be over by then.
+        kept_block(&app)?;
         if !may_end(&app) {
             return Ok(false);
         }
@@ -1210,9 +1217,9 @@ fn kept(app: &AppHandle) -> Option<Setup> {
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
-/// The block of the MCP servers that is kept, when one is.
-fn kept_block(app: &AppHandle) -> Option<String> {
-    std::fs::read_to_string(config_dir(app).ok()?.join(MCP_FILE)).ok()
+/// The block of the MCP servers that is kept, when one is ([`setup::kept_block`]).
+fn kept_block(app: &AppHandle) -> Result<Option<String>, String> {
+    setup::kept_block(&config_dir(app)?.join(MCP_FILE))
 }
 
 /// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its own. A
@@ -1231,7 +1238,7 @@ fn keep(
         Key::Typed(key) => Some(key),
         Key::None => Some(""),
     };
-    let block = setup::block_to_keep(kept_block(app).as_deref(), removed, added, servers)?;
+    let block = setup::block_to_keep(kept_block(app)?.as_deref(), removed, added, servers)?;
     std::fs::create_dir_all(&dir)
         .and_then(|()| key.map_or(Ok(()), |key| setup::replace(&dir.join(KEY_FILE), key)))
         .and_then(|()| block.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), &text)))
@@ -1599,7 +1606,7 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         Ok(Some(Drive::Own(setup))) => Some(setup),
         _ => None,
     };
-    let waits = setup.is_some() && kept_block(&handle).is_some();
+    let waits = setup.is_some() && kept_block(&handle) != Ok(None);
     let first = if asks {
         shell_page("setup", &[])
     } else {
@@ -1655,7 +1662,7 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// stopped when that is one. The window says so at once.
 fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
     let shell = app.clone();
-    let waits = setup.is_some() && kept_block(app).is_some();
+    let waits = setup.is_some() && kept_block(app) != Ok(None);
     show(app, move |now| {
         let mine = now.begin(setup.clone(), going_on);
         now.page = starting_page(waits).ok();

@@ -8,7 +8,7 @@ import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
 import { contrast } from './contrast.ts';
 
 /** The first launch: nothing is kept, and there is no session to go back to. */
-const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], back: false, instead: null };
+const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], serversUnread: null, back: false, instead: null };
 
 /** Settings…, opened over a session. */
 const FILLED: Kept = {
@@ -20,6 +20,7 @@ const FILLED: Kept = {
   askFirst: false,
   keyFor: 'http://localhost:8000',
   servers: [],
+  serversUnread: null,
   back: true,
   instead: null,
 };
@@ -550,7 +551,7 @@ export const ServersKept: Story = {
 };
 
 /** A server that a file of the project names, as the shell tells of it. */
-const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', runs: 'npx -y jira-mcp --site https://my-team.test', network: false, folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0 };
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', runs: 'npx -y jira-mcp --site https://my-team.test', network: false, folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, replaces: false };
 /** A shell whose project recommends SERVERS. */
 const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
   shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
@@ -633,7 +634,7 @@ export const RecommendsMore: Story = {
       { ...FILLED, servers: ['notes'] },
       [
         { ...JIRA, name: 'long', runs: `sh -c "${' '.repeat(40)}<b>echo</b> \u{202e}${'x'.repeat(200)}`, folder: 'tools', values: '', cut: 2_345 },
-        { ...JIRA, name: 'notes', runs: 'notes-mcp', values: '' },
+        { ...JIRA, name: 'notes', runs: 'notes-mcp', values: '', replaces: true },
         { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', runs: 'https://web.test/mcp', network: true, values: '', headers: 'Authorization' },
       ],
       {},
@@ -694,6 +695,19 @@ export const RecommendedFails: Story = {
     await expect(jira).toContain(
       'Its block still has a placeholder in args. Nothing fills it in here, so write the value itself there.This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. To change the block of this server, copy it from .mcp.json into the field above, and change it there.',
     );
+  },
+};
+
+/** The file of the person's own servers is broken. The page says so and names it, since a start would lose what is in it. */
+export const OwnServersUnread: Story = {
+  name: 'MCP servers: the file of the kept ones cannot be read',
+  args: { shell: shellWith({ ...FILLED, serversUnread: 'The app cannot read the file of your own MCP servers, /config/mcp.json.' }, LISTED, { start: fn(async () => Promise.reject('The app cannot read it.')) }) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const says = await page.findByRole('alert');
+    await expect(says).toBeVisible();
+    await expect(says.textContent).toBe('The app cannot read the file of your own MCP servers, /config/mcp.json.');
+    await expect(contrast(says)).toBeGreaterThan(4.5);
   },
 };
 
