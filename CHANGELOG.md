@@ -4,6 +4,12 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Added
+
+- **The app says which MCP servers a project recommends.** When a file of the project names some, the setup page shows what each one would run. No such server starts before you have added it. ([#1239](https://github.com/ironblock/discipline/issues/1239))
+  - You add a server, or you say **Not now**. The page asks again when the file has changed.
+  - The app reads `.mcp.json`, `.vscode/mcp.json` and `opencode.json` in the project folder.
+
 ### Fixed
 
 - When a session ends in the middle of a turn, its page also names the files that a command changed in that turn. The end waits until the files are compared, for four seconds at most. ([#1261](https://github.com/ironblock/discipline/issues/1261))

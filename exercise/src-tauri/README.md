@@ -39,6 +39,7 @@ The app is signed ad hoc, and it is not notarized. A copy that you made on the s
 | `ctrlc` (`termination`) | `=3.5.2` | 2026-02-10 |
 | `base64` | `=0.23.1` | 2026-08-04 |
 | `getrandom` (the version Tauri builds with, for a session's credential) | `=0.3.4` | 2025-10-14 |
+| `sha2` (the version Tauri builds with, for the digest of a project's file) | `=0.10.9` | 2025-04-30 |
 | `chrono` (`clock`, for the local time in a session folder's name) | `=0.4.45` | 2026-06-04 |
 | `security-framework` (macOS only) | `=3.7.0` | 2026-02-20 |
 | `objc2-app-kit` (macOS only; the version Tauri builds with, for the overlay title bar's measured inset) | `=0.3.2` | 2025-10-04 |
@@ -62,6 +63,17 @@ With no settings the app opens on a setup page. The page asks for eight things:
 **Start session** first starts each MCP server once and ends it again. The page waits until each one has listed its tools or has ended. That can take minutes, because a server may have to be downloaded first, or may ask you to sign in in your browser. **Stop waiting** ends the waiting, and so do ten minutes. The page then shows what each one offers, and about how many tokens the tools add to every request. A change to the servers or to the project folder ends the waiting too, because the servers have to be tried again then. No server runs on after that, and none does when you leave the page or quit the app while it waits. When you change the model server, its key, the model or the context window while **Start session** waits, no session starts until you press the button again. Each server opens to the names of its tools. For a server that does not start the page says why, with the last lines that the server wrote. It also says where a block still has a placeholder, such as `${…}`, which other programs fill in and this app does not. **Start anyway** starts the session all the same. The session tries that server once more, and goes on without it when it fails again. A server that had not listed its tools when the waiting ended is left out of that session, which would wait for it once more. The next session starts it like the others. A session gives a server thirty seconds, which is enough once you have signed in, because `mcp-remote` keeps the sign-in. When the tools leave the model too little room to work in, no session starts, and the page says how much room there is. **Try the servers** does the same without a session. While a session runs, a try starts each server beside the one that this session has. A server that can run only once, because it holds a port for example, fails then. **Start anyway** starts it once that session has ended.
 
 Then **Start session** keeps these eight things and starts a session. The next launch goes straight to a new session with the same folder and the same servers.
+
+**A project can recommend MCP servers.** The app looks for three files in the project folder that name some: `.mcp.json`, `.vscode/mcp.json` and `opencode.json`. When one of them names a server that you do not have, the setup page says so under the project folder.
+
+- **What would run** is on the page: the program and its arguments, or the address of a server that is reached over the network. The values and the headers that the project gives a server may be keys, so the page shows only their names.
+- **Add** puts the server beside your own on this page. From then on it is like one that you pasted: **Start session** tries it, and then keeps it. Nothing of such a file starts or is kept before you add it.
+- **Not now** hides what the page still offers. The app remembers that for this text of the file, and asks again when the file has changed.
+- A session that starts without the setup page, with New Session for example, says at its beginning which servers the project recommends. Settings… shows them.
+- **The text that you saw is the one that counts.** Anyone who can change the project can change such a file, and so can the model. When the file has another text by the time you start, no session starts, and the page tells you to choose the folder again.
+- **The page says what it does not show.** A character that cannot be seen has a code in its place. Of a very long command the page says how much is missing. It also says when a server would take the place of one of yours.
+- The app reads no file that a link brings in from outside the project folder, and none above 256 KB. It reads plain JSON alone. The page says so when it cannot read a file, for example because of a comment in it.
+- Other programs start such a server in the project folder, and this app starts it in an empty one. So a server does not start when it names a file of the project by a relative path or with `${workspaceFolder}`. The page then says how to give the full path.
 
 | menu | key | what it does |
 |---|---|---|
@@ -88,9 +100,10 @@ The model's commands run with the `PATH` of your own shell, so they find the too
 | settings | `~/Library/Application Support/app.discipline.exercise/settings.json` |
 | the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600), and the sandbox lets no command of the model's read it. |
 | the MCP servers | `mcp.json` in the same folder, as one `{"mcpServers": {…}}` block, whichever form you pasted. It may hold keys too, so it is kept as the key is. |
+| what you said **Not now** to | `not-now.json` in the same folder, as the SHA-256 digests of the files' texts. Nothing is written in the project. |
 | sessions | `sessions/` in the same folder. Each start has a folder of its own there, named by its time and its project, for example `2026-01-31_09-15-00_my-app`. |
 
-On Linux the first three are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
+On Linux the first four are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
 
 A session's folder holds `session.log`, `session.record.jsonl` and what `serve` keeps beside them. No start writes in the folder of another, and the app never deletes a session. A start that `serve` refused leaves no folder.
 
@@ -138,7 +151,7 @@ A logout or a restart of the Mac quits the app in the same way, so the log is wh
 
 When a profile names a port, its sidecar holds that port until it exits. When you open the app again before that, the start fails. The window then says that the address is in use, and no file is emptied. **Try again** works once the record is written.
 
-The setup page can ask the shell for five things: what is kept (but not the key, nor the block of the MCP servers), the system's folder panel, the models of a server, a try of MCP servers, and a start. The shell refuses them to every other page. The page of the session that runs, which draws the model's output, can neither start a session or an MCP server, nor have the shell ask a server, nor open the settings. It can have the list of sessions shown, and is told nothing of what is in it. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
+The setup page can ask the shell for five things: what is kept (but not the key, nor the block of the MCP servers), the system's folder panel, the models of a server, a try of MCP servers, and a start. It can also ask which MCP servers the project recommends, without the values that the project gives them, and have the shell remember a **Not now**. The shell refuses all of these to every other page. The page of the session that runs, which draws the model's output, can neither start a session or an MCP server, nor have the shell ask a server, nor open the settings. It can have the list of sessions shown, and is told nothing of what is in it. It is told the names of the MCP servers that its project recommends, and nothing else of them. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
 
 A command counts only from the page that the shell shows now. Two things decide that, and both are needed:
 
