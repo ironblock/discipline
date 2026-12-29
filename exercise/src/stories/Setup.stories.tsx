@@ -551,7 +551,7 @@ export const ServersKept: Story = {
 };
 
 /** A server that a file of the project names, as the shell tells of it. */
-const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', runs: 'npx -y jira-mcp --site https://my-team.test', network: false, folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, replaces: false };
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', network: false, folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, replaces: false };
 /** A shell whose project recommends SERVERS. */
 const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
   shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
@@ -615,13 +615,16 @@ export const RecommendsInLight: Story = { ...Recommends, name: 'MCP servers: the
 /** "Not now": the shell keeps that for the text of the file, and the page says no more of it. */
 export const RecommendedNotNow: Story = {
   name: 'MCP servers: the person does not add what the project recommends',
-  args: { shell: recommending(FILLED, [JIRA, { ...JIRA, name: 'web', runs: 'web-mcp', values: '' }]) },
+  args: { shell: recommending(FILLED, [{ ...JIRA, copies: ['the-text-of-opencode-json'] }, { ...JIRA, name: 'web', runs: 'web-mcp', values: '' }]) },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(await page.findByText('This project recommends the MCP servers jira and web.')).toBeVisible();
+    await expect(page.getByText('The page asks again once the file has changed.')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, CONFIRM_AFTER_MS));
     await userEvent.click(page.getByRole('button', { name: 'Not now' }));
     await waitFor(async () => expect(box(canvasElement)).toBeNull());
-    await expect(args.shell.declineServers).toHaveBeenCalledWith(['the-text-of-mcp-json']);
+    // Each file that names it is answered.
+    await expect(args.shell.declineServers).toHaveBeenCalledWith(['the-text-of-mcp-json', 'the-text-of-opencode-json']);
     await expect(page.queryByRole('button', { name: 'Remove jira' })).toBeNull();
   },
 };
@@ -654,6 +657,7 @@ export const RecommendsMore: Story = {
     await expect(page.getByText('The project names 12 more, which this page does not show.')).toBeVisible();
     await expect(page.getByText(/^The project names them in the files \.mcp\.json and \.vscode\/mcp\.json\. None of them starts unless you add it\./)).toBeVisible();
     await expect(page.getByText(/^The file opencode\.json in the project folder may name MCP servers\./)).toBeVisible();
+    await expect(page.getByText('The page asks again once one of the files has changed.')).toBeVisible();
     // The whole of what is there is in view, and nothing of it has to be scrolled.
     for (const command of box(canvasElement)!.querySelectorAll('li > code')) await expect(command.scrollWidth).toBeLessThanOrEqual(command.clientWidth);
     // One that is added stands in the place of the kept one, once.

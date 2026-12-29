@@ -68,7 +68,7 @@ Then **Start session** keeps these eight things and starts a session. The next l
 
 - **What would run** is on the page: the program and its arguments, or the address of a server that is reached over the network. The values and the headers that the project gives a server may be keys, so the page shows only their names.
 - **Add** puts the server beside your own on this page. From then on it is like one that you pasted: **Start session** tries it, and then keeps it. Nothing of such a file starts or is kept before you add it.
-- **Not now** hides what the page still offers. The app remembers that for this text of the file, and asks again when the file has changed.
+- **Not now** hides what the page still offers. The app remembers that for this text of each file that names the server, and asks again when such a file has changed.
 - A session that starts without the setup page, with New Session for example, says at its beginning which servers the project recommends. Settings… shows them.
 - **The text that you saw is the one that counts.** Anyone who can change the project can change such a file, and so can the model. When the file has another text by the time you start, no session starts, and the page tells you to choose the folder again.
 - **The page says what it does not show.** A character that cannot be seen has a code in its place. Of a very long command the page says how much is missing. It also says when a server would take the place of one of yours.

@@ -145,15 +145,17 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     e.preventDefault();
     void ask();
   };
+  /** They come between the fields once the shell has read the files. A press that was meant for what stood there answers nothing. */
+  const isRead = () => performance.now() - offeredAt.current >= CONFIRM_AFTER_MS;
   const add = (server: RecommendedServer) => {
-    // They come between the fields once the shell has read the files. A press that was meant for what stood there adds none.
-    if (performance.now() - offeredAt.current < CONFIRM_AFTER_MS) return;
+    if (!isRead()) return;
     happen({ kind: 'add-server', server });
     unfold(true);
   };
   /** The person adds none of the servers that the page still offers, and is asked about them again once their file has changed. */
   const decline = () => {
-    const digests = new Set(offers(now.current).map(({ digest }) => digest));
+    if (!isRead()) return;
+    const digests = new Set(offers(now.current).flatMap(({ digest, copies }) => [digest, ...copies]));
     shell.declineServers([...digests]).then(
       () => {
         happen({ kind: 'decline-servers' });
@@ -429,6 +431,7 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
               <button type="button" onClick={onDecline}>
                 Not now
               </button>
+              <span className="ex-setup__hint">{files.length === 1 ? 'The page asks again once the file has changed.' : 'The page asks again once one of the files has changed.'}</span>
             </div>
           ) : null}
         </>

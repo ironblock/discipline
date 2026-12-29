@@ -247,8 +247,25 @@ test('the keyboard goes on after a kept MCP server is removed: at the next one, 
   expect(tries).toEqual([]);
 });
 
+test('“Not now” takes no press that was meant for what stood there before', async () => {
+  let came = 0;
+  const declined: number[] = [];
+  const server: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'a-digest', copies: [], runs: 'jira-mcp', network: false, folder: null, values: '', headers: '', cut: 0, replaces: false };
+  await mount(async () => LISTED, {
+    recommended: async () => ((came = performance.now()), { servers: [server], more: 0, unread: [] }),
+    declineServers: async () => void declined.push(performance.now()),
+  });
+  await expect.poll(focused).toBe('Choose…');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => document.querySelectorAll('.ex-setup__recommended li').length).toBe(1);
+  await userEvent.keyboard('{Tab}{Tab}');
+  expect(focused()).toBe('Not now');
+  await expect.poll(async () => (await userEvent.keyboard('{Enter}'), document.querySelector('.ex-setup__recommended'))).toBeNull();
+  expect(declined[0]! - came).toBeGreaterThanOrEqual(CONFIRM_AFTER_MS);
+});
+
 test('a press adds the one MCP server of the project that it was meant for, and no other', async () => {
-  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0, replaces: false });
+  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', copies: [], runs: `${name}-mcp`, network: false, folder: null, values: '', headers: '', cut: 0, replaces: false });
   const declined: (readonly string[])[] = [];
   let came = 0;
   await mount(async () => LISTED, {

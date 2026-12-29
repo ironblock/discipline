@@ -69,6 +69,9 @@ struct Offer {
     name: String,
     file: &'static str,
     digest: String,
+    /// The digests of the other files that name the very same one. "Not now" is said to
+    /// them too, or the next page would offer it from there.
+    copies: Vec<String>,
     server: Server,
     /// The person has another one of that name, which it would take the place of. It may
     /// be one that is off.
@@ -290,14 +293,20 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
             };
             let own = kept.get(name).and_then(Server::of);
             let own = own.is_some_and(|own| own.runs_as(&server));
-            let mut offered = all.servers.iter().filter(|other| other.name == *name);
-            if own || offered.any(|other| other.server == server) {
+            if own {
+                continue;
+            }
+            let mut offered = all.servers.iter_mut();
+            let copy = offered.find(|other| other.name == *name && other.server == server);
+            if let Some(copy) = copy {
+                copy.copies.push(found.digest.clone());
                 continue;
             }
             all.servers.push(Offer {
                 name: name.clone(),
                 file,
                 digest: found.digest.clone(),
+                copies: Vec::new(),
                 server,
                 replaces: kept.contains_key(name),
             });
@@ -314,6 +323,7 @@ impl Recommended {
             told["name"] = json!(offer.name);
             told["file"] = json!(offer.file);
             told["digest"] = json!(offer.digest);
+            told["copies"] = json!(offer.copies);
             told["replaces"] = json!(offer.replaces);
             told
         });
@@ -560,6 +570,28 @@ mod tests {
         assert_eq!(there.count(), 3, "nothing is written in the project");
     }
 
+    /// What two files name is offered once, and a "Not now" answers both. One of them that
+    /// changes is asked about again.
+    #[test]
+    fn not_now_answers_every_file_that_names_the_server() {
+        let scratch = Scratch::new("copies");
+        scratch.write(".mcp.json", JIRA);
+        let in_vs_code = JIRA.replace("mcpServers", "servers");
+        scratch.write(".vscode/mcp.json", &in_vs_code);
+        scratch.write("opencode.json", &JIRA.replace("mcpServers", "mcp"));
+        let told = scratch.told();
+        let servers = told["servers"].as_array().expect("servers");
+        assert_eq!(servers.len(), 1);
+        let copies = servers[0]["copies"].as_array().expect("copies");
+        assert_eq!(copies.len(), 2);
+        let answered = copies.iter().chain([&servers[0]["digest"]]);
+        let answered = answered.map(|digest| digest.as_str().expect("a digest").to_owned());
+        decline(&scratch.config(), answered.collect()).expect("kept");
+        assert!(scratch.asks(None).names().is_empty());
+        scratch.write(".vscode/mcp.json", &format!("{in_vs_code}\n"));
+        assert_eq!(scratch.told()["servers"][0]["file"], ".vscode/mcp.json");
+    }
+
     /// The page shows the program with all that it is given, but the values that may be
     /// keys. These it has by their names.
     #[test]
@@ -587,11 +619,11 @@ mod tests {
                 {"name": "here", "file": file, "digest": digest,
                     "runs": "docker run -e TOKEN \"two words\" \"\"", "network": false,
                     "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0,
-                    "replaces": false},
+                    "copies": [], "replaces": false},
                 {"name": "there", "file": file, "digest": digest,
                     "runs": "https://there.test/mcp", "network": true,
                     "folder": null, "values": "", "headers": "Authorization", "cut": 0,
-                    "replaces": false},
+                    "copies": [], "replaces": false},
             ])
         );
     }

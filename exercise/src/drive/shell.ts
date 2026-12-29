@@ -39,6 +39,8 @@ export interface RecommendedServer {
   /** The file, by its path in the project folder, and the digest of its text. What is added is taken from that text alone. */
   readonly file: string;
   readonly digest: string;
+  /** The digests of the other files that name the very same server. */
+  readonly copies: readonly string[];
   /** The program with its arguments, or the address of one that is reached over the `network`. */
   readonly runs: string;
   readonly network: boolean;
