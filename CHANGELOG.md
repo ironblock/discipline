@@ -4,6 +4,10 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Changed
+
+- The advice beside the level of effort names no level any more. It says what a lower one gains, and that the model may skip steps there. Before, it said to try `low` first on a small context window. ([#1192](https://github.com/ironblock/discipline/issues/1192))
+
 ## [0.6.1] - 2026-12-28
 
 This version mends five faults and adds nothing. The main one: Stop now works at once when your model server is asleep or out of reach.
