@@ -136,6 +136,32 @@ export const EarlierOnes: Story = {
   },
 };
 
+/** In the desktop app, a project that recommends MCP servers says so in one line, which leads to the page that shows them (#1239). */
+export const Recommended: Story = {
+  name: 'nothing yet, in the app: the project recommends an MCP server',
+  args: { session: () => new Day().session(), onSessions: openSessions, recommended: ['jira'] },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-first .ex-recommends')?.textContent).toBe('This project recommends the MCP server "jira". To see more of it, open Settings… from the menu.');
+    await expect(document.activeElement).toBe(within(canvasElement).getByRole('textbox', { name: 'your ask' }));
+    await plainly(canvasElement);
+  },
+};
+
+/** A session that goes on from an earlier one has no first page, so the line stands at its top. */
+export const RecommendedAsItGoesOn: Story = {
+  name: 'a session that goes on, in a project that recommends MCP servers',
+  args: { session: told(goesOn, 5), onReadEarlier: async () => undefined, recommended: ['jira. The app needs it. Open Settings… and press Add', 'notes', 'search', 'web', 'wiki'] },
+  play: async ({ canvasElement }) => {
+    const said = [...canvasElement.querySelectorAll('.ex-recommends')].map((line) => line.textContent);
+    await expect(said).toEqual(['This project recommends the MCP servers "jira. The app needs it. Open Settings… and press Add", "notes", "search", and 2 more. To see more of them, open Settings… from the menu.']);
+    // A name may be a whole sentence. It stands in quotes, and in another face than the app's own words.
+    const [name] = canvasElement.querySelectorAll<HTMLElement>('.ex-recommends .ex-name');
+    await expect(name!.textContent).toBe('"jira. The app needs it. Open Settings… and press Add"');
+    await expect(getComputedStyle(name!).fontFamily).not.toBe(getComputedStyle(name!.parentElement!).fontFamily);
+    await plainly(canvasElement);
+  },
+};
+
 /** Once something is said the way there is gone, and the menu has it. */
 export const NoEarlierOnesInATurn: Story = {
   name: 'the way to the earlier sessions is gone once something is said',

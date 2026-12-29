@@ -1691,19 +1691,30 @@ mod tests {
     }
 
     /// The desktop app reads a block too, for the names that it shows and to add
-    /// one to another (`servers_in` in `exercise/src-tauri/src/setup.rs`). A test
-    /// there reads the same examples.
+    /// one to another (`servers_in` in `exercise/src-tauri/src/setup.rs`), and to
+    /// show what a server of a project's file runs (`Server::of` in
+    /// `recommended.rs` there). Tests there read the same examples.
     #[test]
     fn each_example_names_the_servers_that_are_on() {
         let examples = include_str!("../../tests/fixtures/mcp-blocks.json");
         let examples: Vec<Value> = serde_json::from_str(examples).expect("the examples");
         for example in examples {
             let text = example["text"].as_str().expect("a text");
-            let names = named(text).ok().map(|servers| {
-                let names = servers.into_iter().map(|server| server.name);
+            let servers = named(text).ok();
+            let names = servers.as_ref().map(|servers| {
+                let names = servers.iter().map(|server| server.name.as_str());
                 names.collect::<Vec<_>>()
             });
             assert_eq!(json!(names), example["servers"], "{text}");
+            // The program with its arguments, and nothing for one that no session starts.
+            let runs = |server: &Named| {
+                let program = Some(server.program.clone()).filter(|_| server.unusable.is_none());
+                let words = program.into_iter().chain(server.arguments.clone());
+                words.collect::<Vec<_>>()
+            };
+            let runs: Vec<_> = servers.iter().flatten().map(runs).collect();
+            let said = example.get("runs").cloned().unwrap_or(json!([]));
+            assert_eq!(json!(runs), said, "{text}");
         }
     }
 

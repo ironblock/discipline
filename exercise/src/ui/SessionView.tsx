@@ -23,7 +23,7 @@ import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
-import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
+import { First, PlainBlock, PlainHeader, PlainRefill, PlainWaiting, RecommendsLine, ServerGone, Status, TakenBack, TurnCame, useBeside, WhatNext } from './Plain.tsx';
 import { roomMade, serversThere, TRY_THEM, undoableIn } from './plain.ts';
 import { wiringOf } from './prefs.ts';
 import { usePlain, usePrefs } from './Prefs.tsx';
@@ -62,6 +62,8 @@ export interface SessionViewProps {
   readonly onReadEarlier?: () => Promise<void>;
   /** Shows the list of the kept sessions. Absent: the page has no way to it, or none is kept. */
   readonly onSessions?: () => Promise<void>;
+  /** The names of the MCP servers that the project recommends and that the person has not added: the desktop app's. */
+  readonly recommended?: readonly string[];
   /** A recording plays here, which takes no message: the plain page has no box then. */
   readonly playing?: boolean;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
@@ -112,7 +114,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, onSessions, playing = false, follow = false, approving = NOTHING_WAITS, files, wrapPreview, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, onSessions, recommended = [], playing = false, follow = false, approving = NOTHING_WAITS, files, wrapPreview, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -733,6 +735,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             <div className="ex-stage" ref={stage}>
               <div className="ex-trunk">
                 {session.goesOnFrom ? <GoesOn from={session.goesOnFrom} {...(onReadEarlier ? { onRead: onReadEarlier } : {})} /> : null}
+                {plain && session.goesOnFrom && recommended.length > 0 ? <RecommendsLine names={recommended} /> : null}
                 {session.servers.map((server) => {
                   if (server.failed === undefined) return null;
                   const missing = { ...server, failed: server.failed };
@@ -759,7 +762,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     {plain ? (
                       // A server that has stopped by then is said over it.
                       era.index === 0 && era.nodes.every((node) => node.kind === 'server') && session.state === 'awaiting' && !session.goesOnFrom ? (
-                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} {...(onSessions ? { onSessions } : {})} />
+                        <First files={composer?.paths !== undefined} commands={composer?.slashCommands !== undefined} shell={composer?.tangents === true} servers={serversThere(session.servers)} recommended={recommended} {...(onSessions ? { onSessions } : {})} />
                       ) : null
                     ) : era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' ? (
                       <>

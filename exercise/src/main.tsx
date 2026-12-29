@@ -74,13 +74,16 @@ async function mount(): Promise<void> {
   }
 
   const onSessions = toSessions(window.location.search);
+  // The page says so from its first moment or not at all, since nothing on it moves by itself. A slow disk holds it up for a second at most.
+  const late = new Promise<readonly string[]>((resolve) => setTimeout(resolve, 1000, []));
+  const recommended = web ? await Promise.race([nativeShell().recommendedNames().catch(() => []), late]) : [];
   createRoot(root!).render(
     <StrictMode>
       <Preferred overrides={overrides}>
         {/* The macOS shell's overlay title bar: the traffic lights' edge it measured (`?titlebar=`); none in a browser. */}
         <Titlebar.Provider value={titlebarInset(window.location.search)}>
           {/* A shell that holds the credential keeps the session, and the one that it goes on from. */}
-          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(onSessions ? { onSessions } : {})} {...(recording ? { recording } : {})} />
+          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(onSessions ? { onSessions } : {})} recommended={recommended} {...(recording ? { recording } : {})} />
         </Titlebar.Provider>
       </Preferred>
     </StrictMode>,

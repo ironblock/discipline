@@ -1,4 +1,4 @@
-import type { Entered, Kept, Models, Offered, Tried } from '../drive/shell.ts';
+import type { Added, Entered, Kept, Models, Offered, Recommended, RecommendedServer, Tried } from '../drive/shell.ts';
 
 /**
  * What the setup page's fields hold, and what each thing that happens does to them (`Setup.tsx` draws it). Pure, so
@@ -25,6 +25,9 @@ export interface Fields {
   /** The names of the servers that are kept, and of those that were removed on this page. */
   readonly keptServers: readonly string[];
   readonly removed: readonly string[];
+  /** What the files of that folder recommend, and the servers of it that the person has added on this page. */
+  readonly recommended: Recommended;
+  readonly added: readonly RecommendedServer[];
   /** What came of a try of all of them, in that folder and beside that window. */
   readonly tried: Trying;
 }
@@ -45,6 +48,8 @@ export type Trying =
   | { readonly state: 'trying'; readonly ask: symbol; readonly at: 'waits' | 'runs' | 'ends' }
   | { readonly state: 'tried'; readonly said: Tried };
 
+const NOTHING: Recommended = { servers: [], more: 0, unread: [] };
+
 export const EMPTY: Fields = {
   folder: null,
   endpoint: '',
@@ -59,6 +64,8 @@ export const EMPTY: Fields = {
   servers: '',
   keptServers: [],
   removed: [],
+  recommended: NOTHING,
+  added: [],
   tried: { state: 'not-tried' },
 };
 
@@ -76,6 +83,11 @@ export type Happening =
   | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models }
   | { readonly kind: 'servers'; readonly servers: string }
   | { readonly kind: 'remove-server'; readonly name: string }
+  /** `folder` is the one that was looked in. */
+  | { readonly kind: 'recommended'; readonly folder: string; readonly said: Recommended }
+  | { readonly kind: 'add-server'; readonly server: RecommendedServer }
+  /** None of those that are still offered. */
+  | { readonly kind: 'decline-servers' }
   | { readonly kind: 'trying'; readonly ask: symbol }
   | { readonly kind: 'try-runs' }
   | { readonly kind: 'stop-trying' }
@@ -88,7 +100,7 @@ export type Happening =
  */
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
   const next = changed(now, happening);
-  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && (next.contextWindow === now.contextWindow || next.tried.state === 'trying');
+  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.added === now.added && next.folder === now.folder && (next.contextWindow === now.contextWindow || next.tried.state === 'trying');
   return same ? next : { ...next, tried: { state: 'not-tried' } };
 }
 
@@ -109,8 +121,9 @@ function changed(now: Fields, happening: Happening): Fields {
         keptServers: servers,
       };
     }
+    // What was added came from the files of the folder before.
     case 'folder':
-      return { ...now, folder: happening.folder };
+      return { ...now, folder: happening.folder, recommended: NOTHING, added: EMPTY.added };
     // What a server said, it said for that address and that key.
     case 'endpoint':
       return { ...unsaid(now), endpoint: happening.endpoint };
@@ -141,7 +154,15 @@ function changed(now: Fields, happening: Happening): Fields {
     }
     case 'servers':
       return { ...now, servers: happening.servers };
+    case 'recommended':
+      return happening.folder === now.folder ? { ...now, recommended: happening.said } : now;
+    case 'add-server':
+      return { ...now, added: [...now.added.filter(({ name }) => name !== happening.server.name), happening.server] };
+    case 'decline-servers':
+      return { ...now, recommended: { ...NOTHING, unread: now.recommended.unread } };
     case 'remove-server':
+      // One that was added goes first, and leaves the kept one whose place it took.
+      if (now.added.some(({ name }) => name === happening.name)) return { ...now, added: now.added.filter(({ name }) => name !== happening.name) };
       return { ...now, keptServers: now.keptServers.filter((name) => name !== happening.name), removed: [...now.removed, happening.name] };
     case 'trying':
       return { ...now, tried: { state: 'trying', ask: happening.ask, at: 'waits' } };
@@ -193,8 +214,23 @@ export function keyOf(fields: Fields): string | null {
 }
 
 /** Whether the session is to start with any MCP server. */
-export function hasServers({ servers, keptServers }: Fields): boolean {
-  return servers.trim() !== '' || keptServers.length > 0;
+export function hasServers(fields: Fields): boolean {
+  return fields.servers.trim() !== '' || ownServers(fields).length > 0;
+}
+
+/** The names of the person's own servers: those that are kept, and those that they have added on this page. */
+export function ownServers({ keptServers, added }: Fields): readonly string[] {
+  return [...new Set([...keptServers, ...added.map(({ name }) => name)])];
+}
+
+/** The servers that the project recommends and that the person has not added yet. */
+export function offers({ recommended, added }: Fields): readonly RecommendedServer[] {
+  return recommended.servers.filter((server) => !added.includes(server));
+}
+
+/** The servers that were added, as the shell takes them. */
+export function addedOf({ added }: Fields): Added {
+  return Object.fromEntries(added.map(({ name, digest }) => [name, digest]));
 }
 
 /** Whether a session can start with the servers as a try left them. One that does not start takes nothing with it. */
@@ -236,7 +272,7 @@ export function isSameStart(then: Fields, now: Fields): boolean {
 export function entered(fields: Fields): Entered {
   const { endpoint, model, contextWindow, effort, askFirst, servers, removed } = fields;
   const late = fields.tried.state === 'tried' && fields.tried.said.ok ? fields.tried.said.late : undefined;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, askFirst, servers, removed, ...(late ? { without: late } : {}) };
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, askFirst, servers, removed, ...(fields.added.length > 0 ? { added: addedOf(fields) } : {}), ...(late ? { without: late } : {}) };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

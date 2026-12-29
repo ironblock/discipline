@@ -143,7 +143,10 @@ this file keeps no recipe of its own.
 **The desktop app** (`src-tauri/`) is this page in a native window, and it
 starts `serve` itself. On its first launch it asks for a project folder and a
 model server, and it takes the MCP servers whose tools the model should have. A switch
-there has a session ask the person before the model does something.
+there has a session ask the person before the model does something. When a file of the
+project names MCP servers, the app shows what they would run, and starts none that the
+person has not added.
+
 [`src-tauri/README.md`](src-tauri/README.md) says how to build it, what its
 menu does, and where it keeps settings, keys and sessions. It lists the
 sessions that it kept, opens an old one to read, and goes on with one in a new
@@ -166,7 +169,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it for a person, the server, and the first short text that it was given. It
   opens to all that it was given and what it gave. The first page of a session
   says whose tools the model can use beside its own. In the desktop app it leads
-  to the sessions that the app has kept.
+  to the sessions that the app has kept. It also names the MCP servers that the
+  project recommends there, until the person has answered.
   Under a finished turn stands which files it changed. `Details`, at
   the top, opens the page that shows how all of it was done, and
   `close details` goes back. The block that the person reads stays where it

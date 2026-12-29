@@ -10,7 +10,10 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     expect(await shell.kept()).toBe('answer');
     await shell.chooseFolder();
     await shell.listModels('http://localhost:8000/v1', null);
-    await shell.tryServers('{}', ['notes'], '131072');
+    await shell.recommended();
+    await shell.recommendedNames();
+    await shell.declineServers(['a-digest']);
+    await shell.tryServers('{}', ['notes'], { jira: 'a-digest' }, '131072');
     await shell.stopTrying();
     await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '{}', removed: ['notes'] });
     await shell.openSettings();
@@ -29,7 +32,10 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
       ['kept_setup'],
       ['choose_folder'],
       ['list_models', { endpoint: 'http://localhost:8000/v1', key: null }],
-      ['try_servers', { servers: '{}', removed: ['notes'], contextWindow: '131072' }],
+      ['recommended_servers'],
+      ['recommended_names'],
+      ['decline_servers', { digests: ['a-digest'] }],
+      ['try_servers', { servers: '{}', removed: ['notes'], added: { jira: 'a-digest' }, contextWindow: '131072' }],
       ['stop_trying'],
       ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '{}', removed: ['notes'] }],
       ['open_settings'],

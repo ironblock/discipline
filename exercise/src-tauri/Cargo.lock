@@ -984,6 +984,7 @@ dependencies = [
  "objc2-app-kit",
  "security-framework",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

@@ -228,6 +228,19 @@
   font: 22px / 1.4 var(--face-sans);
 }
 
+/* What the project recommends, where a session goes on and has no first page. */
+.ex-recommends {
+  margin: 0 0 1rem;
+  color: var(--ink-muted);
+}
+
+/* A name is the project's word, and not the app's. */
+.ex-recommends .ex-name {
+  color: var(--ink);
+  font: 13px / 1.4 var(--font-tool);
+  overflow-wrap: anywhere;
+}
+
 /* The way to the sessions before this one, apart from what is said of this one. */
 .ex-earlier-sessions {
   margin-top: 1.4rem;

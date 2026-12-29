@@ -2,12 +2,13 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
 import { nativeShell } from '../drive/shell.ts';
-import type { Kept, Models, Shell, Tried } from '../drive/shell.ts';
+import type { Kept, Models, Recommended, RecommendedServer, Shell, Tried } from '../drive/shell.ts';
 import { ShellPages } from '../ui/ShellPages.tsx';
+import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
 import { contrast } from './contrast.ts';
 
 /** The first launch: nothing is kept, and there is no session to go back to. */
-const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], back: false, instead: null };
+const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, askFirst: false, keyFor: null, servers: [], serversUnread: null, back: false, instead: null };
 
 /** Settings…, opened over a session. */
 const FILLED: Kept = {
@@ -19,6 +20,7 @@ const FILLED: Kept = {
   askFirst: false,
   keyFor: 'http://localhost:8000',
   servers: [],
+  serversUnread: null,
   back: true,
   instead: null,
 };
@@ -48,6 +50,8 @@ const shellWith = (kept: Kept, said: Models | Promise<Models> = LISTED, over: Pa
   kept: fn(async () => kept),
   chooseFolder: fn(async () => '~/projects/my-app'),
   listModels: fn(async () => said),
+  recommended: fn(async (): Promise<Recommended> => ({ servers: [], more: 0, unread: [] })),
+  declineServers: fn(async () => {}),
   tryServers: fn(async () => STARTED),
   stopTrying: fn(async () => {}),
   start: fn(async () => true),
@@ -349,7 +353,7 @@ export const Servers: Story = {
     await expect(page.getByText(/The model uses its tools without asking you\. Add only servers that you trust\.$/)).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
     await expect(await page.findByText('Both servers start.')).toBeVisible();
-    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, [], '131072');
+    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, [], {}, '131072');
     await expect(page.getByText('Their tools add about 502 tokens to every request. The context window has room for about 9,100.')).toBeVisible();
     await expect([...canvasElement.querySelectorAll('.ex-setup__servers summary')].map((line) => line.textContent)).toEqual(['notes: 2 tools, about 412 tokens', 'web: 1 tool, about 90 tokens']);
     await expect(page.getByText('Delete all notes')).not.toBeVisible();
@@ -538,11 +542,209 @@ export const ServersKept: Story = {
     await userEvent.click(field);
     await userEvent.paste(BLOCK);
     await userEvent.click(page.getByRole('button', { name: 'Try the servers' }));
-    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, ['web'], '131072');
+    await expect(args.shell.tryServers).toHaveBeenCalledWith(BLOCK, ['web'], {}, '131072');
     await page.findByRole('combobox', { name: 'Model' });
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
     await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: BLOCK, removed: ['web'] }));
     await expect(args.shell.tryServers).toHaveBeenCalledOnce();
+  },
+};
+
+/** A server that a file of the project names, as the shell tells of it. */
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, cwd: null, project: null, replaces: false };
+/** A shell whose project recommends SERVERS. */
+const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
+  shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
+/** Add the server NAME of the project. No press counts before a person could read what it adds. */
+async function add(root: HTMLElement, name: string): Promise<void> {
+  const button = await within(root).findByRole('button', { name: `Add "${name}"` });
+  await new Promise((resolve) => setTimeout(resolve, CONFIRM_AFTER_MS));
+  await userEvent.click(button);
+  await expect(within(root).getByRole('button', { name: `"${name}" is added` })).toHaveAttribute('aria-disabled', 'true');
+}
+/** What the page says of the servers that the project recommends. */
+const box = (root: HTMLElement) => root.querySelector<HTMLElement>('.ex-setup__recommended');
+
+/** The project recommends an MCP server (#1239): the page names it and shows what it would run. Nothing of it is tried or started before the person has added it. */
+export const Recommends: Story = {
+  name: 'MCP servers: the chosen project recommends one, and it is the person’s once they add it',
+  args: { shell: recommending(NOTHING, [JIRA]) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('button', { name: 'Choose…' });
+    await expect(args.shell.recommended).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole('button', { name: 'Choose…' }));
+    await waitFor(async () => expect(box(canvasElement)?.querySelector('p')?.textContent).toBe('This project recommends the MCP server "jira".'));
+    await expect(page.getByText('npx -y jira-mcp --site https://my-team.test')).toBeVisible();
+    await expect(box(canvasElement)!.textContent).toContain('The project gives it values for JIRA_TOKEN, JIRA_USER, which are not shown here. Such a value can be a key, and it can also change what the program does. You find them in .mcp.json.');
+    await expect(box(canvasElement)!.textContent).toContain('The project names it in the file .mcp.json. It does not start unless you add it.');
+    await expect(box(canvasElement)!.textContent).toContain('It starts with every session, in every project.');
+    for (const line of box(canvasElement)!.querySelectorAll('p, code, b')) await expect(contrast(line)).toBeGreaterThan(4.5);
+    await ask(canvasElement);
+    await userEvent.selectOptions(await page.findByRole('combobox', { name: 'Model' }), 'my-model');
+    // It is none of the person's own yet, so there is none to try, and a session starts without it.
+    await expect(page.queryByRole('button', { name: 'Try the servers' })).toBeNull();
+    await add(canvasElement, 'jira');
+    await expect(page.queryByRole('button', { name: 'Not now' })).toBeNull();
+    await expect(within(box(canvasElement)!).getByRole('status').textContent).toBe('You added "jira". See MCP servers below. It is kept once you start a session from this page.');
+    await expect(page.getByRole('button', { name: 'Remove jira' })).toBeVisible();
+    await expect(args.shell.tryServers).not.toHaveBeenCalled();
+    await expect(args.shell.start).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole('button', { name: 'Start session' }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith(expect.objectContaining({ servers: '', removed: [], added: { jira: 'the-text-of-mcp-json' } })));
+    await expect(args.shell.tryServers).toHaveBeenCalledWith('', [], { jira: 'the-text-of-mcp-json' }, '131072');
+  },
+};
+
+/** Settings… opens on the project of the session, so the servers that it recommends are there at once. A start says nothing of one that was not added. */
+export const RecommendsInSettings: Story = {
+  name: 'MCP servers: the project recommends one, in settings, and a session starts without it',
+  args: { shell: recommending(FILLED, [JIRA]) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(box(canvasElement)?.querySelector('p')?.textContent).toBe('This project recommends the MCP server "jira".'));
+    await page.findByRole('combobox', { name: 'Model' });
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '131072', effort: 'low', askFirst: false, servers: '', removed: [] });
+    await expect(args.shell.tryServers).not.toHaveBeenCalled();
+  },
+};
+
+export const RecommendsInLight: Story = { ...Recommends, name: 'MCP servers: the project recommends one, in light', globals: { mode: 'light' } };
+
+/** "Not now": the shell keeps that for the text of the file, and the page says no more of it. */
+export const RecommendedNotNow: Story = {
+  name: 'MCP servers: the person does not add what the project recommends',
+  args: { shell: recommending(FILLED, [{ ...JIRA, copies: ['the-text-of-opencode-json'] }, { ...JIRA, name: 'web', runs: 'web-mcp', values: '' }]) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(box(canvasElement)?.querySelector('p')?.textContent).toBe('This project recommends the MCP servers "jira" and "web".'));
+    await expect(page.getByText('The page asks again once the file has changed.')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, CONFIRM_AFTER_MS));
+    await userEvent.click(page.getByRole('button', { name: 'Not now' }));
+    await waitFor(async () => expect(box(canvasElement)).toBeNull());
+    // Each file that names it is answered.
+    await expect(args.shell.declineServers).toHaveBeenCalledWith(['the-text-of-mcp-json', 'the-text-of-opencode-json']);
+    await expect(page.queryByRole('button', { name: 'Remove jira' })).toBeNull();
+  },
+};
+
+/** What the page does not show of a server it says, and so it says that one would take the place of the person's own. Markup in a file is text. */
+export const RecommendsMore: Story = {
+  name: 'MCP servers: the project recommends some of each kind, and the page says what it does not show',
+  args: {
+    shell: recommending(
+      { ...FILLED, servers: ['notes'] },
+      [
+        { ...JIRA, name: 'long', runs: `sh -c "${' '.repeat(40)}<b>echo</b> \u{202e}${'x'.repeat(200)}`, folder: 'tools', values: '', cut: 2_345 },
+        { ...JIRA, name: 'notes', runs: 'notes-mcp', values: '', replaces: true },
+        { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', kind: 'network', runs: '{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}', values: '', headers: 'Authorization' },
+        { ...JIRA, name: 'wiki', kind: 'unread', runs: '', values: '' },
+      ],
+      {},
+      { more: 12, unread: ['The file opencode.json in the project folder may name MCP servers. The app cannot read it, because it is not valid JSON. A comment in it is enough for that.'] },
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(box(canvasElement)?.querySelector('p')?.textContent).toBe('This project recommends the MCP servers "long", "notes", "web", and "wiki".'));
+    const said = [...box(canvasElement)!.querySelectorAll('li')].map((one) => one.textContent);
+    await expect(said[0]).toContain('It starts in the folder tools.');
+    await expect(said[0]).toContain('<b>echo</b> \u{202e}');
+    await expect(said[0]).toContain('2,345 more characters are not shown here. Read .mcp.json before you add this server.');
+    await expect(said[1]).toContain('You have another server with this name. If you add this one, it takes the place of yours, and the values that yours has, such as keys, are gone.');
+    // No session starts these, so there is nothing to add.
+    await expect(said[2]).toBe(
+      '"web"It is reached over the network, and a session starts only programs that run here. To have it, paste this into the field for MCP servers below:{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}This block leaves out the headers that the project gives: Authorization. Their values can be keys. You find them in .vscode/mcp.json.',
+    );
+    await expect(said[3]).toBe('"wiki"The app cannot read what .mcp.json says of it, so no session can start it.');
+    await expect(page.queryByRole('button', { name: 'Add "web"' })).toBeNull();
+    await expect(page.queryByRole('button', { name: 'Add "wiki"' })).toBeNull();
+    await expect(page.getByText('The project names 12 more, which this page does not show.')).toBeVisible();
+    await expect(page.getByText(/^The project names them in the files \.mcp\.json and \.vscode\/mcp\.json\. None of them starts unless you add it\./)).toBeVisible();
+    await expect(page.getByText(/^The file opencode\.json in the project folder may name MCP servers\./)).toBeVisible();
+    await expect(page.getByText('The page asks again once one of the files has changed.')).toBeVisible();
+    // The whole of what is there is in view, and nothing of it has to be scrolled.
+    for (const command of box(canvasElement)!.querySelectorAll('li > code')) await expect(command.scrollWidth).toBeLessThanOrEqual(command.clientWidth);
+    // One that is added stands in the place of the kept one, once.
+    await add(canvasElement, 'notes');
+    await expect([...canvasElement.querySelectorAll('.ex-setup__kept b')].map((name) => name.textContent)).toEqual(['notes']);
+    await userEvent.click(page.getByRole('button', { name: 'Not now' }));
+    // What was added stays, and so does the sentence about the file that cannot be read.
+    await waitFor(async () => expect(page.queryByRole('button', { name: 'Not now' })).toBeNull());
+    await expect(args.shell.declineServers).toHaveBeenCalledWith(['the-text-of-mcp-json', 'another']);
+    await expect(within(box(canvasElement)!).getByRole('status').textContent).toMatch(/^You added "notes"\./);
+    await expect(page.getByText(/^The file opencode\.json/)).toBeVisible();
+  },
+};
+
+/** A server whose name cannot be shown is counted, also where there is nothing beside it. */
+export const RecommendsNoneToShow: Story = {
+  name: 'MCP servers: the project names some that the page cannot show',
+  args: { shell: recommending(FILLED, [], {}, { more: 2 }) },
+  play: async ({ canvasElement }) => {
+    await expect(await within(canvasElement).findByText('The project names 2 MCP servers that this page cannot show.')).toBeVisible();
+    await expect(within(canvasElement).queryByRole('button', { name: 'Not now' })).toBeNull();
+  },
+};
+
+/** Where no server of the project can be added, the page says nothing of what an added one may do. */
+export const RecommendsOverTheNetwork: Story = {
+  name: 'MCP servers: the project recommends one that is reached over the network',
+  args: { shell: recommending(FILLED, [{ ...JIRA, name: 'docs', kind: 'network', runs: '{"docs": {"command": "npx", "args": ["-y", "mcp-remote", "THE ADDRESS"]}}', values: '' }]) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText(/^It is reached over the network, .* below, with its address from \.mcp\.json:$/)).toBeVisible();
+    await expect(page.getByText('The project names it in the file .mcp.json.')).toBeVisible();
+    await expect(box(canvasElement)!.textContent).not.toContain('leaves out');
+    await expect(page.queryByRole('button', { name: /^Add/ })).toBeNull();
+    await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible();
+  },
+};
+
+/** A server of a project may need the project folder, where other programs start it. The page says that this app does not, but for one that names a folder, and where the block is to change. */
+export const RecommendedFails: Story = {
+  name: 'MCP servers: one that was added needs the project folder, and does not start',
+  args: {
+    shell: recommending(FILLED, [{ ...JIRA, runs: 'python3 tools/jira.py --key ${input:key}' }, { ...JIRA, name: 'here', runs: 'python3 tools/here.py --docs /projects/my-app/docs', folder: '/projects/my-app', cwd: '"cwd": "/projects/my-app"', project: '/projects/my-app' }], {
+      tryServers: fn(async (): Promise<Tried> => ({
+        ok: true,
+        servers: [
+          { name: 'jira', failed: 'It stopped before it listed its tools.', said: "can't open file '/tmp/diet-servers-1/tools/jira.py'", unfilled: ['args'] },
+          { name: 'here', failed: 'It stopped before it listed its tools.' },
+        ],
+      })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await add(canvasElement, 'jira');
+    await add(canvasElement, 'here');
+    await page.findByRole('combobox', { name: 'Model' });
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(await page.findByText('No server starts.')).toBeVisible();
+    await expect(args.shell.start).not.toHaveBeenCalled();
+    const [jira, here] = [...canvasElement.querySelectorAll('.ex-setup__servers > li')].map((one) => one.textContent);
+    await expect(here).toBe(
+      'here: It stopped before it listed its tools.To change the block of this server, copy it from .mcp.json into the field above, and change it there.The cwd in it would be another folder in each project. So write this in its place: "cwd": "/projects/my-app"Nothing fills in ${workspaceFolder} there. So write the full path of this project in its place: /projects/my-app',
+    );
+    await expect(jira).not.toContain('in each project');
+    await expect(jira).toContain(
+      'Its block still has a placeholder in args. Nothing fills it in here, so write the value itself there.This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. To change the block of this server, copy it from .mcp.json into the field above, and change it there.',
+    );
+  },
+};
+
+/** The file of the person's own servers is broken. The page says so and names it, since a start would lose what is in it. */
+export const OwnServersUnread: Story = {
+  name: 'MCP servers: the file of the kept ones cannot be read',
+  args: { shell: shellWith({ ...FILLED, serversUnread: 'The app cannot read the file of your own MCP servers, /config/mcp.json.' }, LISTED, { start: fn(async () => Promise.reject('The app cannot read it.')) }) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const says = await page.findByRole('alert');
+    await expect(says).toBeVisible();
+    await expect(says.textContent).toBe('The app cannot read the file of your own MCP servers, /config/mcp.json.');
+    await expect(contrast(says)).toBeGreaterThan(4.5);
   },
 };
 
