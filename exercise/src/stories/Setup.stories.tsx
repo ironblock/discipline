@@ -577,6 +577,7 @@ export const Recommends: Story = {
     await expect(page.getByText('npx -y jira-mcp --site https://my-team.test')).toBeVisible();
     await expect(box(canvasElement)!.textContent).toContain('The project gives it values for JIRA_TOKEN, JIRA_USER. They may be keys, so they are not shown here. You find them in .mcp.json.');
     await expect(box(canvasElement)!.textContent).toContain('The project names it in the file .mcp.json. It does not start unless you add it.');
+    await expect(box(canvasElement)!.textContent).toContain('It starts with every session, in every project.');
     for (const line of box(canvasElement)!.querySelectorAll('p, code, b')) await expect(contrast(line)).toBeGreaterThan(4.5);
     await ask(canvasElement);
     await userEvent.selectOptions(await page.findByRole('combobox', { name: 'Model' }), 'my-model');
@@ -666,26 +667,32 @@ export const RecommendsMore: Story = {
   },
 };
 
-/** A server of a project may need the project folder, where other programs start it. The page says that this app does not, and where its block is to change. */
+/** A server of a project may need the project folder, where other programs start it. The page says that this app does not, but for one that names a folder, and where the block is to change. */
 export const RecommendedFails: Story = {
   name: 'MCP servers: one that was added needs the project folder, and does not start',
   args: {
-    shell: recommending(FILLED, [{ ...JIRA, runs: 'python3 ${workspaceFolder}/tools/jira.py' }], {
+    shell: recommending(FILLED, [{ ...JIRA, runs: 'python3 tools/jira.py --key ${input:key}' }, { ...JIRA, name: 'here', runs: 'python3 tools/here.py', folder: '/projects/my-app' }], {
       tryServers: fn(async (): Promise<Tried> => ({
         ok: true,
-        servers: [{ name: 'jira', failed: 'It stopped before it listed its tools.', said: "can't open file '/tmp/diet-servers-1/${workspaceFolder}/tools/jira.py'", unfilled: ['args'] }],
+        servers: [
+          { name: 'jira', failed: 'It stopped before it listed its tools.', said: "can't open file '/tmp/diet-servers-1/tools/jira.py'", unfilled: ['args'] },
+          { name: 'here', failed: 'It stopped before it listed its tools.' },
+        ],
       })),
     }),
   },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await add(canvasElement, 'jira');
+    await add(canvasElement, 'here');
     await page.findByRole('combobox', { name: 'Model' });
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(await page.findByText('The server does not start.')).toBeVisible();
+    await expect(await page.findByText('No server starts.')).toBeVisible();
     await expect(args.shell.start).not.toHaveBeenCalled();
-    await expect(canvasElement.querySelector('.ex-setup__servers')?.textContent).toContain(
-      'Its block still has a placeholder in args. Nothing fills it in here, so write the value itself there.This app starts a server in an empty folder, and not in the project folder. So a file of the project needs its full path. To change the block of this server, copy it from .mcp.json into the field above, and change it there.',
+    const [jira, here] = [...canvasElement.querySelectorAll('.ex-setup__servers > li')].map((one) => one.textContent);
+    await expect(here).toBe('here: It stopped before it listed its tools.To change the block of this server, copy it from .mcp.json into the field above, and change it there.');
+    await expect(jira).toContain(
+      'Its block still has a placeholder in args. Nothing fills it in here, so write the value itself there.This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. To change the block of this server, copy it from .mcp.json into the field above, and change it there.',
     );
   },
 };

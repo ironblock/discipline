@@ -73,7 +73,8 @@ Then **Start session** keeps these eight things and starts a session. The next l
 - **The text that you saw is the one that counts.** Anyone who can change the project can change such a file, and so can the model. When the file has another text by the time you start, no session starts, and the page tells you to choose the folder again.
 - **The page says what it does not show.** A character that cannot be seen has a code in its place. Of a very long command the page says how much is missing. It also says when a server would take the place of one of yours.
 - The app reads no file that a link brings in from outside the project folder, and none above 256 KB. It reads plain JSON alone. The page says so when it cannot read a file, for example because of a comment in it.
-- Other programs start such a server in the project folder, and this app starts it in an empty one. So a server does not start when it names a file of the project by a relative path or with `${workspaceFolder}`. The page then says how to give the full path.
+- **An added server starts with every session, in every project.** So the app keeps the project that it came from by its full path: in the place of `${workspaceFolder}`, and before a relative `cwd`. A block that you paste stays as it is.
+- Other programs start a server that names no `cwd` in the project folder, and this app starts it in an empty one. So such a server does not start when it names a file of the project by a relative path. The page then says how to give the full path.
 
 | menu | key | what it does |
 |---|---|---|

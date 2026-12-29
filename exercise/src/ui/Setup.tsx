@@ -417,7 +417,7 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
           </ul>
           {recommended.more > 0 ? <p className="ex-setup__hint">The project names {count(recommended.more)} more, which this page does not show.</p> : null}
           <p className="ex-setup__hint">
-            The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}. {one ? 'It does not start' : 'None of them starts'} unless you add it. An added server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. Add only servers that you trust.
+            The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}. {one ? 'It does not start' : 'None of them starts'} unless you add it. An added server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. It starts with every session, in every project. Add only servers that you trust.
           </p>
           {offers(fields).length > 0 ? (
             <div className="ex-setup__row">
@@ -546,7 +546,7 @@ function TriedServers({ tried, added, onStop }: { readonly tried: Trying; readon
       {servers.length > 0 ? (
         <ul className="ex-setup__servers">
           {servers.map((server) => (
-            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} from={added.find(({ name, network }) => name === server.name && !network)?.file} />
+            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} from={added.find(({ name, network }) => name === server.name && !network)} />
           ))}
         </ul>
       ) : null}
@@ -576,10 +576,11 @@ function outcome(servers: readonly TriedServer[]): string {
 
 /**
  * One MCP server as a try left it: with its tools to open, which are what a person allows the model, or with what it wrote,
- * where a program often says why it stopped. LATE: it was still waited for when the waiting ended. FROM is the project's
- * file that it was added from: other programs start such a server in the project folder, and its block is not on this page.
+ * where a program often says why it stopped. LATE: it was still waited for when the waiting ended. FROM is the
+ * server of the project that was added, whose block is not on this page. One that names no folder is started in the project
+ * folder by other programs, and in an empty one here.
  */
-function TriedLine({ server, late, from }: { readonly server: TriedServer; readonly late: boolean; readonly from: string | undefined }) {
+function TriedLine({ server, late, from }: { readonly server: TriedServer; readonly late: boolean; readonly from: RecommendedServer | undefined }) {
   return (
     <li>
       {'failed' in server ? (
@@ -619,8 +620,8 @@ function TriedLine({ server, late, from }: { readonly server: TriedServer; reado
       ) : null}
       {from !== undefined && !late && ('failed' in server || server.unfilled !== undefined) ? (
         <p>
-          {'failed' in server ? 'This app starts a server in an empty folder, and not in the project folder. So a file of the project needs its full path. ' : null}
-          To change the block of this server, copy it from {from} into the field above, and change it there.
+          {'failed' in server && from.folder === null ? 'This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. ' : null}
+          To change the block of this server, copy it from {from.file} into the field above, and change it there.
         </p>
       ) : null}
     </li>

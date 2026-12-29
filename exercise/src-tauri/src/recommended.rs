@@ -9,11 +9,15 @@
 //! server is taken from a file only while that has the same text ([`added`]). A
 //! "Not now" holds for a digest too ([`decline`]). It is kept beside
 //! settings.json, and nothing is written in the project.
+//!
+//! An added server starts with each session, whatever project that is in. So the
+//! page shows, and the app keeps, the project that it came from by its full path
+//! ([`settled`]). Else it would run a file of another project that has the same name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -44,7 +48,7 @@ const DECLINED_FILE: &str = "not-now.json";
 struct Found {
     /// The SHA-256 of its text.
     digest: String,
-    /// The servers that the page can show, each as it stands there.
+    /// The servers that the page can show, each as it stands there, but [`settled`].
     servers: Map<String, Value>,
     /// How many more there are.
     more: usize,
@@ -202,6 +206,28 @@ fn text_of(folder: &Path, file: &str) -> Result<Option<String>, &'static str> {
 /// Why a text cannot be read that other tools may take.
 const NO_JSON: &str = "it is not valid JSON. A comment in it is enough for that";
 
+/// SERVER of a file in the project folder FOLDER, with that folder's full path in the
+/// place of `${workspaceFolder}`, as VS Code has it, and before a relative `cwd`.
+fn settled(mut server: Value, folder: &Path) -> Value {
+    fill(&mut server, &folder.to_string_lossy());
+    let cwd = server["cwd"].as_str().filter(|cwd| !cwd.trim().is_empty());
+    if let Some(cwd) = cwd.map(|cwd| folder.join(cwd)) {
+        let cwd: PathBuf = cwd.components().collect(); // Without a `.` at its end.
+        server["cwd"] = json!(cwd.to_string_lossy());
+    }
+    server
+}
+
+/// Put FOLDER in the place of `${workspaceFolder}` in each text of VALUE.
+fn fill(value: &mut Value, folder: &str) {
+    match value {
+        Value::String(text) => *text = text.replace("${workspaceFolder}", folder),
+        Value::Array(all) => all.iter_mut().for_each(|one| fill(one, folder)),
+        Value::Object(all) => all.values_mut().for_each(|one| fill(one, folder)),
+        _ => {}
+    }
+}
+
 /// FILE in the project folder FOLDER, when it names servers.
 ///
 /// # Errors
@@ -224,9 +250,12 @@ fn found(folder: &Path, file: &str) -> Result<Option<Found>, &'static str> {
     let more = others.len() + servers.len().saturating_sub(MOST);
     servers.truncate(MOST);
     let digest = Sha256::digest(&text);
+    let folder = folder.canonicalize().map_err(|_| "it cannot be opened")?;
+    let servers = servers.into_iter();
+    let servers = servers.map(|(name, server)| (name, settled(server, &folder)));
     Ok(Some(Found {
         digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
-        servers: servers.into_iter().collect(),
+        servers: servers.collect(),
         more,
     }))
 }
@@ -299,7 +328,7 @@ impl Recommended {
 
 /// The servers that the person has ADDED, each by its name with the digest of the
 /// text that the page showed it from, as the files in the project folder FOLDER give
-/// them.
+/// them ([`settled`]).
 ///
 /// # Errors
 ///
@@ -371,6 +400,11 @@ mod tests {
 
         fn project(&self) -> PathBuf {
             self.0.join("project")
+        }
+
+        /// The project folder by its full path.
+        fn real(&self) -> PathBuf {
+            self.project().canonicalize().expect("a path")
         }
 
         fn config(&self) -> PathBuf {
@@ -446,6 +480,53 @@ mod tests {
         assert!(!scratch.config().exists(), "nobody has kept anything there");
     }
 
+    /// An added server starts in every project. So it is shown and kept with the full
+    /// path of the one that it came from, and another project's file of the same name is
+    /// not what runs there.
+    #[test]
+    fn an_added_server_belongs_to_the_project_that_it_came_from() {
+        let scratch = Scratch::new("settled");
+        let real = scratch.real();
+        let real = real.to_str().expect("text");
+        let args = json!([
+            "mcp/server.py",
+            "--root=${workspaceFolder}/docs",
+            "${input:x}"
+        ]);
+        let block = |cwd: Value| {
+            let server = json!({"command": "python3", "args": args, "cwd": cwd,
+                "env": {"ROOT": "${workspaceFolder}"}});
+            json!({ "mcpServers": { "own": server } }).to_string()
+        };
+        for (cwd, kept) in [
+            (json!("."), real.to_owned()),
+            (json!("./mcp/"), format!("{real}/mcp")),
+            (json!("${workspaceFolder}"), real.to_owned()),
+            (json!("${workspaceFolder}/mcp"), format!("{real}/mcp")),
+            (json!("/elsewhere"), "/elsewhere".to_owned()),
+        ] {
+            scratch.write(".mcp.json", &block(cwd.clone()));
+            let told = scratch.told();
+            assert_eq!(told["servers"][0]["folder"], kept, "{cwd}");
+            let runs = format!("python3 mcp/server.py --root={real}/docs ${{input:x}}");
+            assert_eq!(told["servers"][0]["runs"], runs, "{cwd}");
+            let project = scratch.project();
+            let theirs = added(project.to_str(), &pressed(&told, "own")).expect("added");
+            assert_eq!(theirs["own"]["cwd"], kept, "{cwd}");
+            assert_eq!(theirs["own"]["args"][1], format!("--root={real}/docs"));
+            assert_eq!(theirs["own"]["env"]["ROOT"], real);
+            // It is the person's own then, and what they paste stays as it is.
+            let block = block_of(None, &[], theirs, "").expect("a block");
+            assert!(scratch.asks(Some(&block)).names().is_empty(), "{cwd}");
+        }
+        let pasted = block(json!("."));
+        let kept = block_of(None, &[], serde_json::Map::new(), &pasted).expect("a block");
+        assert_eq!(servers_in(&kept), servers_in(&pasted));
+        // One that names no folder is given none.
+        scratch.write(".mcp.json", JIRA);
+        assert_eq!(scratch.told()["servers"][0]["folder"], Value::Null);
+    }
+
     /// "Not now" holds for the text of the file, and is kept outside the project.
     #[test]
     fn not_now_holds_until_the_file_has_another_text() {
@@ -493,13 +574,14 @@ mod tests {
         assert!(!told.to_string().contains(key), "{told}");
         assert_eq!(told["more"], 0);
         let digest = pressed(&told, "here")["here"].clone();
+        let tools = scratch.real().join("tools");
         let file = ".vscode/mcp.json";
         assert_eq!(
             told["servers"],
             json!([
                 {"name": "here", "file": file, "digest": digest,
                     "runs": "docker run -e TOKEN \"two words\" \"\"", "network": false,
-                    "folder": "tools", "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0},
+                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0},
                 {"name": "there", "file": file, "digest": digest,
                     "runs": "https://there.test/mcp", "network": true,
                     "folder": null, "values": "", "headers": "Authorization", "cut": 0},
