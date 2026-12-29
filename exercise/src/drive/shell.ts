@@ -49,6 +49,8 @@ export interface RecommendedServer {
   readonly folder: string | null;
   /** The names of the values in its environment; '' for none. The values may be keys. */
   readonly values: string;
+  /** The names of the headers that one over the network is asked with, which the block to paste leaves out; '' for none. */
+  readonly headers: string;
   readonly cut: number;
   /**
    * What a person has to write in its block when they paste it, since a pasted block stays as it is: `"cwd": "…"` in full,

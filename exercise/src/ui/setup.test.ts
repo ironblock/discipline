@@ -266,7 +266,7 @@ describe('the MCP servers', () => {
   });
 
   describe('that the project recommends', () => {
-    const server = (name: string, digest = 'one'): RecommendedServer => ({ name, file: '.mcp.json', digest, copies: [], runs: `${name}-mcp`, kind: 'program', folder: null, values: '', cut: 0, cwd: null, project: null, replaces: false });
+    const server = (name: string, digest = 'one'): RecommendedServer => ({ name, file: '.mcp.json', digest, copies: [], runs: `${name}-mcp`, kind: 'program', folder: null, values: '', headers: '', cut: 0, cwd: null, project: null, replaces: false });
     const [jira, web] = [server('jira'), server('web')];
     const said = (...servers: RecommendedServer[]): Recommended => ({ servers, more: 0, unread: ['The app cannot read it.'] });
     const looked: Happening = { kind: 'recommended', folder: KEPT.folder!, said: said(jira, web) };

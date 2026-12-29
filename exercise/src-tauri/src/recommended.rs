@@ -101,8 +101,9 @@ struct Server {
 enum Starts {
     /// This program, with its arguments.
     Program(Vec<String>),
-    /// Nothing, since it is reached over the network, at this address.
-    Network(String),
+    /// Nothing, since it is reached over the network, at this address, and with headers
+    /// of these names.
+    Network(String, Vec<String>),
     /// Nothing, since a part of its block is something else than it has to be.
     Unread,
 }
@@ -141,8 +142,10 @@ impl Server {
         if runs.first().is_none_or(|program| program.trim().is_empty()) {
             let mut named = ["url", "httpUrl", "serverUrl"].iter();
             let address = named.find_map(|key| server.get(key));
+            let headers = server["headers"].as_object().into_iter();
+            let headers = headers.flat_map(Map::keys).cloned().collect();
             return Ok(address.map(|address| Self {
-                starts: Starts::Network(address.as_str().unwrap_or_default().to_owned()),
+                starts: Starts::Network(address.as_str().unwrap_or_default().to_owned(), headers),
                 folder: None,
                 environment: Map::new(),
             }));
@@ -176,14 +179,14 @@ impl Server {
             (Starts::Program(own), Starts::Program(program)) => {
                 own == program && self.folder == other.folder
             }
-            (Starts::Network(own), Starts::Network(other)) => own == other,
-            (Starts::Program(own), Starts::Network(address)) => own.contains(address),
+            (Starts::Network(own, _), Starts::Network(other, _)) => own == other,
+            (Starts::Program(own), Starts::Network(address, _)) => own.contains(address),
             _ => false,
         }
     }
 
     /// What the page is told of it, which has the name NAME. The values that it is
-    /// given may be keys, so they are told by their names. What is cut off is counted.
+    /// given may be keys, so they are told by their names, and so are its headers. What is cut off is counted.
     fn told(&self, name: &str) -> Value {
         let mut cut = 0;
         let mut short = |text: String| {
@@ -191,21 +194,29 @@ impl Server {
             cut += long.saturating_sub(LONGEST);
             text.chars().take(LONGEST).collect::<String>()
         };
+        let mut listed = |names: &mut dyn Iterator<Item = &String>| {
+            let names = names.map(|name| in_sight(name)).collect::<Vec<_>>();
+            short(names.join(", "))
+        };
+        let values = listed(&mut self.environment.keys());
+        let headers = match &self.starts {
+            Starts::Network(_, headers) => listed(&mut headers.iter()),
+            _ => String::new(),
+        };
         let (kind, runs) = match &self.starts {
             Starts::Program(runs) => {
                 let runs = runs.iter().map(|word| in_sight(word)).collect::<Vec<_>>();
                 ("program", short(runs.join(" ")))
             }
-            Starts::Network(address) => ("network", through_a_program(name, address)),
+            Starts::Network(address, _) => ("network", through_a_program(name, address)),
             Starts::Unread => ("unread", String::new()),
         };
-        let values = self.environment.keys().map(|name| in_sight(name));
-        let values = values.collect::<Vec<_>>().join(", ");
         json!({
             "kind": kind,
             "runs": runs,
             "folder": self.folder.as_deref().map(|folder| short(in_sight(folder))),
-            "values": short(values),
+            "values": values,
+            "headers": headers,
             "cut": cut,
         })
     }
@@ -773,12 +784,12 @@ mod tests {
             json!([
                 {"name": "here", "file": file, "digest": digest,
                     "runs": "docker run -e TOKEN \"two words\" \"\"", "kind": "program",
-                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "cut": 0,
+                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0,
                     "copies": [], "replaces": false,
                     "cwd": format!("\"cwd\": {tools:?}"), "project": null},
                 {"name": "there", "file": file, "digest": digest,
                     "runs": through, "kind": "network",
-                    "folder": null, "values": "", "cut": 0,
+                    "folder": null, "values": "", "headers": "Authorization", "cut": 0,
                     "copies": [], "replaces": false, "cwd": null, "project": null},
             ])
         );

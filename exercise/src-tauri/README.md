@@ -67,7 +67,7 @@ Then **Start session** keeps these eight things and starts a session. The next l
 **A project can recommend MCP servers.** The app looks for three files in the project folder that name some: `.mcp.json`, `.vscode/mcp.json` and `opencode.json`. When one of them names a server that you do not have, the setup page says so under the project folder.
 
 - **What would run** is on the page: the program and its arguments. The values that the project gives a server may be keys, so the page shows only their names.
-- **A server that is reached over the network** cannot be added, because a session starts only programs that run here. The page gives you the block that starts it through `npx mcp-remote`, to paste.
+- **A server that is reached over the network** cannot be added, because a session starts only programs that run here. The page gives you the block that starts it through `npx mcp-remote`, to paste. It names the headers that this block leaves out.
 - **Add** puts the server beside your own on this page. From then on it is like one that you pasted: **Start session** tries it, and then keeps it. Nothing of such a file starts or is kept before you add it.
 - **Not now** hides what the page still offers. The app remembers that for this text of each file that names the server, and asks again when such a file has changed.
 - A session that starts without the setup page, with New Session for example, says at its beginning which servers the project recommends. Settings… shows them.

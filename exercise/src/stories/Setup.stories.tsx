@@ -551,7 +551,7 @@ export const ServersKept: Story = {
 };
 
 /** A server that a file of the project names, as the shell tells of it. */
-const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', cut: 0, cwd: null, project: null, replaces: false };
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, cwd: null, project: null, replaces: false };
 /** A shell whose project recommends SERVERS. */
 const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
   shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
@@ -638,7 +638,7 @@ export const RecommendsMore: Story = {
       [
         { ...JIRA, name: 'long', runs: `sh -c "${' '.repeat(40)}<b>echo</b> \u{202e}${'x'.repeat(200)}`, folder: 'tools', values: '', cut: 2_345 },
         { ...JIRA, name: 'notes', runs: 'notes-mcp', values: '', replaces: true },
-        { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', kind: 'network', runs: '{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}', values: '' },
+        { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', kind: 'network', runs: '{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}', values: '', headers: 'Authorization' },
         { ...JIRA, name: 'wiki', kind: 'unread', runs: '', values: '' },
       ],
       {},
@@ -655,7 +655,7 @@ export const RecommendsMore: Story = {
     await expect(said[1]).toContain('You have another server with this name. If you add this one, it takes the place of yours, and the values that yours has, such as keys, are gone.');
     // No session starts these, so there is nothing to add.
     await expect(said[2]).toBe(
-      '"web"It is reached over the network, and a session starts only programs that run here. To have it, paste this into the field for MCP servers below:{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}',
+      '"web"It is reached over the network, and a session starts only programs that run here. To have it, paste this into the field for MCP servers below:{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}This block leaves out the headers that the project gives: Authorization. Their values can be keys. You find them in .vscode/mcp.json.',
     );
     await expect(said[3]).toBe('"wiki"The app cannot read what .mcp.json says of it, so no session can start it.');
     await expect(page.queryByRole('button', { name: 'Add "web"' })).toBeNull();
@@ -696,6 +696,7 @@ export const RecommendsOverTheNetwork: Story = {
     const page = within(canvasElement);
     await expect(await page.findByText(/^It is reached over the network, .* below, with its address from \.mcp\.json:$/)).toBeVisible();
     await expect(page.getByText('The project names it in the file .mcp.json.')).toBeVisible();
+    await expect(box(canvasElement)!.textContent).not.toContain('leaves out');
     await expect(page.queryByRole('button', { name: /^Add/ })).toBeNull();
     await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible();
   },

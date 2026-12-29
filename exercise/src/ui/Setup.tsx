@@ -462,7 +462,7 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
 
 /** What SERVER would run, and what the page does not show of that. It REPLACES one of the person's own that has its name. */
 function Offered({ server, replaces }: { readonly server: RecommendedServer; readonly replaces: boolean }) {
-  const { file, kind, runs, folder, values, cut } = server;
+  const { file, kind, runs, folder, values, headers, cut } = server;
   if (kind === 'unread') return <p>The app cannot read what {file} says of it, so no session can start it.</p>;
   return (
     <>
@@ -480,6 +480,11 @@ function Offered({ server, replaces }: { readonly server: RecommendedServer; rea
       {values !== '' ? (
         <p>
           The project gives it values for <code>{values}</code>, which are not shown here. Such a value can be a key, and it can also change what the program does. You find them in {file}.
+        </p>
+      ) : null}
+      {headers !== '' ? (
+        <p>
+          This block leaves out the headers that the project gives: <code>{headers}</code>. Their values can be keys. You find them in {file}.
         </p>
       ) : null}
       {cut > 0 ? (

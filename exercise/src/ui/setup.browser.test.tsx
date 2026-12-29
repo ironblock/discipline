@@ -250,7 +250,7 @@ test('the keyboard goes on after a kept MCP server is removed: at the next one, 
 test('“Not now” takes no press that was meant for what stood there before', async () => {
   let came = 0;
   const declined: number[] = [];
-  const server: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'a-digest', copies: [], runs: 'jira-mcp', kind: 'program', folder: null, values: '', cut: 0, cwd: null, project: null, replaces: false };
+  const server: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'a-digest', copies: [], runs: 'jira-mcp', kind: 'program', folder: null, values: '', headers: '', cut: 0, cwd: null, project: null, replaces: false };
   await mount(async () => LISTED, {
     recommended: async () => ((came = performance.now()), { servers: [server], more: 0, unread: [] }),
     declineServers: async () => void declined.push(performance.now()),
@@ -265,7 +265,7 @@ test('“Not now” takes no press that was meant for what stood there before', 
 });
 
 test('a press adds the one MCP server of the project that it was meant for, and no other', async () => {
-  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', copies: [], runs: `${name}-mcp`, kind: 'program', folder: null, values: '', cut: 0, cwd: null, project: null, replaces: false });
+  const server = (name: string): RecommendedServer => ({ name, file: '.mcp.json', digest: 'a-digest', copies: [], runs: `${name}-mcp`, kind: 'program', folder: null, values: '', headers: '', cut: 0, cwd: null, project: null, replaces: false });
   const declined: (readonly string[])[] = [];
   let came = 0;
   await mount(async () => LISTED, {
