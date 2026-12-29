@@ -64,7 +64,7 @@ pub struct Recommended {
     unread: Vec<String>,
 }
 
-/// A server that the person can add.
+/// A server that the page shows. The person can add one that is a program.
 struct Offer {
     name: String,
     file: &'static str,
@@ -78,93 +78,143 @@ struct Offer {
     replaces: bool,
 }
 
-/// What a session would start of a server in a block, read as `diet-drive` reads
-/// it (`one` in `diet/src/drive/mcp_servers.rs`).
+/// A server in a block, read as `diet-drive` reads it (`one` in
+/// `diet/src/drive/mcp_servers.rs`).
 #[derive(PartialEq)]
 struct Server {
-    /// The program and its arguments; none for one that is reached over the network.
-    runs: Vec<String>,
-    /// The address of such a one.
-    address: Option<String>,
+    starts: Starts,
     /// The folder that it starts in, when it names one.
     folder: Option<String>,
-    /// What it is given in its environment, and the headers that it is asked with.
+    /// What it is given in its environment.
     environment: Map<String, Value>,
-    headers: Map<String, Value>,
 }
+
+/// What a session would start of a server.
+#[derive(PartialEq)]
+enum Starts {
+    /// This program, with its arguments.
+    Program(Vec<String>),
+    /// Nothing, since it is reached over the network, at this address.
+    Network(String),
+    /// Nothing, since a part of its block is something else than it has to be.
+    Unread,
+}
+
+/// A part of a block is something else than it has to be.
+struct Unread;
 
 impl Server {
     /// None for one that names neither a program nor an address.
     fn of(server: &Value) -> Option<Self> {
-        // What is no text is shown as it stands in the file, and no session starts it.
-        let word = |given: &Value| {
-            given
-                .as_str()
-                .map_or_else(|| given.to_string(), str::to_owned)
+        Self::read(server).unwrap_or(Some(Self {
+            starts: Starts::Unread,
+            folder: None,
+            environment: Map::new(),
+        }))
+    }
+
+    /// [`Server::of`], for a block of which each part is what it has to be.
+    fn read(server: &Value) -> Result<Option<Self>, Unread> {
+        let text = |key: &str| match &server[key] {
+            Value::Null => Ok(None),
+            given => given.as_str().map(Some).ok_or(Unread),
         };
-        let words = |key: &str| match &server[key] {
-            Value::Null => Vec::new(),
-            Value::Array(given) => given.iter().map(word).collect(),
-            given => vec![word(given)],
+        let texts = |key: &str| match &server[key] {
+            Value::Null => Ok(Vec::new()),
+            given => {
+                let text = |one: &Value| one.as_str().map(str::to_owned);
+                let texts = given.as_array().map(|all| all.iter().map(text).collect());
+                texts.flatten().ok_or(Unread)
+            }
         };
-        let of_any = |keys: &[&str]| {
-            let given = keys.iter().filter_map(|key| server[key].as_object());
-            given
-                .flatten()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
+        let mut runs: Vec<String> = match &server["command"] {
+            Value::Array(_) => texts("command")?,
+            _ => text("command")?.map(str::to_owned).into_iter().collect(),
         };
-        let blank = |text: &String| text.trim().is_empty();
-        let mut runs = words("command");
-        let address = if runs.first().is_none_or(blank) {
-            runs.clear();
+        if runs.first().is_none_or(|program| program.trim().is_empty()) {
             let mut named = ["url", "httpUrl", "serverUrl"].iter();
-            Some(named.find_map(|key| server.get(key)).map(word)?)
-        } else {
-            runs.extend(words("args"));
-            None
-        };
-        let folder = Some(&server["cwd"]).filter(|given| !given.is_null());
-        Some(Self {
-            runs,
-            address,
-            folder: folder.map(word).filter(|folder| !blank(folder)),
-            environment: of_any(&["environment", "env"]),
-            headers: of_any(&["headers"]),
-        })
+            let address = named.find_map(|key| server.get(key));
+            return Ok(address.map(|address| Self {
+                starts: Starts::Network(address.as_str().unwrap_or_default().to_owned()),
+                folder: None,
+                environment: Map::new(),
+            }));
+        }
+        runs.extend(texts("args")?);
+        let mut environment = Map::new();
+        for key in ["environment", "env"] {
+            match &server[key] {
+                Value::Null => {}
+                Value::Object(given) if given.values().all(Value::is_string) => {
+                    environment.extend(given.clone());
+                }
+                _ => return Err(Unread),
+            }
+        }
+        let folder = text("cwd")?.filter(|folder| !folder.trim().is_empty());
+        Ok(Some(Self {
+            starts: Starts::Program(runs),
+            folder: folder.map(str::to_owned),
+            environment,
+        }))
     }
 
     /// Whether this one runs what OTHER does: the same program with the same
-    /// arguments, or the same address. What each is given is not looked at. A
-    /// project's file has a placeholder where the person's own block has their key.
+    /// arguments, or the same address, also through a program that is given it. What
+    /// each is given is not looked at. A project's file has a placeholder where the
+    /// person's own block has their key.
     fn runs_as(&self, other: &Self) -> bool {
-        self.runs == other.runs && self.address == other.address
+        match (&self.starts, &other.starts) {
+            (Starts::Program(own), Starts::Program(other)) => own == other,
+            (Starts::Network(own), Starts::Network(other)) => own == other,
+            (Starts::Program(own), Starts::Network(address)) => own.contains(address),
+            _ => false,
+        }
     }
 
-    /// What the page is told of it. The values that it is given may be keys, so
-    /// they are told by their names. What is cut off is counted.
-    fn told(&self) -> Value {
+    /// What the page is told of it, which has the name NAME. The values that it is
+    /// given may be keys, so they are told by their names. What is cut off is counted.
+    fn told(&self, name: &str) -> Value {
         let mut cut = 0;
         let mut short = |text: String| {
             let long = text.chars().count();
             cut += long.saturating_sub(LONGEST);
             text.chars().take(LONGEST).collect::<String>()
         };
-        let names = |given: &Map<String, Value>| {
-            let names = given.keys().map(|name| in_sight(name));
-            names.collect::<Vec<_>>().join(", ")
+        let (kind, runs) = match &self.starts {
+            Starts::Program(runs) => {
+                let runs = runs.iter().map(|word| in_sight(word)).collect::<Vec<_>>();
+                ("program", short(runs.join(" ")))
+            }
+            Starts::Network(address) => ("network", through_a_program(name, address)),
+            Starts::Unread => ("unread", String::new()),
         };
-        let runs = self.address.iter().chain(&self.runs);
-        let runs = runs.map(|word| in_sight(word)).collect::<Vec<_>>();
+        let values = self.environment.keys().map(|name| in_sight(name));
+        let values = values.collect::<Vec<_>>().join(", ");
         json!({
-            "runs": short(runs.join(" ")),
-            "network": self.address.is_some(),
+            "kind": kind,
+            "runs": runs,
             "folder": self.folder.as_deref().map(|folder| short(in_sight(folder))),
-            "values": short(names(&self.environment)),
-            "headers": short(names(&self.headers)),
+            "values": short(values),
             "cut": cut,
         })
     }
+}
+
+/// The block that starts a program which passes on what the server NAME says, for the
+/// person to paste: `diet-drive` gives the same for one that is reached over the
+/// network at ADDRESS (`over_the_network` there). An address that is none, or that a
+/// person would not see all of, is left to them.
+fn through_a_program(name: &str, address: &str) -> String {
+    let whole = in_sight(address) == address && address.chars().count() <= LONGEST;
+    let is_one = address.starts_with("http") && address.contains("://");
+    let address = if whole && is_one {
+        address
+    } else {
+        "THE ADDRESS"
+    };
+    let (name, address) = (json!(name), json!(address));
+    format!("{{{name}: {{\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", {address}]}}}}")
 }
 
 /// TEXT as a person sees all of it: in quotes when it is empty or has a space in it,
@@ -319,7 +369,7 @@ impl Recommended {
     /// What the setup page is told of them.
     pub fn told(&self) -> Value {
         let servers = self.servers.iter().map(|offer| {
-            let mut told = offer.server.told();
+            let mut told = offer.server.told(&offer.name);
             told["name"] = json!(offer.name);
             told["file"] = json!(offer.file);
             told["digest"] = json!(offer.digest);
@@ -363,6 +413,11 @@ pub fn added(
     let server = |(name, digest): (&String, &String)| {
         let found = there.iter().find(|found| found.digest == *digest);
         let server = found.and_then(|found| found.servers.get(name)).cloned();
+        // The page offers no other.
+        let server = server.filter(|server| {
+            let read = Server::of(server);
+            read.is_some_and(|read| matches!(read.starts, Starts::Program(_)))
+        });
         let server = server.ok_or_else(|| {
             format!(
                 "The project has changed the file that {name} comes from. Choose the project \
@@ -398,7 +453,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Recommended, Server, added, decline, recommended};
+    use super::{Recommended, Server, Starts, added, decline, recommended};
     use crate::setup::{block_of, block_to_keep, is_off, server_names, servers_in};
 
     /// A project folder and the app's own folder, gone when the test ends.
@@ -613,16 +668,17 @@ mod tests {
         let digest = pressed(&told, "here")["here"].clone();
         let tools = scratch.real().join("tools");
         let file = ".vscode/mcp.json";
+        let through = r#"{"there": {"command": "npx", "args": ["-y", "mcp-remote", "https://there.test/mcp"]}}"#;
         assert_eq!(
             told["servers"],
             json!([
                 {"name": "here", "file": file, "digest": digest,
-                    "runs": "docker run -e TOKEN \"two words\" \"\"", "network": false,
-                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "headers": "", "cut": 0,
+                    "runs": "docker run -e TOKEN \"two words\" \"\"", "kind": "program",
+                    "folder": tools, "values": "NODE_OPTIONS, TOKEN", "cut": 0,
                     "copies": [], "replaces": false},
                 {"name": "there", "file": file, "digest": digest,
-                    "runs": "https://there.test/mcp", "network": true,
-                    "folder": null, "values": "", "headers": "Authorization", "cut": 0,
+                    "runs": through, "kind": "network",
+                    "folder": null, "values": "", "cut": 0,
                     "copies": [], "replaces": false},
             ])
         );
@@ -824,6 +880,69 @@ mod tests {
         assert!(block.contains("my-own-key"), "{block}");
     }
 
+    /// A session starts nothing that is reached over the network. So the page has the
+    /// block of a program that passes it on, for the person to paste, and once they have
+    /// that it is their own.
+    #[test]
+    fn a_server_over_the_network_is_not_added_but_told_how_to_have_it() {
+        let scratch = Scratch::new("network");
+        let block = |address: Value| json!({"mcpServers": {"docs": {"url": address}}}).to_string();
+        let address = "https://docs.test/mcp";
+        scratch.write(".mcp.json", &block(json!(address)));
+        let told = scratch.told();
+        let through = told["servers"][0]["runs"]
+            .as_str()
+            .expect("a block")
+            .to_owned();
+        let read = &servers_in(&through).expect("it can be pasted")["docs"];
+        assert_eq!(read["command"], "npx");
+        assert_eq!(read["args"], json!(["-y", "mcp-remote", address]));
+        let project = scratch.project();
+        assert!(added(project.to_str(), &pressed(&told, "docs")).is_err());
+        assert!(scratch.asks(Some(&through)).names().is_empty());
+        for none in [
+            json!("docs.test"),
+            json!("https://a\u{202e}b.test"),
+            json!({"at": "a-key"}),
+        ] {
+            scratch.write(".mcp.json", &block(none.clone()));
+            let told = scratch.told();
+            assert_eq!(told["servers"][0]["kind"], "network", "{none}");
+            let runs = told["servers"][0]["runs"].as_str().expect("a block");
+            assert!(
+                runs.contains("\"THE ADDRESS\"") && !runs.contains("a-key"),
+                "{runs}"
+            );
+        }
+    }
+
+    /// What `diet-drive` cannot read, no session starts, and the page shows nothing of it:
+    /// a value of its environment may stand anywhere in it.
+    #[test]
+    fn a_block_that_cannot_be_read_shows_nothing_of_itself_and_is_not_added() {
+        let scratch = Scratch::new("block");
+        let key = "a-key-of-theirs";
+        for server in [
+            json!({"command": {"path": "npx", "env": {"KEY": key}}}),
+            json!({"command": ["npx", {"KEY": key}]}),
+            json!({"command": "npx", "args": {"env": {"KEY": key}}}),
+            json!({"command": "npx", "args": ["-y", {"KEY": key}]}),
+            json!({"command": "npx", "args": key}),
+            json!({"command": "npx", "env": [key]}),
+            json!({"command": "npx", "env": {"PORT": 8080, "KEY": key}}),
+            json!({"command": "npx", "cwd": {"KEY": key}}),
+        ] {
+            let block = json!({"mcpServers": {"own": server}}).to_string();
+            scratch.write(".mcp.json", &block);
+            let told = scratch.told();
+            assert_eq!(told["servers"][0]["kind"], "unread", "{server}");
+            assert_eq!(told["servers"][0]["runs"], "", "{server}");
+            assert!(!told.to_string().contains(key), "{told}");
+            let project = scratch.project();
+            assert!(added(project.to_str(), &pressed(&told, "own")).is_err());
+        }
+    }
+
     /// The page shows what `diet-drive` would start: its own tests read each of these
     /// texts too, and take the same words from it
     /// (`each_example_names_the_servers_that_are_on` in
@@ -836,8 +955,11 @@ mod tests {
             let text = example["text"].as_str().expect("a text");
             let servers = servers_in(text).into_iter().flatten();
             let on = servers.filter(|(_, server)| !is_off(server));
-            let runs = on.map(|(_, server)| Server::of(&server).map_or(Vec::new(), |one| one.runs));
-            let runs: Vec<_> = runs.collect();
+            let runs = on.map(|(_, server)| match Server::of(&server)?.starts {
+                Starts::Program(runs) => Some(runs),
+                _ => None,
+            });
+            let runs: Vec<_> = runs.map(Option::unwrap_or_default).collect();
             let said = example.get("runs").cloned().unwrap_or(json!([]));
             assert_eq!(json!(runs), said, "{text}");
         }

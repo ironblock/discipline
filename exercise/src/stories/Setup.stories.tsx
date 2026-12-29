@@ -551,7 +551,7 @@ export const ServersKept: Story = {
 };
 
 /** A server that a file of the project names, as the shell tells of it. */
-const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', network: false, folder: null, values: 'JIRA_TOKEN, JIRA_USER', headers: '', cut: 0, replaces: false };
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', cut: 0, replaces: false };
 /** A shell whose project recommends SERVERS. */
 const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
   shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
@@ -638,7 +638,8 @@ export const RecommendsMore: Story = {
       [
         { ...JIRA, name: 'long', runs: `sh -c "${' '.repeat(40)}<b>echo</b> \u{202e}${'x'.repeat(200)}`, folder: 'tools', values: '', cut: 2_345 },
         { ...JIRA, name: 'notes', runs: 'notes-mcp', values: '', replaces: true },
-        { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', runs: 'https://web.test/mcp', network: true, values: '', headers: 'Authorization' },
+        { ...JIRA, name: 'web', file: '.vscode/mcp.json', digest: 'another', kind: 'network', runs: '{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}', values: '' },
+        { ...JIRA, name: 'wiki', kind: 'unread', runs: '', values: '' },
       ],
       {},
       { more: 12, unread: ['The file opencode.json in the project folder may name MCP servers. The app cannot read it, because it is not valid JSON. A comment in it is enough for that.'] },
@@ -646,14 +647,19 @@ export const RecommendsMore: Story = {
   },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
-    await expect(await page.findByText('This project recommends the MCP servers long, notes, and web.')).toBeVisible();
+    await expect(await page.findByText('This project recommends the MCP servers long, notes, web, and wiki.')).toBeVisible();
     const said = [...box(canvasElement)!.querySelectorAll('li')].map((one) => one.textContent);
     await expect(said[0]).toContain('It starts in the folder tools.');
     await expect(said[0]).toContain('<b>echo</b> \u{202e}');
     await expect(said[0]).toContain('2,345 more characters are not shown here. Read .mcp.json before you add this server.');
     await expect(said[1]).toContain('You have another server with this name. If you add this one, it takes the place of yours, and the values that yours has, such as keys, are gone.');
-    await expect(said[2]).toContain('It is reached over the network at:https://web.test/mcp');
-    await expect(said[2]).toContain('The project gives values for its headers Authorization. They may be keys, so they are not shown here. You find them in .vscode/mcp.json.');
+    // No session starts these, so there is nothing to add.
+    await expect(said[2]).toBe(
+      'webIt is reached over the network, and a session starts only programs that run here. To have it, paste this into the field for MCP servers below:{"web": {"command": "npx", "args": ["-y", "mcp-remote", "https://web.test/mcp"]}}',
+    );
+    await expect(said[3]).toBe('wikiThe app cannot read what .mcp.json says of it, so no session can start it.');
+    await expect(page.queryByRole('button', { name: 'Add web' })).toBeNull();
+    await expect(page.queryByRole('button', { name: 'Add wiki' })).toBeNull();
     await expect(page.getByText('The project names 12 more, which this page does not show.')).toBeVisible();
     await expect(page.getByText(/^The project names them in the files \.mcp\.json and \.vscode\/mcp\.json\. None of them starts unless you add it\./)).toBeVisible();
     await expect(page.getByText(/^The file opencode\.json in the project folder may name MCP servers\./)).toBeVisible();
@@ -669,6 +675,19 @@ export const RecommendsMore: Story = {
     await expect(args.shell.declineServers).toHaveBeenCalledWith(['the-text-of-mcp-json', 'another']);
     await expect(page.getByText(/^You added notes\./)).toBeVisible();
     await expect(page.getByText(/^The file opencode\.json/)).toBeVisible();
+  },
+};
+
+/** Where no server of the project can be added, the page says nothing of what an added one may do. */
+export const RecommendsOverTheNetwork: Story = {
+  name: 'MCP servers: the project recommends one that is reached over the network',
+  args: { shell: recommending(FILLED, [{ ...JIRA, name: 'docs', kind: 'network', runs: '{"docs": {"command": "npx", "args": ["-y", "mcp-remote", "THE ADDRESS"]}}', values: '' }]) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText(/^It is reached over the network, .* below, with its address from \.mcp\.json:$/)).toBeVisible();
+    await expect(page.getByText('The project names it in the file .mcp.json.')).toBeVisible();
+    await expect(page.queryByRole('button', { name: /^Add/ })).toBeNull();
+    await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible();
   },
 };
 

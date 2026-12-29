@@ -31,7 +31,8 @@ export interface Kept {
 }
 
 /**
- * An MCP server that a file of the project names, for the person to add or not. Each text of the file is told as far as it
+ * An MCP server that a file of the project names. The person can add one that is a `program`. No session starts one that is
+ * reached over the `network`, nor one whose block is `unread`, since a part of it is something else than it has to be. Each text of the file is told as far as it
  * can be shown: what cannot be seen has a code in its place, and `cut` says how many characters were too many.
  */
 export interface RecommendedServer {
@@ -41,14 +42,13 @@ export interface RecommendedServer {
   readonly digest: string;
   /** The digests of the other files that name the very same server. */
   readonly copies: readonly string[];
-  /** The program with its arguments, or the address of one that is reached over the `network`. */
+  readonly kind: 'program' | 'network' | 'unread';
+  /** The program with its arguments. For one over the network, the block to paste that starts a program in its place. */
   readonly runs: string;
-  readonly network: boolean;
   /** The folder that it starts in, when it names one. */
   readonly folder: string | null;
-  /** The names of the values in its environment, and of the headers that it is asked with; '' for none. The values may be keys. */
+  /** The names of the values in its environment; '' for none. The values may be keys. */
   readonly values: string;
-  readonly headers: string;
   readonly cut: number;
   /** The person has another server of this name, which it would take the place of. */
   readonly replaces: boolean;

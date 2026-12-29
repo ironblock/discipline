@@ -15,6 +15,7 @@
   {"servers": ["mcp", "servers"], "runs": [["npx", "-y", "a-server"], ["npx", "-y", "a-server"]], "text": "{\"mcpServers\": {\"mcp\": {\"command\": \"npx\", \"args\": [\"-y\", \"a-server\"], \"env\": {\"API_KEY\": \"a-key\"}}, \"servers\": {\"command\": \"npx\", \"args\": [\"-y\", \"a-server\"], \"env\": {\"API_KEY\": \"a-key\"}}}}"},
   {"servers": ["bare", "broken"], "runs": [[], []], "text": "{\"mcpServers\": {\"broken\": {\"args\": 1}, \"bare\": {}}}"},
   {"servers": ["blank", "both"], "runs": [[], ["npx", "-y", "a-server", "two words"]], "text": "{\"mcpServers\": {\"blank\": {\"command\": \" \", \"args\": [\"-y\"], \"url\": \"https://web.test/mcp\"}, \"both\": {\"command\": [\"npx\", \"-y\"], \"args\": [\"a-server\", \"two words\"], \"url\": \"https://web.test/mcp\"}}}"},
+  {"servers": ["a", "b", "c", "d", "e", "f", "g"], "runs": [[], [], [], [], [], [], ["npx"]], "text": "{\"mcpServers\": {\"a\": {\"command\": {\"path\": \"npx\"}}, \"b\": {\"command\": \"npx\", \"args\": {\"x\": 1}}, \"c\": {\"command\": \"npx\", \"args\": [\"-y\", 1]}, \"d\": {\"command\": \"npx\", \"args\": \"-y\"}, \"e\": {\"command\": \"npx\", \"env\": {\"PORT\": 8080}}, \"f\": {\"command\": \"npx\", \"cwd\": 1}, \"g\": {\"command\": \"npx\", \"env\": {\"PORT\": \"8080\"}, \"cwd\": \".\"}}}"},
   {"servers": [], "text": "{\"mcpServers\": {}}"},
   {"servers": [], "text": "{\"mcp\": {}}"},
   {"servers": [], "text": "{}"},

@@ -413,9 +413,11 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
                 <li key={`${server.file} ${name}`}>
                   <div className="ex-setup__row">
                     <b>{name}</b>
-                    <button type="button" aria-label={taken ? `${name} is added` : `Add ${name}`} aria-disabled={taken} onClick={() => (taken ? undefined : onAdd(server))}>
-                      {taken ? 'Added' : 'Add'}
-                    </button>
+                    {server.kind === 'program' ? (
+                      <button type="button" aria-label={taken ? `${name} is added` : `Add ${name}`} aria-disabled={taken} onClick={() => (taken ? undefined : onAdd(server))}>
+                        {taken ? 'Added' : 'Add'}
+                      </button>
+                    ) : null}
                   </div>
                   <Offered server={server} replaces={(server.replaces && !removed.includes(name)) || added.some((other) => other !== server && other.name === name)} />
                 </li>
@@ -424,7 +426,10 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
           </ul>
           {recommended.more > 0 ? <p className="ex-setup__hint">The project names {count(recommended.more)} more, which this page does not show.</p> : null}
           <p className="ex-setup__hint">
-            The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}. {one ? 'It does not start' : 'None of them starts'} unless you add it. An added server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. It starts with every session, in every project. Add only servers that you trust.
+            The project names {one ? 'it' : 'them'} in the {files.length === 1 ? 'file' : 'files'} {new Intl.ListFormat('en').format(files)}.
+            {servers.some(({ kind }) => kind === 'program')
+              ? ` ${one ? 'It does not start' : 'None of them starts'} unless you add it. An added server is a program that runs on this computer with your own rights, and it can reach files outside the project folder. It starts with every session, in every project. Add only servers that you trust.`
+              : null}
           </p>
           {offers(fields).length > 0 ? (
             <div className="ex-setup__row">
@@ -448,10 +453,15 @@ function RecommendedServers({ fields, onAdd, onDecline }: { readonly fields: Fie
 
 /** What SERVER would run, and what the page does not show of that. It REPLACES one of the person's own that has its name. */
 function Offered({ server, replaces }: { readonly server: RecommendedServer; readonly replaces: boolean }) {
-  const { file, runs, network, folder, values, headers, cut } = server;
+  const { file, kind, runs, folder, values, cut } = server;
+  if (kind === 'unread') return <p>The app cannot read what {file} says of it, so no session can start it.</p>;
   return (
     <>
-      <p>{network ? 'It is reached over the network at:' : 'It would run:'}</p>
+      <p>
+        {kind === 'program'
+          ? 'It would run:'
+          : `It is reached over the network, and a session starts only programs that run here. To have it, paste this into the field for MCP servers below${runs.includes('"THE ADDRESS"') ? `, with its address from ${file}` : ''}:`}
+      </p>
       <code>{runs}</code>
       {folder !== null ? (
         <p>
@@ -461,11 +471,6 @@ function Offered({ server, replaces }: { readonly server: RecommendedServer; rea
       {values !== '' ? (
         <p>
           The project gives it values for <code>{values}</code>. They may be keys, so they are not shown here. You find them in {file}.
-        </p>
-      ) : null}
-      {headers !== '' ? (
-        <p>
-          The project gives values for its headers <code>{headers}</code>. They may be keys, so they are not shown here. You find them in {file}.
         </p>
       ) : null}
       {cut > 0 ? (
@@ -554,7 +559,7 @@ function TriedServers({ tried, added, onStop }: { readonly tried: Trying; readon
       {servers.length > 0 ? (
         <ul className="ex-setup__servers">
           {servers.map((server) => (
-            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} from={added.find(({ name, network }) => name === server.name && !network)} />
+            <TriedLine key={server.name} server={server} late={said?.ok === true && said.late?.includes(server.name) === true} from={added.find(({ name }) => name === server.name)} />
           ))}
         </ul>
       ) : null}
