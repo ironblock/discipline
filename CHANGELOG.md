@@ -10,6 +10,10 @@ This file says what changed in each version for a person who uses it, newest fir
   - You add a server, or you say **Not now**. The page asks again when the file has changed.
   - The app reads `.mcp.json`, `.vscode/mcp.json` and `opencode.json` in the project folder.
 
+### Changed
+
+- The advice beside the level of effort names no level any more. It says what a lower one gains, and that the model may skip steps there. Before, it said to try `low` first on a small context window. ([#1192](https://github.com/ironblock/discipline/issues/1192))
+
 ### Fixed
 
 - The app no longer writes over its `mcp.json` when it cannot read that file, for example because of a comma too many. Before, a pasted block took the place of all that was in it. The page names the file, and no session starts until you mend it or remove it. ([#1239](https://github.com/ironblock/discipline/issues/1239))

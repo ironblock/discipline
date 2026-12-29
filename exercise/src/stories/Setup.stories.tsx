@@ -177,7 +177,7 @@ export const Effort: Story = {
     const page = within(canvasElement);
     const effort = await page.findByLabelText('Effort');
     await expect(effort).toHaveValue('low');
-    await expect(effort).toHaveAccessibleDescription(/On a small context window, try low first\./);
+    await expect(effort).toHaveAccessibleDescription(/A lower level is quicker and fills the context more slowly, but the model may skip steps\./);
     await expect([...effort.querySelectorAll('option')].map((level) => level.textContent)).toEqual(['The server’s default', 'low', 'medium', 'high', 'Another level…']);
     await userEvent.selectOptions(effort, 'The server’s default');
     await expect(page.queryByLabelText('Another level of effort')).toBeNull();
