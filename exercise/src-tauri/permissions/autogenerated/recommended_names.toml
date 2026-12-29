@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recommended-names"
+description = "Enables the recommended_names command without any pre-configured scope."
+commands.allow = ["recommended_names"]
+
+[[permission]]
+identifier = "deny-recommended-names"
+description = "Denies the recommended_names command without any pre-configured scope."
+commands.deny = ["recommended_names"]

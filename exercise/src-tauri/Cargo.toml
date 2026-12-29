@@ -25,6 +25,8 @@ base64 = "=0.23.1"
 ctrlc = { version = "=3.5.2", features = ["termination"] }
 # The password each session's credential is made from (the version Tauri already builds with).
 getrandom = "=0.3.4"
+# The digest of a project's file that names MCP servers (the version Tauri already builds with).
+sha2 = "=0.10.9"
 # The local time that names a session's folder.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 

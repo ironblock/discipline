@@ -292,7 +292,7 @@ pub fn not_tried(why: &str) -> Value {
 /// server gives, or that the settings of another tool hold, or what stands inside it.
 /// It is read as `diet-drive` reads it (`named` in `diet/src/drive/mcp_servers.rs`).
 /// None when TEXT is no such block, and `diet-drive` says why.
-fn servers_in(text: &str) -> Option<Map<String, Value>> {
+pub fn servers_in(text: &str) -> Option<Map<String, Value>> {
     // A web page may have hard spaces in it.
     let text = text.replace('\u{a0}', " ");
     let inside = format!("{{{}}}", text.trim_end().trim_end_matches(','));
@@ -319,20 +319,31 @@ fn servers_in(text: &str) -> Option<Map<String, Value>> {
 /// The names of the servers in BLOCK that a session starts, which the page shows in
 /// its place, since the rest of it may hold keys. One that does not read names none.
 pub fn server_names(block: &str) -> Vec<String> {
-    let off = |server: &Value| server["disabled"] == true || server["enabled"] == false;
     let servers = servers_in(block).into_iter().flatten();
-    let on = servers.filter(|(_, server)| !off(server));
+    let on = servers.filter(|(_, server)| !is_off(server));
     on.map(|(name, _)| name).collect()
 }
 
-/// The block that a session has when the person has PASTED one over the KEPT, and
-/// REMOVED servers of that by their names: the kept servers that are left, and those
-/// that are pasted, each in the place of a kept one of its name. It has one form,
+/// Whether the block of SERVER says that it is off, so that no session starts it.
+pub fn is_off(server: &Value) -> bool {
+    server["disabled"] == true || server["enabled"] == false
+}
+
+/// The block that a session has when the person has PASTED one over the KEPT, ADDED
+/// servers that the project recommends, and REMOVED servers of the kept one by their
+/// names: the kept servers that are left, those that are added, and those that are
+/// pasted, each in the place of one of its name before it. It has one form,
 /// `{"mcpServers": …}`, and it is empty where no server is left. None when what is
 /// pasted is no block.
-pub fn block_of(kept: Option<&str>, removed: &[String], pasted: &str) -> Option<String> {
+pub fn block_of(
+    kept: Option<&str>,
+    removed: &[String],
+    added: Map<String, Value>,
+    pasted: &str,
+) -> Option<String> {
     let mut servers = kept.and_then(servers_in).unwrap_or_default();
     servers.retain(|name, _| !removed.contains(name));
+    servers.extend(added);
     if !pasted.trim().is_empty() {
         servers.extend(servers_in(pasted)?);
     }
@@ -344,9 +355,9 @@ pub fn block_of(kept: Option<&str>, removed: &[String], pasted: &str) -> Option<
 }
 
 /// What the app writes in the place of the KEPT block when a session starts from the
-/// page: [`block_of`]. None where the person neither pasted nor removed a server, so
-/// the file stays as it is, also one that was changed by hand and does not read. The
-/// start says why then.
+/// page: [`block_of`]. None where the person neither pasted, added nor removed a
+/// server, so the file stays as it is, also one that was changed by hand and does not
+/// read. The start says why then.
 ///
 /// # Errors
 ///
@@ -354,13 +365,14 @@ pub fn block_of(kept: Option<&str>, removed: &[String], pasted: &str) -> Option<
 pub fn block_to_keep(
     kept: Option<&str>,
     removed: &[String],
+    added: Map<String, Value>,
     pasted: &str,
 ) -> Result<Option<String>, String> {
-    if removed.is_empty() && pasted.trim().is_empty() {
+    if removed.is_empty() && added.is_empty() && pasted.trim().is_empty() {
         return Ok(None);
     }
     let why = "The text in the field for MCP servers names no servers.";
-    block_of(kept, removed, pasted)
+    block_of(kept, removed, added, pasted)
         .map(Some)
         .ok_or_else(|| why.to_owned())
 }
@@ -838,26 +850,34 @@ mod tests {
         let notes = kept("notes", SERVER);
         let other = r#"{"command": ["uvx", "web-mcp"], "type": "local"}"#;
         let web = format!(r#""web": {other}"#);
-        let both = block_of(Some(&notes), &[], &web).expect("a block");
+        let none = serde_json::Map::new;
+        let both = block_of(Some(&notes), &[], none(), &web).expect("a block");
         assert_eq!(server_names(&both), ["notes", "web"]);
         // Each stands there as it was given.
-        let gone = |name: &str| block_of(Some(&both), &[name.to_owned()], "");
+        let gone = |name: &str| block_of(Some(&both), &[name.to_owned()], none(), "");
         assert_eq!(gone("web"), Some(notes.clone()));
         assert_eq!(gone("notes"), Some(kept("web", other)));
         let again = format!(r#"{{"mcp": {{"servers": {{"notes": {other}}}}}}}"#);
         let replaced = Some(kept("notes", other));
-        assert_eq!(block_of(Some(&notes), &[], &again), replaced);
+        assert_eq!(block_of(Some(&notes), &[], none(), &again), replaced);
         // One that goes and is pasted again is there.
         assert_eq!(
-            block_of(Some(&notes), &["notes".to_owned()], &again),
+            block_of(Some(&notes), &["notes".to_owned()], none(), &again),
             replaced
         );
-        assert_eq!(block_of(None, &[], &again), replaced);
-        assert_eq!(block_of(Some(&notes), &[], " \n"), Some(notes.clone()));
-        let none = block_of(Some(&notes), &["notes".to_owned()], "");
-        assert_eq!(none.as_deref(), Some(""), "no server is left");
+        assert_eq!(block_of(None, &[], none(), &again), replaced);
+        assert_eq!(
+            block_of(Some(&notes), &[], none(), " \n"),
+            Some(notes.clone())
+        );
+        let left = block_of(Some(&notes), &["notes".to_owned()], none(), "");
+        assert_eq!(left.as_deref(), Some(""), "no server is left");
         for no_block in ["no JSON", "[1]", SERVER, r#"{"mcpServers": []}"#] {
-            assert_eq!(block_of(Some(&notes), &[], no_block), None, "{no_block}");
+            assert_eq!(
+                block_of(Some(&notes), &[], none(), no_block),
+                None,
+                "{no_block}"
+            );
         }
     }
 
@@ -866,14 +886,22 @@ mod tests {
     #[test]
     fn the_kept_block_is_written_only_where_the_page_changed_it() {
         let notes = kept("notes", SERVER);
+        let none = serde_json::Map::new;
         for kept in [None, Some(notes.as_str()), Some("{\"mcpServers\": {,}}")] {
-            assert_eq!(block_to_keep(kept, &[], " \n"), Ok(None), "{kept:?}");
+            assert_eq!(
+                block_to_keep(kept, &[], none(), " \n"),
+                Ok(None),
+                "{kept:?}"
+            );
         }
-        assert_eq!(block_to_keep(None, &[], &notes), Ok(Some(notes.clone())));
+        assert_eq!(
+            block_to_keep(None, &[], none(), &notes),
+            Ok(Some(notes.clone()))
+        );
         let gone = ["notes".to_owned()];
-        let none = block_to_keep(Some(&notes), &gone, "");
-        assert_eq!(none, Ok(Some(String::new())), "the file goes");
-        assert!(block_to_keep(Some(&notes), &[], "no JSON").is_err());
+        let left = block_to_keep(Some(&notes), &gone, none(), "");
+        assert_eq!(left, Ok(Some(String::new())), "the file goes");
+        assert!(block_to_keep(Some(&notes), &[], none(), "no JSON").is_err());
     }
 
     #[test]

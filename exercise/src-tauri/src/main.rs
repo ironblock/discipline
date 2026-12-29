@@ -32,6 +32,10 @@
 //! first page offers when something is kept (`?sessions=yes`). It is told nothing
 //! of what is in it.
 //!
+//! A project may have a file that names MCP servers (`recommended.rs`). The setup page
+//! shows what each one would run, and none joins the person's own unless they add it
+//! there. A session's page is told the names alone, for a line that leads to Settings.
+//!
 //! The page names no path. The project folder is the one that the person picks
 //! in the system's own panel, which the shell opens, and every file that the
 //! shell writes is where the shell puts it.
@@ -83,12 +87,14 @@
 #[cfg(target_os = "macos")]
 mod leaving;
 mod login_shell;
+mod recommended;
 mod sessions;
 mod setup;
 
+use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -109,6 +115,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
+use recommended::Recommended;
 use sessions::Old;
 use setup::{KEY_FILE, Key, MCP_FILE, Setup};
 
@@ -120,11 +127,14 @@ const ORIGIN: &str = "tauri://localhost";
 const PAGE_HEADER: &str = "Exercise-Page";
 
 /// The commands that count from the setup page alone: what is kept, the system's
-/// folder panel, the models of a server at any address, a try of the MCP servers
-/// of a block, which are programs that it names, the end of that, and a start.
-const OF_THE_SETUP_PAGE: [&str; 6] = [
+/// folder panel, the MCP servers that the project recommends, that the person does not
+/// add them, the models of a server at any address, a try of the MCP servers of a
+/// block, which are programs that it names, the end of that, and a start.
+const OF_THE_SETUP_PAGE: [&str; 8] = [
     "kept_setup",
     "choose_folder",
+    "recommended_servers",
+    "decline_servers",
     "list_models",
     "try_servers",
     "stop_trying",
@@ -409,6 +419,13 @@ impl Now {
     /// Whether the window shows the page that says why there is no session.
     fn on_failure(&self) -> bool {
         self.failed && self.over.is_empty()
+    }
+
+    /// The project folder of the session whose page the window shows, when that was
+    /// started from the setup page's settings.
+    fn works_in(&self) -> Option<String> {
+        let setup = self.setup.as_ref().filter(|_| self.over.is_empty());
+        setup.map(|setup| setup.folder.clone())
     }
 
     /// The folder of the session that runs, when one does. One that has ended or
@@ -766,6 +783,47 @@ async fn choose_folder(app: AppHandle, page: Page) -> Option<String> {
     .flatten()
 }
 
+/// The MCP servers that the project folder on the setup page recommends, for the
+/// person to add or not: what each would run, and none of the values that it is given.
+#[tauri::command]
+async fn recommended_servers(app: AppHandle, page: Page) -> Result<serde_json::Value, String> {
+    let folder = page.now(&app)?.picked.clone();
+    Ok(recommended_in(&app, folder).await.told())
+}
+
+/// The names of the MCP servers that the project of the session recommends, for the
+/// page of that session.
+#[tauri::command]
+async fn recommended_names(app: AppHandle, page: Page) -> Result<Vec<String>, String> {
+    let folder = page.now(&app)?.works_in();
+    Ok(recommended_in(&app, folder).await.names())
+}
+
+/// What the project folder FOLDER recommends.
+async fn recommended_in(app: &AppHandle, folder: Option<String>) -> Recommended {
+    let app = app.clone();
+    let read = spawn_blocking(move || {
+        let (folder, config) = (folder?, config_dir(&app).ok()?);
+        let kept = kept_block(&app);
+        Some(recommended::recommended(
+            Path::new(&folder),
+            kept.as_deref(),
+            &config,
+        ))
+    });
+    read.await.ok().flatten().unwrap_or_default()
+}
+
+/// The person does not add the servers of the files whose texts have these DIGESTS.
+/// They are asked again once such a file has another text.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn decline_servers(app: AppHandle, digests: Vec<String>) -> Result<(), String> {
+    let config = config_dir(&app)?;
+    recommended::decline(&config, digests)
+        .map_err(|why| format!("This could not be kept in {}: {why}.", config.display()))
+}
+
 /// The models that the server at ENDPOINT lists, as `diet-drive models` says
 /// them. KEY is what the page's field holds, or none for the kept one.
 #[tauri::command]
@@ -812,7 +870,8 @@ async fn ask_models(
 /// that the page shows, and ends them. It waits until each has listed its tools or
 /// has ended, for ten minutes at most, or until the page waits no longer
 /// ([`stop_trying`]) or is gone. The block is the one that a start would keep:
-/// SERVERS is what the page's field holds, and REMOVED names the kept servers that go.
+/// SERVERS is what the page's field holds, REMOVED names the kept servers that go, and
+/// ADDED names those of the project's that come ([`recommended::added`]).
 /// `CONTEXT_WINDOW` is the one that the page shows, which their tools take a part of.
 #[tauri::command]
 async fn try_servers(
@@ -820,11 +879,17 @@ async fn try_servers(
     page: Page,
     servers: String,
     removed: Vec<String>,
+    added: Option<BTreeMap<String, String>>,
     context_window: String,
 ) -> serde_json::Value {
     let window = setup::window(&context_window).ok().flatten();
+    let folder = page.now(&app).ok().and_then(|now| now.picked.clone());
+    let added = match recommended::added(folder.as_deref(), &added.unwrap_or_default()) {
+        Ok(added) => added,
+        Err(why) => return setup::not_tried(&why),
+    };
     // What is no block goes as it was typed: `diet-drive` says why, and where it breaks.
-    let block = setup::block_of(kept_block(&app).as_deref(), &removed, &servers);
+    let block = setup::block_of(kept_block(&app).as_deref(), &removed, added, &servers);
     ask_servers(&app, &page, (&block.unwrap_or(servers), window))
         .await
         .unwrap_or_else(|why| setup::not_tried(&why))
@@ -901,6 +966,7 @@ async fn start_session(
     ask_first: bool,
     servers: String,
     removed: Vec<String>,
+    added: Option<BTreeMap<String, String>>,
     without: Option<Vec<String>>,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
@@ -919,10 +985,11 @@ async fn start_session(
         ..entered
     };
     spawn_blocking(move || {
+        let added = recommended::added(Some(&setup.folder), &added.unwrap_or_default())?;
         if !may_end(&app) {
             return Ok(false);
         }
-        keep(&app, &setup, (key.as_deref(), &servers, &removed))?;
+        keep(&app, &setup, key.as_deref(), (&servers, &removed, added))?;
         begin(&app, Some(setup), None);
         Ok(true)
     })
@@ -1150,11 +1217,13 @@ fn kept_block(app: &AppHandle) -> Option<String> {
 
 /// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its own. A
 /// key that was kept for another server is dropped. So are the MCP servers that
-/// REMOVED names, and those of the block SERVERS are kept beside the others.
+/// REMOVED names. Those that the person ADDED from the project's files, and those of
+/// the block SERVERS, are kept beside the others.
 fn keep(
     app: &AppHandle,
     setup: &Setup,
-    (key, servers, removed): (Option<&str>, &str, &[String]),
+    key: Option<&str>,
+    (servers, removed, added): (&str, &[String], serde_json::Map<String, serde_json::Value>),
 ) -> Result<(), String> {
     let dir = config_dir(app)?;
     let key = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
@@ -1162,7 +1231,7 @@ fn keep(
         Key::Typed(key) => Some(key),
         Key::None => Some(""),
     };
-    let block = setup::block_to_keep(kept_block(app).as_deref(), removed, servers)?;
+    let block = setup::block_to_keep(kept_block(app).as_deref(), removed, added, servers)?;
     std::fs::create_dir_all(&dir)
         .and_then(|()| key.map_or(Ok(()), |key| setup::replace(&dir.join(KEY_FILE), key)))
         .and_then(|()| block.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), &text)))
@@ -1199,6 +1268,9 @@ fn main() {
             notify,
             kept_setup,
             choose_folder,
+            recommended_servers,
+            recommended_names,
+            decline_servers,
             list_models,
             try_servers,
             stop_trying,
@@ -1378,7 +1450,7 @@ fn another_session(app: &AppHandle, elsewhere: bool) {
     if !may_end(app) {
         return;
     }
-    if elsewhere && let Err(why) = keep(app, &setup, (None, "", &[])) {
+    if elsewhere && let Err(why) = keep(app, &setup, None, Default::default()) {
         app.dialog()
             .message(why)
             .kind(MessageDialogKind::Error)
@@ -1605,7 +1677,7 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
         } else {
             let goes_on_in = now(&app).has_started(mine);
             if let Some(setup) = goes_on_in
-                && let Err(why) = keep(&app, &setup, (None, "", &[]))
+                && let Err(why) = keep(&app, &setup, None, Default::default())
             {
                 eprintln!("exercise: {why}");
             }
@@ -2753,6 +2825,29 @@ mod tests {
         assert_eq!(shown_by.recv(), Ok(main));
     }
 
+    /// The page of a session is told what its own project recommends (#1239), and no
+    /// other page is told that by the same command: neither the setup page, which may
+    /// show another folder, nor an old session's, which draws what a model wrote.
+    #[test]
+    fn only_the_page_of_a_session_has_the_project_that_it_works_in() {
+        let mut now = Now::default();
+        assert_eq!(now.works_in(), None, "there is no session");
+        with_sessions(&mut now);
+        now.begin(Some(setup()), None);
+        let there = Some("/projects/my-app".to_owned());
+        assert_eq!(now.works_in(), there);
+        now.open_settings(Some("/projects/other".to_owned()));
+        assert_eq!(now.works_in(), None);
+        now.go_back();
+        assert_eq!(now.works_in(), there);
+        now.open_sessions();
+        now.open_old("one").expect("opened");
+        assert_eq!(now.works_in(), None);
+        // A profile names its own servers, and Settings… would take its place.
+        now.begin(None, None);
+        assert_eq!(now.works_in(), None);
+    }
+
     /// The list of the kept sessions, as the page last had it.
     fn with_sessions(now: &mut Now) {
         now.sessions = ["two", "one"].map(sessions::of_a_test).to_vec();
@@ -3524,6 +3619,9 @@ mod tests {
                 "allow-notify",
                 "allow-kept-setup",
                 "allow-choose-folder",
+                "allow-recommended-servers",
+                "allow-recommended-names",
+                "allow-decline-servers",
                 "allow-list-models",
                 "allow-try-servers",
                 "allow-stop-trying",
