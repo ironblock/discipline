@@ -465,7 +465,7 @@ function Offered({ server, replaces }: { readonly server: RecommendedServer; rea
           {count(cut)} more characters are not shown here. Read {file} before you add this server.
         </p>
       ) : null}
-      {replaces ? <p className="ex-shell__why">You have another server with this name. This one takes its place if you add it.</p> : null}
+      {replaces ? <p className="ex-shell__why">You have another server with this name. If you add this one, it takes the place of yours, and the values that yours has, such as keys, are gone.</p> : null}
     </>
   );
 }

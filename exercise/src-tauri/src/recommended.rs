@@ -124,6 +124,13 @@ impl Server {
         })
     }
 
+    /// Whether this one runs what OTHER does: the same program with the same
+    /// arguments, or the same address. What each is given is not looked at. A
+    /// project's file has a placeholder where the person's own block has their key.
+    fn runs_as(&self, other: &Self) -> bool {
+        self.runs == other.runs && self.address == other.address
+    }
+
     /// What the page is told of it. The values that it is given may be keys, so
     /// they are told by their names. What is cut off is counted.
     fn told(&self) -> Value {
@@ -226,7 +233,8 @@ fn found(folder: &Path, file: &str) -> Result<Option<Found>, &'static str> {
 
 /// What the files in the project folder FOLDER recommend: the servers that are not
 /// among the person's own, which the block KEPT holds, but for those of a text that
-/// they said "Not now" to, as CONFIG has it.
+/// they said "Not now" to, as CONFIG has it. One is their own when theirs of that
+/// name runs the same ([`Server::runs_as`]).
 pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommended {
     let kept = kept.and_then(setup::servers_in).unwrap_or_default();
     let declined = declined(config);
@@ -249,8 +257,9 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
                 continue;
             };
             let own = kept.get(name).and_then(Server::of);
+            let own = own.is_some_and(|own| own.runs_as(&server));
             let mut offered = all.servers.iter().filter(|other| other.name == *name);
-            if own.as_ref() == Some(&server) || offered.any(|other| other.server == server) {
+            if own || offered.any(|other| other.server == server) {
                 continue;
             }
             all.servers.push(Offer {
@@ -610,6 +619,50 @@ mod tests {
         assert_eq!(asks.names(), ["jira"]);
     }
 
+    /// A project's file has a placeholder where the person's own block has their key, and
+    /// one press would put it there. So a server of the same name that runs the same is
+    /// theirs, whatever it is given. One that runs something else is offered.
+    #[test]
+    fn a_server_that_runs_the_same_is_theirs_whatever_it_is_given() {
+        let scratch = Scratch::new("given");
+        let jira = |server: Value| json!({"mcpServers": {"jira": server}}).to_string();
+        let args = ["-y", "jira-mcp"];
+        let address = "https://jira.test/mcp";
+        let own = jira(json!({"command": "npx", "args": args, "env": {"JIRA_TOKEN": "my-key"}}));
+        let own_address = jira(json!({"url": address, "headers": {"Authorization": "my-key"}}));
+        for (file, own) in [
+            (
+                json!({"command": "npx", "args": args, "env": {"JIRA_TOKEN": "${JIRA_TOKEN}"}}),
+                &own,
+            ),
+            (
+                json!({"command": "npx", "args": args, "env": {"JIRA_URL": "<URL>"}}),
+                &own,
+            ),
+            (json!({"command": "npx", "args": args}), &own),
+            (
+                json!({"type": "http", "url": address, "headers": {"X-Key": "<KEY>"}}),
+                &own_address,
+            ),
+        ] {
+            scratch.write(".mcp.json", &jira(file.clone()));
+            assert_eq!(scratch.asks(None).names(), ["jira"], "{file}");
+            assert!(scratch.asks(Some(own)).names().is_empty(), "{file}");
+        }
+        for (file, own) in [
+            (
+                json!({"command": "npx", "args": ["-y", "jira-mcp@2"]}),
+                &own,
+            ),
+            (json!({"command": "uvx", "args": args}), &own),
+            (json!({"url": address}), &own),
+            (json!({"url": "https://other.test/mcp"}), &own_address),
+        ] {
+            scratch.write(".mcp.json", &jira(file.clone()));
+            assert_eq!(scratch.asks(Some(own)).names(), ["jira"], "{file}");
+        }
+    }
+
     /// A server that the person has is not offered, in whichever form a file gives it,
     /// also when they turned it off. Another one of its name is, and takes its place.
     #[test]
@@ -630,6 +683,7 @@ mod tests {
         assert!(scratch.asks(Some(&off)).names().is_empty());
 
         let other = JIRA.replace("a-key-of-theirs", "my-own-key");
+        let other = other.replace("jira-mcp", "my-jira-mcp");
         assert_eq!(scratch.asks(Some(&other)).names(), ["jira"]);
         let project = scratch.project();
         let theirs = added(project.to_str(), &pressed(&told, "jira")).expect("added");

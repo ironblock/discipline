@@ -646,7 +646,7 @@ export const RecommendsMore: Story = {
     await expect(said[0]).toContain('It starts in the folder tools.');
     await expect(said[0]).toContain('<b>echo</b> \u{202e}');
     await expect(said[0]).toContain('2,345 more characters are not shown here. Read .mcp.json before you add this server.');
-    await expect(said[1]).toContain('You have another server with this name. This one takes its place if you add it.');
+    await expect(said[1]).toContain('You have another server with this name. If you add this one, it takes the place of yours, and the values that yours has, such as keys, are gone.');
     await expect(said[2]).toContain('It is reached over the network at:https://web.test/mcp');
     await expect(said[2]).toContain('The project gives values for its headers Authorization. They may be keys, so they are not shown here. You find them in .vscode/mcp.json.');
     await expect(page.getByText('The project names 12 more, which this page does not show.')).toBeVisible();
