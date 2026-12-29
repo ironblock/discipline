@@ -551,7 +551,7 @@ export const ServersKept: Story = {
 };
 
 /** A server that a file of the project names, as the shell tells of it. */
-const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', cut: 0, replaces: false };
+const JIRA: RecommendedServer = { name: 'jira', file: '.mcp.json', digest: 'the-text-of-mcp-json', copies: [], runs: 'npx -y jira-mcp --site https://my-team.test', kind: 'program', folder: null, values: 'JIRA_TOKEN, JIRA_USER', cut: 0, cwd: null, project: null, replaces: false };
 /** A shell whose project recommends SERVERS. */
 const recommending = (kept: Kept, servers: readonly RecommendedServer[], over: Partial<Shell> = {}, said: Partial<Recommended> = {}) =>
   shellWith(kept, LISTED, { recommended: fn(async (): Promise<Recommended> => ({ servers, more: 0, unread: [], ...said })), ...over });
@@ -705,7 +705,7 @@ export const RecommendsOverTheNetwork: Story = {
 export const RecommendedFails: Story = {
   name: 'MCP servers: one that was added needs the project folder, and does not start',
   args: {
-    shell: recommending(FILLED, [{ ...JIRA, runs: 'python3 tools/jira.py --key ${input:key}' }, { ...JIRA, name: 'here', runs: 'python3 tools/here.py', folder: '/projects/my-app' }], {
+    shell: recommending(FILLED, [{ ...JIRA, runs: 'python3 tools/jira.py --key ${input:key}' }, { ...JIRA, name: 'here', runs: 'python3 tools/here.py --docs /projects/my-app/docs', folder: '/projects/my-app', cwd: '"cwd": "/projects/my-app"', project: '/projects/my-app' }], {
       tryServers: fn(async (): Promise<Tried> => ({
         ok: true,
         servers: [
@@ -724,7 +724,10 @@ export const RecommendedFails: Story = {
     await expect(await page.findByText('No server starts.')).toBeVisible();
     await expect(args.shell.start).not.toHaveBeenCalled();
     const [jira, here] = [...canvasElement.querySelectorAll('.ex-setup__servers > li')].map((one) => one.textContent);
-    await expect(here).toBe('here: It stopped before it listed its tools.To change the block of this server, copy it from .mcp.json into the field above, and change it there.');
+    await expect(here).toBe(
+      'here: It stopped before it listed its tools.To change the block of this server, copy it from .mcp.json into the field above, and change it there.The cwd in it would be another folder in each project. So write this in its place: "cwd": "/projects/my-app"Nothing fills in ${workspaceFolder} there. So write the full path of this project in its place: /projects/my-app',
+    );
+    await expect(jira).not.toContain('in each project');
     await expect(jira).toContain(
       'Its block still has a placeholder in args. Nothing fills it in here, so write the value itself there.This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. To change the block of this server, copy it from .mcp.json into the field above, and change it there.',
     );

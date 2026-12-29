@@ -50,6 +50,12 @@ export interface RecommendedServer {
   /** The names of the values in its environment; '' for none. The values may be keys. */
   readonly values: string;
   readonly cut: number;
+  /**
+   * What a person has to write in its block when they paste it, since a pasted block stays as it is: `"cwd": "…"` in full,
+   * where the file has a relative one, and the full path of the project, where `${workspaceFolder}` stands elsewhere.
+   */
+  readonly cwd: string | null;
+  readonly project: string | null;
   /** The person has another server of this name, which it would take the place of. */
   readonly replaces: boolean;
 }

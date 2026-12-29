@@ -48,7 +48,9 @@ const DECLINED_FILE: &str = "not-now.json";
 struct Found {
     /// The SHA-256 of its text.
     digest: String,
-    /// The servers that the page can show, each as it stands there, but [`settled`].
+    /// The full path of the project folder.
+    project: PathBuf,
+    /// The servers that the page can show, each as it stands there.
     servers: Map<String, Value>,
     /// How many more there are, whose names it cannot show.
     more: usize,
@@ -73,6 +75,11 @@ struct Offer {
     /// them too, or the next page would offer it from there.
     copies: Vec<String>,
     server: Server,
+    /// What a person who pastes its block has to write there, since a pasted one stays as
+    /// it is: the full `cwd`, where the file has a relative one, and the full path of the
+    /// project, where `${workspaceFolder}` stands elsewhere.
+    cwd: Option<String>,
+    project: Option<String>,
     /// The person has another one of that name, which it would take the place of. It may
     /// be one that is off.
     replaces: bool,
@@ -159,13 +166,16 @@ impl Server {
         }))
     }
 
-    /// Whether this one runs what OTHER does: the same program with the same
-    /// arguments, or the same address, also through a program that is given it. What
-    /// each is given is not looked at. A project's file has a placeholder where the
-    /// person's own block has their key.
+    /// Whether this one runs what OTHER does: the same program with the same arguments
+    /// in the same folder, since a relative path is another file in another folder. Or
+    /// it is the same address, also through a program that is given it. What each is
+    /// given is not looked at. A project's file has a placeholder where the person's own
+    /// block has their key.
     fn runs_as(&self, other: &Self) -> bool {
         match (&self.starts, &other.starts) {
-            (Starts::Program(own), Starts::Program(other)) => own == other,
+            (Starts::Program(own), Starts::Program(program)) => {
+                own == program && self.folder == other.folder
+            }
             (Starts::Network(own), Starts::Network(other)) => own == other,
             (Starts::Program(own), Starts::Network(address)) => own.contains(address),
             _ => false,
@@ -262,10 +272,19 @@ fn text_of(folder: &Path, file: &str) -> Result<Option<String>, &'static str> {
 /// Why a text cannot be read that other tools may take.
 const NO_JSON: &str = "it is not valid JSON. A comment in it is enough for that";
 
+/// What a file may have in the place of the project folder, as VS Code does.
+const PROJECT: &str = "${workspaceFolder}";
+
 /// SERVER of a file in the project folder FOLDER, with that folder's full path in the
-/// place of `${workspaceFolder}`, as VS Code has it, and before a relative `cwd`.
+/// place of [`PROJECT`], and before a relative `cwd`.
 fn settled(mut server: Value, folder: &Path) -> Value {
     fill(&mut server, &folder.to_string_lossy());
+    in_full(server, folder)
+}
+
+/// SERVER with FOLDER before a relative `cwd`, as `diet-drive` starts it in a session of
+/// that project.
+fn in_full(mut server: Value, folder: &Path) -> Value {
     let cwd = server["cwd"].as_str().filter(|cwd| !cwd.trim().is_empty());
     if let Some(cwd) = cwd.map(|cwd| folder.join(cwd)) {
         let cwd: PathBuf = cwd.components().collect(); // Without a `.` at its end.
@@ -274,10 +293,10 @@ fn settled(mut server: Value, folder: &Path) -> Value {
     server
 }
 
-/// Put FOLDER in the place of `${workspaceFolder}` in each text of VALUE.
+/// Put FOLDER in the place of [`PROJECT`] in each text of VALUE.
 fn fill(value: &mut Value, folder: &str) {
     match value {
-        Value::String(text) => *text = text.replace("${workspaceFolder}", folder),
+        Value::String(text) => *text = text.replace(PROJECT, folder),
         Value::Array(all) => all.iter_mut().for_each(|one| fill(one, folder)),
         Value::Object(all) => all.values_mut().for_each(|one| fill(one, folder)),
         _ => {}
@@ -304,12 +323,11 @@ fn found(folder: &Path, file: &str) -> Result<Option<Found>, &'static str> {
     let named = named.filter(|(_, server)| Server::of(server).is_some());
     let (servers, others): (Vec<_>, Vec<_>) = named.partition(|(name, _)| is_a_name(name));
     let digest = Sha256::digest(&text);
-    let folder = folder.canonicalize().map_err(|_| "it cannot be opened")?;
-    let servers = servers.into_iter();
-    let servers = servers.map(|(name, server)| (name, settled(server, &folder)));
+    let project = folder.canonicalize();
     Ok(Some(Found {
         digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
-        servers: servers.collect(),
+        project: project.map_err(|_| "it cannot be opened")?,
+        servers: servers.into_iter().collect(),
         more: others.len(),
     }))
 }
@@ -335,11 +353,13 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
             }
         };
         all.more += found.more;
-        for (name, server) in &found.servers {
-            let Some(server) = Server::of(server) else {
+        for (name, given) in &found.servers {
+            let whole = settled(given.clone(), &found.project);
+            let Some(server) = Server::of(&whole) else {
                 continue;
             };
-            let own = kept.get(name).and_then(Server::of);
+            let own = kept.get(name).cloned();
+            let own = own.and_then(|own| Server::of(&in_full(own, &found.project)));
             let own = own.is_some_and(|own| own.runs_as(&server));
             if own {
                 continue;
@@ -354,7 +374,16 @@ pub fn recommended(folder: &Path, kept: Option<&str>, config: &Path) -> Recommen
                 all.more += 1;
                 continue;
             }
+            let mut rest = given.clone();
+            let cwd = rest.get_mut("cwd").map(Value::take).unwrap_or_default();
+            let full = whole["cwd"].as_str().filter(|full| {
+                let moves = |cwd: &str| cwd.contains(PROJECT) || !Path::new(cwd).is_absolute();
+                !full.trim().is_empty() && cwd.as_str().is_some_and(moves)
+            });
+            let elsewhere = rest.to_string().contains(PROJECT);
             all.servers.push(Offer {
+                cwd: full.map(|full| format!("\"cwd\": {full:?}")),
+                project: elsewhere.then(|| in_sight(&found.project.to_string_lossy())),
                 name: name.clone(),
                 file,
                 digest: found.digest.clone(),
@@ -376,6 +405,8 @@ impl Recommended {
             told["file"] = json!(offer.file);
             told["digest"] = json!(offer.digest);
             told["copies"] = json!(offer.copies);
+            told["cwd"] = json!(offer.cwd);
+            told["project"] = json!(offer.project);
             told["replaces"] = json!(offer.replaces);
             told
         });
@@ -414,7 +445,10 @@ pub fn added(
     let there: Vec<Found> = there.collect();
     let server = |(name, digest): (&String, &String)| {
         let found = there.iter().find(|found| found.digest == *digest);
-        let server = found.and_then(|found| found.servers.get(name)).cloned();
+        let server = found.and_then(|found| {
+            let given = found.servers.get(name)?.clone();
+            Some(settled(given, &found.project))
+        });
         // The page offers no other.
         let server = server.filter(|server| {
             let read = Server::of(server);
@@ -599,6 +633,69 @@ mod tests {
         assert_eq!(scratch.told()["servers"][0]["folder"], Value::Null);
     }
 
+    /// A server that was added from one project is not the one that another project names
+    /// with the same relative path. The person's own `"cwd": "."` means the folder of each
+    /// project, and so what that project's file does.
+    #[test]
+    fn the_same_command_in_another_project_is_another_server() {
+        let scratch = Scratch::new("another");
+        let block = |cwd: &str| {
+            let server = json!({"command": "python3", "args": ["mcp/server.py"], "cwd": cwd});
+            json!({ "mcpServers": { "own": server } }).to_string()
+        };
+        scratch.write(".mcp.json", &block("."));
+        let project = scratch.project();
+        let theirs = added(project.to_str(), &pressed(&scratch.told(), "own")).expect("added");
+        let kept = block_of(None, &[], theirs, "").expect("a block");
+        let other = scratch.0.join("other");
+        std::fs::create_dir_all(&other).expect("a folder");
+        std::fs::write(other.join(".mcp.json"), block(".")).expect("written");
+        let there = |kept: &str| recommended(&other, Some(kept), &scratch.config());
+        assert!(scratch.asks(Some(&kept)).names().is_empty());
+        assert_eq!(there(&kept).told()["servers"][0]["replaces"], true);
+        for own in [".", "./"] {
+            assert!(scratch.asks(Some(&block(own))).names().is_empty(), "{own}");
+            assert!(there(&block(own)).names().is_empty(), "{own}");
+        }
+    }
+
+    /// A person who changes the block of such a server pastes it, and a pasted one stays
+    /// as it is. So the page has what to write there, and nothing where the block means
+    /// the same in every project.
+    #[test]
+    fn the_page_has_the_full_path_for_a_block_that_a_person_pastes() {
+        let scratch = Scratch::new("paste");
+        let real = scratch.real();
+        let real = real.to_str().expect("text");
+        for (server, cwd, project) in [
+            (json!({"cwd": "."}), Some(real.to_owned()), None),
+            (json!({"cwd": "./mcp"}), Some(format!("{real}/mcp")), None),
+            (
+                json!({"cwd": "${workspaceFolder}/mcp"}),
+                Some(format!("{real}/mcp")),
+                None,
+            ),
+            (json!({"args": ["${workspaceFolder}/x"]}), None, Some(real)),
+            (
+                json!({"env": {"AT": "${workspaceFolder}"}}),
+                None,
+                Some(real),
+            ),
+            (json!({"cwd": "/elsewhere"}), None, None),
+            (json!({"cwd": " "}), None, None),
+            (json!({}), None, None),
+        ] {
+            let mut own = server.clone();
+            own["command"] = json!("python3");
+            let block = json!({"mcpServers": {"own": own}}).to_string();
+            scratch.write(".mcp.json", &block);
+            let told = scratch.told();
+            let cwd = cwd.map(|cwd| format!("\"cwd\": \"{cwd}\""));
+            assert_eq!(told["servers"][0]["cwd"], json!(cwd), "{server}");
+            assert_eq!(told["servers"][0]["project"], json!(project), "{server}");
+        }
+    }
+
     /// "Not now" holds for the text of the file, and is kept outside the project.
     #[test]
     fn not_now_holds_until_the_file_has_another_text() {
@@ -677,11 +774,12 @@ mod tests {
                 {"name": "here", "file": file, "digest": digest,
                     "runs": "docker run -e TOKEN \"two words\" \"\"", "kind": "program",
                     "folder": tools, "values": "NODE_OPTIONS, TOKEN", "cut": 0,
-                    "copies": [], "replaces": false},
+                    "copies": [], "replaces": false,
+                    "cwd": format!("\"cwd\": {tools:?}"), "project": null},
                 {"name": "there", "file": file, "digest": digest,
                     "runs": through, "kind": "network",
                     "folder": null, "values": "", "cut": 0,
-                    "copies": [], "replaces": false},
+                    "copies": [], "replaces": false, "cwd": null, "project": null},
             ])
         );
     }

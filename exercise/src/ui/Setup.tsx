@@ -603,6 +603,8 @@ function outcome(servers: readonly TriedServer[]): string {
  * folder by other programs, and in an empty one here.
  */
 function TriedLine({ server, late, from }: { readonly server: TriedServer; readonly late: boolean; readonly from: RecommendedServer | undefined }) {
+  /** The person may have to change its block. */
+  const changes = from !== undefined && !late && ('failed' in server || server.unfilled !== undefined);
   return (
     <li>
       {'failed' in server ? (
@@ -640,10 +642,20 @@ function TriedLine({ server, late, from }: { readonly server: TriedServer; reado
           <Words text={unfilledSays(server.unfilled)} />
         </p>
       ) : null}
-      {from !== undefined && !late && ('failed' in server || server.unfilled !== undefined) ? (
+      {changes ? (
         <p>
           {'failed' in server && from.folder === null ? 'This app starts it in an empty folder, and not in the project folder. So a file of the project needs its full path. ' : null}
           To change the block of this server, copy it from {from.file} into the field above, and change it there.
+        </p>
+      ) : null}
+      {changes && from.cwd !== null ? (
+        <p>
+          The <code>cwd</code> in it would be another folder in each project. So write this in its place: <code>{from.cwd}</code>
+        </p>
+      ) : null}
+      {changes && from.project !== null ? (
+        <p>
+          Nothing fills in <code>{'${workspaceFolder}'}</code> there. So write the full path of this project in its place: <code>{from.project}</code>
         </p>
       ) : null}
     </li>
