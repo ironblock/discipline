@@ -42,6 +42,7 @@ use crate::formats::record::json::Decimal;
 
 use super::compatible::{Compatible, Fields, Refused};
 use super::shape::{Dialect, RequestShape};
+use super::tls::Conn;
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
     status_of,
@@ -726,6 +727,36 @@ impl HttpStream {
         })
     }
 
+    /// A connection to the endpoint before `by`, or `None` once a stop is asked for.
+    /// Nothing interrupts a connect, and to a computer that is asleep or out of reach
+    /// macOS tries for 75 seconds. So it is made on a thread of its own. After a stop that
+    /// one goes on until it is connected or gives up, and closes what it opened.
+    fn connected(
+        &self,
+        (started, by): (Instant, Instant),
+        cancel: &Cancel,
+    ) -> Result<Option<Conn>, TransportFailure> {
+        let (send, came) = std::sync::mpsc::channel();
+        let stop = send.clone();
+        cancel.on_cancel(move || drop(stop.send(None)));
+        let (endpoint, trust) = (self.endpoint.clone(), self.trust.clone());
+        let proxy = self.proxy.clone();
+        std::thread::Builder::new()
+            .name("diet-connect".to_owned())
+            .spawn(move || {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::tls::connect(&endpoint, (&trust, proxy.as_ref()), by, started)
+                }));
+                let _ = send.send(Some(made));
+            })
+            .map_err(|why| TransportFailure::Connect(format!("no thread to connect on: {why}")))?;
+        match came.recv() {
+            Ok(Some(Ok(made))) => made.map(Some),
+            Ok(Some(Err(panic))) => std::panic::resume_unwind(panic),
+            Ok(None) | Err(_) => Ok(None),
+        }
+    }
+
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
     /// retries. `fields` is what a server nobody registered is sent. `taken`
     /// when the budget was taken for it already; `seen` is set to the
@@ -754,11 +785,8 @@ impl HttpStream {
             left_before(deadline, now)
         };
 
-        // A stop already asked for is honoured before anything is opened.
-        // One asked for DURING the connect is not: `std` offers no way to
-        // interrupt a `connect_timeout` from another thread, so it lands
-        // when the connect returns -- immediate on loopback, up to the
-        // budget against a host that drops SYNs. Disclosed on #120.
+        // A stop already asked for is honoured before anything is opened, and
+        // one asked for during the connect ends the wait for it.
         if cancel.is_asked() {
             return Ok(Ended::Cancelled);
         }
@@ -768,14 +796,11 @@ impl HttpStream {
             return Ok(refused);
         }
         // Over TLS for an `https` endpoint (#555): the handshake is part
-        // of the connect, and the stopper below shuts the socket under it.
+        // of the connect.
         let connect_by = Instant::now() + remaining().ok_or_else(timeout)?;
-        let mut socket = super::tls::connect(
-            &self.endpoint,
-            (&self.trust, self.proxy.as_ref()),
-            connect_by,
-            started,
-        )?;
+        let Some(mut socket) = self.connected((started, connect_by), cancel)? else {
+            return Ok(Ended::Cancelled);
+        };
 
         // The stopper: a second handle on the same socket, shut from
         // whichever thread asks. Shutting it is what makes a read blocked
@@ -819,12 +844,12 @@ impl HttpStream {
             body
         );
         let budget = remaining().ok_or_else(timeout)?;
-        socket
+        // A stop that landed since the connect has shut the socket, and on
+        // macOS the timeout cannot be set then (as for a read, below).
+        if let Err(why) = socket
             .socket()
             .set_write_timeout(Some(budget))
-            .map_err(|why| TransportFailure::Connect(why.to_string()))?;
-        if let Err(why) = socket
-            .write_all(request.as_bytes())
+            .and_then(|()| socket.write_all(request.as_bytes()))
             .and_then(|()| socket.flush())
         {
             return if cancel.is_asked() {

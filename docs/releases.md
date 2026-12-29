@@ -136,6 +136,8 @@ Structure for an autonomous model, enforced classically: Superpowers-like ground
 
 **v0.6.0** (2026-12-25): what `develop` had merged since v0.5.0. It has a switch to be asked before the model does something, and mends. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It had no milestone.
 
+**v0.6.1** (2026-12-28): mends alone. [`CHANGELOG.md`](../CHANGELOG.md) names them.
+
 ## The hosted API live
 
 This milestone was v0.5.0 until 2026-12-24, when the maintainer gave that number to the release above. It has no number now.

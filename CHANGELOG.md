@@ -4,6 +4,43 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
+This version mends five faults and adds nothing. The main one: Stop now works at once when your model server is asleep or out of reach.
+
+The app runs on a Mac with macOS 14 or newer. Before the release it was tried on macOS 26 with an Intel processor alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+
+### Open the app
+
+1. Download `exercise-0.6.1-apple-silicon.tar.gz` or `exercise-0.6.1-intel.tar.gz`, whichever fits your Mac.
+2. Open the file, and move `exercise` to your Applications folder. If you have an older version, quit it first, and let the new one take its place. Your settings and your sessions stay.
+3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
+4. Fill in the setup page, if this is your first version. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
+
+The model's commands run in a sandbox. The app asks before each one only when you turn on the switch for that.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
+- An MCP server runs outside the sandbox, with your own rights. The app starts only the servers that you add.
+
+### Fixed
+
+- When your model server is asleep or out of reach, Stop works at once. Before, it had to wait until macOS gave up on the server, which takes up to 75 seconds. A quit of the app no longer waits for ten seconds then, and the log of the session has its end. ([#1267](https://github.com/ironblock/discipline/pull/1267))
+- When you press Stop just as a message goes out, the turn no longer ends with "could not connect". ([#1267](https://github.com/ironblock/discipline/pull/1267))
+- When you press Stop before a command for the background has begun, it does not start. Before, it could start all the same and run on. That happened mostly in the first seconds of a session, in a large project. ([#1266](https://github.com/ironblock/discipline/pull/1266))
+- When a session ends in the middle of a turn, its page also names the files that a command changed in that turn. The end waits until the files are compared, for four seconds at most. ([#1261](https://github.com/ironblock/discipline/issues/1261))
+- You may run `serve` yourself and have two pages of one session open. A page that was offline while you answered a question on the other one now closes that question as soon as it is back. Before, it kept the question until the command had ended. ([#1267](https://github.com/ironblock/discipline/pull/1267))
+
+### Not there yet
+
+- The switch cannot be changed while a session runs, and a yes to everything cannot be taken back. To change either, start a session from the setup page. You can then go on with the old one from the list.
+- Undo in a session that goes on from an old one reaches only the turns of the new one. An undo cannot be taken back.
+- An MCP server that is reached over the network needs `npx mcp-remote` and its address in the block.
+- A session itself gives an MCP server 30 seconds to start, and goes on without one that needs longer. **Try the servers** on the setup page has more time, for example to sign in again.
+- The app does not say which MCP servers a project recommends. ([#1239](https://github.com/ironblock/discipline/issues/1239))
+- The app is not notarized, and it does not update itself.
+
 ## [0.6.0] - 2026-12-25
 
 You can now have the app ask you before the model does something. One switch on the setup page turns that on, and it is off at first.

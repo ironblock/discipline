@@ -44,8 +44,9 @@
  * Beside the log's lines `/events` carries two named events, never logged and
  * with no `id:` (ruled on #389, 5982826097): `waiting`, the call that waits on
  * the operator (`Prompt`), sent again after the history on every connect while
- * it waits; and `answered` `{request, id}`, when it is decided. The prompt is
- * also over on this page's own `/approve` ack, and on the call's `tool_call` line.
+ * it waits; and `answered` `{request, id}`, when it is decided, sent again on
+ * every connect for the last one. The prompt is also over on this page's own
+ * `/approve` ack, and on the call's `tool_call` line.
  *
  * The page reaches it same-origin: in development Vite proxies every route here
  * (`vite.config.ts`, `DIET_DRIVE`), and `diet` is started with

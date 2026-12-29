@@ -1214,7 +1214,7 @@ impl Prompt {
     #[must_use]
     pub fn value(&self) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
-        let mut fields = self.named();
+        let mut fields = named(self.request, &self.id);
         let mut put = |key: &str, value: Value| fields.insert(key.to_owned(), value);
         put("name", text(&self.name));
         put("arguments", text(&self.arguments));
@@ -1239,23 +1239,24 @@ impl Prompt {
         }
         Value::Object(fields)
     }
+}
 
-    /// The `answered` event's data once it is decided: `{request, id}`.
-    #[must_use]
-    pub fn answered(&self) -> String {
-        let mut out = String::new();
-        json::render(&Value::Object(self.named()), &mut out);
-        out
-    }
+/// The `answered` event's data once the prompt on the call `id` of `request` is
+/// decided: `{request, id}`.
+#[must_use]
+pub fn answered(request: u64, id: &str) -> String {
+    let mut out = String::new();
+    json::render(&Value::Object(named(request, id)), &mut out);
+    out
+}
 
-    /// Which call it is about: its `request` and its `id`.
-    fn named(&self) -> BTreeMap<String, Value> {
-        let request = i64::try_from(self.request).unwrap_or(i64::MAX);
-        BTreeMap::from([
-            ("request".to_owned(), Value::Integer(request)),
-            ("id".to_owned(), Value::String(self.id.clone())),
-        ])
-    }
+/// Which call a prompt is about: its `request` and its `id`.
+fn named(request: u64, id: &str) -> BTreeMap<String, Value> {
+    let request = i64::try_from(request).unwrap_or(i64::MAX);
+    BTreeMap::from([
+        ("request".to_owned(), Value::Integer(request)),
+        ("id".to_owned(), Value::String(id.to_owned())),
+    ])
 }
 
 #[cfg(test)]
